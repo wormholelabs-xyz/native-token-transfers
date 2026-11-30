@@ -10,9 +10,11 @@
 //      with setup-in.json: {"runLabel": "r1", "peerChainId": 2, "peerManager": "<64 hex>",
 //        "peerTransceiver": "<64 hex>", "peerDecimals": 18, "userCoins": "100.0"}
 //   3. The flow service (canton/disclosure/service) against that ledger, as the setup's
-//      guardianGovernance and nttCustody:
+//      guardianGovernance and nttCustody, with a core disclosure service
+//      (guardiand canton-disclosure-service) for that gg on 127.0.0.1:7600:
 //        ./disclosure-service --json-api http://127.0.0.1:7575 --listen 127.0.0.1:7599 \
-//          --guardian-governance-party <gg> --ntt-custody-party <nttCustody>
+//          --guardian-governance-party <gg> --ntt-custody-party <nttCustody> \
+//          --core-disclosure-url http://127.0.0.1:7600
 //   4. CANTON_JSON_API_URL=http://localhost:7575 CANTON_NTT_FLOW_SERVICE_URL=http://127.0.0.1:7599 \
 //      CANTON_NTT_SETUP=<setup-out.json> bun run test
 //

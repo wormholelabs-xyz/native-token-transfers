@@ -35,10 +35,27 @@ func (e *upstreamHTTPError) Error() string {
 // above its http-list-max-elements-limit.
 const publicMessageUpstreamListLimit = "upstream ledger list limit reached"
 
+// Fixed client texts of a core disclosure service failure.
+const (
+	publicMessageCoreDisclosureError       = "core disclosure service error"
+	publicMessageCoreDisclosureUnavailable = "core disclosure service unavailable, retry"
+	publicMessageCoreDisclosureTimeout     = "core disclosure service timeout"
+	publicMessageCoreContractNotActive     = "core contract not active, retry"
+)
+
 // publicMessageFor is the fixed client text for a 5xx status and its cause.
 func publicMessageFor(status int, err error) string {
-	if status == http.StatusBadGateway && errors.Is(err, errUpstreamListLimitExceeded) {
+	switch {
+	case status == http.StatusBadGateway && errors.Is(err, errUpstreamListLimitExceeded):
 		return publicMessageUpstreamListLimit
+	case status == http.StatusBadGateway && errors.Is(err, errCoreDisclosureAnswerRejected):
+		return publicMessageCoreDisclosureError
+	case status == http.StatusServiceUnavailable && errors.Is(err, errCoreDisclosureUnavailable):
+		return publicMessageCoreDisclosureUnavailable
+	case status == http.StatusServiceUnavailable && errors.Is(err, errCoreContractNotActive):
+		return publicMessageCoreContractNotActive
+	case status == http.StatusGatewayTimeout && errors.Is(err, errCoreDisclosureTimeout):
+		return publicMessageCoreDisclosureTimeout
 	}
 	return publicMessageForStatus(status)
 }
