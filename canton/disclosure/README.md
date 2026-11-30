@@ -32,14 +32,12 @@ The service does not start with a `--listen` address that is not a loopback
 IP address, unless you set `--behind-edge-proxy`. The name `localhost` is not
 a loopback IP address for this check.
 
-The service is not ready for public mainnet traffic. Public mainnet traffic
-waits for one of these changes:
+The participant list limit stops a flow when a template has more contracts
+than the limit. See [Bounds](#bounds). This applies to the flow routes and to
+the CIP-0056 registry routes. One of these changes removes the failure:
 
-- The index of plan item N73-07.
+- A contract index.
 - Pages from `/v2/state/active-contracts-page` in place of one full list.
-
-The reason is the participant list limit. See [Bounds](#bounds). This
-applies to the flow routes and to the CIP-0056 registry routes.
 
 ## Endpoints
 

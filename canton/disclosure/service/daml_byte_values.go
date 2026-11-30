@@ -15,9 +15,9 @@ type damlByteValue struct {
 
 // decodeDamlByteValue requires the variant of typeName whose value is lowercase hex of
 // minimumHexLength to maximumHexLength characters.
-func decodeDamlByteValue(data []byte, typeName string, minimumHexLength, maximumHexLength int) (string, error) {
+func decodeDamlByteValue(rawDamlJSON []byte, typeName string, minimumHexLength, maximumHexLength int) (string, error) {
 	var byteValue damlByteValue
-	if err := json.Unmarshal(data, &byteValue); err != nil {
+	if err := json.Unmarshal(rawDamlJSON, &byteValue); err != nil {
 		return "", fmt.Errorf("%s: not a {tag, value} variant: %w", typeName, err)
 	}
 	if byteValue.Tag == nil || byteValue.Value == nil {
@@ -50,8 +50,8 @@ func isLowercaseHex(text string) bool {
 // nttManagerAddressValue is an NttManagerAddress: 64 lowercase hex characters.
 type nttManagerAddressValue struct{ nttManagerAddressHexText string }
 
-func (address *nttManagerAddressValue) UnmarshalJSON(data []byte) error {
-	hexText, err := decodeDamlByteValue(data, "NttManagerAddress", 64, 64)
+func (address *nttManagerAddressValue) UnmarshalJSON(rawDamlJSON []byte) error {
+	hexText, err := decodeDamlByteValue(rawDamlJSON, "NttManagerAddress", 64, 64)
 	if err != nil {
 		return err
 	}
@@ -63,22 +63,22 @@ func (address nttManagerAddressValue) String() string { return address.nttManage
 
 // emitterAddressValue is an EmitterAddress (wormhole-core Wormhole.Core.Bytes): 64 lowercase hex
 // characters.
-type emitterAddressValue struct{ hex string }
+type emitterAddressValue struct{ emitterAddressHexText string }
 
-func (address *emitterAddressValue) UnmarshalJSON(data []byte) error {
-	hexText, err := decodeDamlByteValue(data, "EmitterAddress", 64, 64)
+func (address *emitterAddressValue) UnmarshalJSON(rawDamlJSON []byte) error {
+	hexText, err := decodeDamlByteValue(rawDamlJSON, "EmitterAddress", 64, 64)
 	if err != nil {
 		return err
 	}
-	address.hex = hexText
+	address.emitterAddressHexText = hexText
 	return nil
 }
 
 // digestNibblePrefixValue is a DigestNibblePrefix: 0 to 63 lowercase hex characters.
 type digestNibblePrefixValue struct{ digestNibblePrefixHexText string }
 
-func (prefix *digestNibblePrefixValue) UnmarshalJSON(data []byte) error {
-	hexText, err := decodeDamlByteValue(data, "DigestNibblePrefix", 0, 63)
+func (prefix *digestNibblePrefixValue) UnmarshalJSON(rawDamlJSON []byte) error {
+	hexText, err := decodeDamlByteValue(rawDamlJSON, "DigestNibblePrefix", 0, 63)
 	if err != nil {
 		return err
 	}

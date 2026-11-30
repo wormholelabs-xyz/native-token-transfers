@@ -229,8 +229,8 @@ func run(ctx context.Context, opts *options, stderr io.Writer) error {
 	if err := checkCoreDisclosureURL(opts.coreDisclosureURL); err != nil {
 		return err
 	}
-	coreContracts := newCoreDisclosureClient(opts.coreDisclosureURL, newDirectHTTPClient(&tls.Config{MinVersion: tls.VersionTLS12}, coreDisclosureRequestTimeout))
-	srv := newServer(opts, acs, coreContracts)
+	coreDisclosure := newCoreDisclosureClient(opts.coreDisclosureURL, newDirectHTTPClient(&tls.Config{MinVersion: tls.VersionTLS12}, coreDisclosureRequestTimeout))
+	srv := newServer(opts, acs, coreDisclosure)
 	srv.registry = registry
 
 	ln, err := net.Listen("tcp", opts.listen)

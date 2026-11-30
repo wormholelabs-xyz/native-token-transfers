@@ -28,8 +28,8 @@ type managerPeer struct {
 // accepts an object keyed by the chain id. A key may be a JSON string or a JSON number.
 type nttPeerMap map[string]managerPeer
 
-func (peers *nttPeerMap) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
+func (peers *nttPeerMap) UnmarshalJSON(rawPeersJSON []byte) error {
+	trimmed := bytes.TrimSpace(rawPeersJSON)
 	decoded := make(nttPeerMap)
 	switch {
 	case len(trimmed) > 0 && trimmed[0] == '[':
@@ -95,7 +95,7 @@ func (peers nttPeerMap) add(rawChainID, rawPeer json.RawMessage) error {
 	if err := json.Unmarshal(rawPeer, &peer); err != nil {
 		return fmt.Errorf("peers: chain id %s: %w", key, err)
 	}
-	if peer.ManagerAddress.nttManagerAddressHexText == "" || peer.TransceiverAddress.hex == "" {
+	if peer.ManagerAddress.nttManagerAddressHexText == "" || peer.TransceiverAddress.emitterAddressHexText == "" {
 		return fmt.Errorf("peers: chain id %s: peer has no managerAddress or no transceiverAddress", key)
 	}
 	decimals, err := strconv.ParseInt(peer.Decimals.String(), 10, 64)
@@ -108,7 +108,7 @@ func (peers nttPeerMap) add(rawChainID, rawPeer json.RawMessage) error {
 	}
 	peers[key] = managerPeer{
 		ManagerAddress:     peer.ManagerAddress.nttManagerAddressHexText,
-		TransceiverAddress: peer.TransceiverAddress.hex,
+		TransceiverAddress: peer.TransceiverAddress.emitterAddressHexText,
 		Decimals:           json.Number(strconv.FormatInt(decimals, 10)),
 	}
 	return nil

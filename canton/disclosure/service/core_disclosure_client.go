@@ -205,8 +205,8 @@ func parseCoreContractDisclosure(body []byte, wantTail string) (coreContractDisc
 	if len(blobBytes) == 0 {
 		return coreContractDisclosure{}, errors.New("createdEventBlob is empty")
 	}
-	if *wireBody.SynchronizerID == "" || len(*wireBody.SynchronizerID) > maxPartyIDBytes {
-		return coreContractDisclosure{}, fmt.Errorf("synchronizerId has %d bytes, expected 1 to %d", len(*wireBody.SynchronizerID), maxPartyIDBytes)
+	if *wireBody.SynchronizerID == "" || len(*wireBody.SynchronizerID) > maxSynchronizerIDBytes {
+		return coreContractDisclosure{}, fmt.Errorf("synchronizerId has %d bytes, expected 1 to %d", len(*wireBody.SynchronizerID), maxSynchronizerIDBytes)
 	}
 	return coreContractDisclosure{
 		templateID:     templateID,

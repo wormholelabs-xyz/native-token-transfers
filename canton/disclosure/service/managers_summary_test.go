@@ -155,7 +155,7 @@ func TestNttPeerMapUnmarshal(t *testing.T) {
 func TestEmitterAddressValue(t *testing.T) {
 	var address emitterAddressValue
 	require.NoError(t, json.Unmarshal([]byte(`{"tag":"EmitterAddress","value":"`+testPeerTransceiverAddress+`"}`), &address))
-	assert.Equal(t, testPeerTransceiverAddress, address.hex)
+	assert.Equal(t, testPeerTransceiverAddress, address.emitterAddressHexText)
 	for _, bad := range []string{
 		`{"tag":"EmitterAddress","value":"` + strings.ToUpper(testPeerTransceiverAddress) + `"}`,
 		`{"tag":"EmitterAddress","value":"` + testPeerTransceiverAddress + `00"}`,
