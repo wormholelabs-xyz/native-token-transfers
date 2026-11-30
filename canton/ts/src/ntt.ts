@@ -626,7 +626,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
 
   /**
    * Token decimals: the config's, else the manager summary's; both must agree when both exist. A caller that
-   * scales an amount with it must pass it as the transfer's tokenDecimals.
+   * scales an amount with it must pass it as the transfer's tokenDecimals. Without config or options.adminParty:
+   * the flow service's /v1/managers answer, unauthenticated.
    */
   async getTokenDecimals(): Promise<number> {
     const configured = this.contracts.ntt!.tokenDecimals;
@@ -1512,6 +1513,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
    * from the manager's is refused, as is dust the peer cannot represent (sendableAmount). The command id derives
    * from transfer and nonce, so a same-nonce retry is deduplicated. Read the message id with
    * messageIdFromTransaction or getMessageId.
+   * WARNING: with neither, nothing checks the caller's scale.
    */
   async *transfer(
     sender: AccountAddress<C>,

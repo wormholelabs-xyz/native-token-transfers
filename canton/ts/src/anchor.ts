@@ -620,7 +620,7 @@ export function flowDisclosures(
  *
  * SECURITY: the blob is parsed, not authenticated; unless a command discloses it, a hostile flow service can
  * serve a forged node. From an honest service true is final (a digest never leaves the trie); false is as fresh
- * as the service's view.
+ * as the service's view: a stale or withheld node reads as not consumed.
  */
 export function flowReplayNodeRecordsDigest(
   flow: VerifiedNttFlow,
