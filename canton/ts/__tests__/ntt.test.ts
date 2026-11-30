@@ -205,6 +205,15 @@ describe("getters", () => {
     );
   });
 
+  it("reports no peer when the manager's peer table lacks the chain, whatever the config names", async () => {
+    const configuredOnly = nttOf("burning", {
+      overrides: {
+        peers: { Solana: { manager: "11".repeat(32), tokenDecimals: 9 } },
+      },
+    });
+    expect(await configuredOnly.getPeer("Solana")).toBeNull();
+  });
+
   it("has one Wormhole transceiver at the configured address", async () => {
     const transceiver = (await burning.getTransceiver(0))!;
     expect(await burning.getTransceiver(1)).toBeNull();
@@ -561,6 +570,50 @@ describe("transfer", () => {
       )
     ).toEqual([SETUP.user]);
   });
+
+  it("getMessageId reads as the connection's readers when the call names none", async () => {
+    const update = {
+      json: {
+        update: { Transaction: { value: SANDBOX.lockTransfer.transaction } },
+      },
+    };
+    const { fetchFunction, requests } = mockFetch({
+      "/v2/updates/update-by-id": [update, update],
+    });
+    const eventFormat = (index: number) =>
+      (
+        requests[index]!.body as never as {
+          updateFormat: {
+            includeTransactions: {
+              eventFormat: {
+                filtersByParty?: object;
+                filtersForAnyParty?: object;
+              };
+            };
+          };
+        }
+      ).updateFormat.includeTransactions.eventFormat;
+    const { updateId } = SANDBOX.lockTransfer.transaction;
+    // CantonPlatformOptions.readAs travels on the connection.
+    const withReaders = CantonNtt.withOptions(
+      "Devnet",
+      "Canton",
+      new CantonLedgerClient({
+        baseUrl: "http://participant.test",
+        fetch: fetchFunction,
+        readAs: [SETUP.user],
+      }),
+      contractsOf("locking"),
+      { flowSource: recordedFlowSource() }
+    );
+    await withReaders.getMessageId(updateId);
+    expect(Object.keys(eventFormat(0).filtersByParty!)).toEqual([SETUP.user]);
+    // With no reader anywhere, the read is for any party.
+    await nttOf("locking", { ledgerFetch: fetchFunction }).getMessageId(
+      updateId
+    );
+    expect(eventFormat(1).filtersForAnyParty).toBeDefined();
+  });
 });
 
 describe("redeem", () => {
@@ -814,5 +867,17 @@ describe("fromRpc", () => {
     await expect(CantonNtt.fromRpc(ledger, {} as never)).rejects.toThrow(
       /exactly one configured Canton chain/
     );
+    // A Wormhole instance gives the platform the config of every chain of the network.
+    const sepolia = { ...chainConfig, key: "Sepolia", platform: "Evm" };
+    const amongOthers = await CantonNtt.fromRpc(ledger, {
+      Sepolia: sepolia,
+      Canton: chainConfig,
+      Solana: { ...chainConfig, key: "Solana", platform: "Solana" },
+    } as never);
+    expect(amongOthers.chain).toBe("Canton");
+    expect(amongOthers.managerAddress).toBe(SETUP.locking.managerAddress);
+    await expect(
+      CantonNtt.fromRpc(ledger, { Sepolia: sepolia } as never)
+    ).rejects.toThrow(/exactly one configured Canton chain, found 0/);
   });
 });

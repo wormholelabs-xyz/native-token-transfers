@@ -109,6 +109,11 @@ export namespace NttRoute {
      * holds only the hash of the recipient party, and the Canton redeem needs the party.
      */
     recipient?: string;
+    /**
+     * The sender party, recorded by initiate for a Canton source: tracking reads the transfer's
+     * update from the participant as this party, which the sender's own token may do.
+     */
+    sender?: string;
   };
 
   export interface ValidatedParams

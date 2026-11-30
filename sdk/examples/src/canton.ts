@@ -84,6 +84,10 @@ class Canton<N extends Network> extends CantonPlatform<N> {
       tokenProvider: staticTokenProvider(env("CANTON_TOKEN")),
       // or: oauthClientCredentialsTokenProvider({ tokenUrl, clientId, clientSecret })
       instrumentDecimals: { [CANTON_TOKEN]: CANTON_TOKEN_DECIMALS },
+      // A transaction is read as this party when a call names none, as route.resume of a
+      // transfer out of Canton does. Without it the read is for any party, which a token
+      // that only acts as CANTON_PARTY may not do.
+      readAs: [env("CANTON_PARTY")],
     });
   }
 }

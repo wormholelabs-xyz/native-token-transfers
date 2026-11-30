@@ -1,5 +1,9 @@
 import type { Chain, Network } from "@wormhole-foundation/sdk-base";
-import { encoding, toChainId } from "@wormhole-foundation/sdk-base";
+import {
+  chainToPlatform,
+  encoding,
+  toChainId,
+} from "@wormhole-foundation/sdk-base";
 import type {
   AccountAddress,
   ChainAddress,
@@ -143,7 +147,10 @@ export interface CantonNttOptions {
   fetch?: FetchFunction;
   /** Wait before a rebuild reads a flow again (default 5.5 s, past the service cache) */
   rebuildDelayMs?: number;
-  /** Parties whose view getMessageId reads when the call names none */
+  /**
+   * Parties whose view getMessageId reads when the call names none; default: the readers of the
+   * connection (CantonPlatformOptions.readAs)
+   */
   readAs?: readonly string[];
   /**
    * The party this client administers the deployment as, hosted on the connected participant.
@@ -371,14 +378,17 @@ export class CantonNtt<N extends Network, C extends CantonChains>
 
   /**
    * Builds the client from the platform config, which must hold exactly one Canton chain with
-   * `contracts.ntt` (as CantonWormholeCore.fromRpc does). No ledger call is made.
+   * `contracts.ntt` (as CantonWormholeCore.fromRpc does). Chains of other platforms are
+   * ignored: a Wormhole instance gives each platform the config of every chain of the network.
+   * No ledger call is made.
    */
   static async fromRpc<N extends Network>(
     connection: CantonLedgerClient,
     config: ChainsConfig<N, CantonPlatformType>
   ): Promise<CantonNtt<N, CantonChains>> {
     const configured = Object.entries(config).filter(
-      ([, chainConfig]) => !!chainConfig
+      ([chain, chainConfig]) =>
+        !!chainConfig && chainToPlatform.get(chain) === "Canton"
     );
     if (configured.length !== 1)
       throw new Error(
@@ -699,8 +709,11 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * The peer of a chain: from the manager summary, else from the config. A peer in both must
-   * agree. Canton has no rate limits, so the inbound limit is 0 with a rate limit duration of 0.
+   * The peer of a chain, from the manager's peer table. A configured peer must agree with it.
+   * When the table was read and has no entry for the chain, the answer is null even if the
+   * config names a peer: the manager would refuse the transfer. The configured peer is the
+   * answer only when the table could not be read (the manager summary failed, or it has no
+   * peers). Canton has no rate limits, so the inbound limit is 0 with a rate limit duration of 0.
    */
   async getPeer<PC extends Chain>(chain: PC): Promise<Ntt.Peer<PC> | null> {
     const configured = this.configuredPeer(chain);
@@ -735,7 +748,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
         tokenDecimals: served.decimals,
         inboundLimit: 0n,
       };
-    if (!configured) return null;
+    if (servedPeers !== undefined || !configured) return null;
     if (configured.tokenDecimals === undefined)
       throw new Error(`The configured peer of ${chain} has no tokenDecimals`);
     return {
@@ -1685,7 +1698,9 @@ export class CantonNtt<N extends Network, C extends CantonChains>
 
   /**
    * The message id of a committed Transfer, read from the participant. The reader (`readAs`,
-   * options.readAs, or any party) must be an informee: the sender is one.
+   * options.readAs, the connection's readers from CantonPlatformOptions.readAs, or any party)
+   * must be an informee: the sender is one. Reading for any party needs a token with the
+   * CanReadAsAnyParty right.
    */
   async getMessageId(
     txid: TxHash,
@@ -1693,7 +1708,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   ): Promise<WormholeMessageId> {
     const parties =
       readAs === undefined
-        ? this.options.readAs
+        ? (this.options.readAs ?? this.connection.readAs)
         : typeof readAs === "string"
           ? [readAs]
           : readAs;

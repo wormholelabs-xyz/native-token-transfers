@@ -465,6 +465,40 @@ describe("cantonSend result handling", () => {
     expect(message).toContain(context.submits()[0]!.body.commands.commandId);
   });
 
+  test("token provider failure at the submit: not submitted, not result unknown", async () => {
+    // A first send counts the token requests, so the second can fail exactly at the submit.
+    const counting = setup({ deployment: "sbxburn" });
+    let tokenRequests = 0;
+    counting.clients.ledger = new CantonLedgerClient({
+      baseUrl: JSON_API_URL,
+      fetch: counting.network.fetchFunction,
+      tokenProvider: async () => `token-${++tokenRequests}`,
+    });
+    await cantonSend(counting.clients, sendInput(counting), { dryRun: false });
+    expect(tokenRequests).toBeGreaterThan(1);
+
+    const context = setup({ deployment: "sbxburn" });
+    let requested = 0;
+    context.clients.ledger = new CantonLedgerClient({
+      baseUrl: JSON_API_URL,
+      fetch: context.network.fetchFunction,
+      tokenProvider: async () => {
+        if (++requested === tokenRequests)
+          throw new Error("token endpoint answered HTTP 500");
+        return "token";
+      },
+    });
+    const error = await cantonSend(context.clients, sendInput(context), {
+      dryRun: false,
+    }).catch((err: Error) => err);
+    const { message } = error as Error;
+    expect(message).toMatch(
+      /^Canton command ntt-private-send-[0-9a-f]{64} was not submitted \(POST .* was not sent: the token provider failed \(token endpoint answered HTTP 500\)\)\. Run the same send with --transfer-nonce 7/
+    );
+    expect(message).not.toContain("result unknown");
+    expect(context.submits()).toHaveLength(0);
+  });
+
   test("ledger rejection: says rejected, names the command id and the nonce", async () => {
     const context = setup({
       deployment: "sbxburn",
