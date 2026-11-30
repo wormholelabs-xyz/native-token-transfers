@@ -21,7 +21,7 @@ template DepositPreapproval
     instrumentId : InstrumentId
   where
     signatory owner
-    -- Admin controls 'Deposit'; as observer it can resolve this contract.
+    -- Admin controls 'Deposit'; observer lets its tooling and disclosed relayers resolve it.
     observer instrumentId.admin
 
     -- | Mint @amount@ to @owner@. Runs under the instrument admin's inherited
