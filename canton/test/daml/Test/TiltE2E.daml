@@ -1,28 +1,25 @@
--- | Canton side of the Canton <-> Ethereum NTT end-to-end test that runs on
--- Tilt (`Tiltfile.canton-evm`, driven by `canton/e2e/run.sh`).
+-- | Canton side of the Canton <-> Ethereum NTT end-to-end test that runs on Tilt
+-- (`Tiltfile.canton-evm`, driven by `canton/e2e/run.sh`).
 --
--- Unlike the rest of this package, these scripts run against a live ledger
--- that a real guardian watches, and they consume VAAs that guardian signed.
--- Each entry point takes a JSON input and returns a JSON output, so the shell
--- driver passes party ids and addresses between steps instead of contract ids:
--- every step re-resolves the live contracts it needs, as the run's
--- @guardianGovernance@ (gg), which signs every contract the steps look up.
+-- These scripts run against a live ledger that a real guardian watches, and
+-- consume VAAs that guardian signed. Each entry point takes a JSON input and
+-- returns a JSON output, so the shell driver passes party ids and addresses
+-- between steps instead of contract ids: every step re-resolves the live
+-- contracts it needs as the run's @guardianGovernance@ (gg), which signs every
+-- contract the steps look up.
 --
--- Byte values cross the JSON boundary as plain lowercase hex 'Text' (no @0x@),
--- not as the core's typed byte values ('NttManagerAddress', 'EmitterAddress',
--- ...), whose JSON form is a record. The scripts convert at the boundary with
--- 'parseHexTextOrAbort' and 'hexTextOf', as 'Test.TestNtt.integrationNttReceiveMatch'
--- does.
+-- Byte values cross the JSON boundary as lowercase hex 'Text' (no @0x@), not as
+-- the core's typed byte values, whose JSON form is a record. The scripts convert
+-- with 'parseHexTextOrAbort' and 'hexTextOf', as
+-- 'Test.TestNtt.integrationNttReceiveMatch' does.
 --
--- The deployment is burn/mint (the canonical gg-administered 'CoinFactory'),
--- with 8 token decimals. Every party carries a per-run label, so a rerun
--- against the same sandbox (or a sandbox the core bootstrap already populated)
--- never collides on a party hint. That label is why the setup below creates
--- the core and the NTT root itself instead of calling 'Test.TestCore.setup'
--- and 'Test.TestNtt.createNttGovernanceRoot', which use fixed party hints.
+-- The deployment is burn/mint (canonical gg-administered 'CoinFactory') with 8
+-- token decimals. Every party carries a per-run label, so a rerun against the
+-- same sandbox never collides on a party hint. That is why the setup creates the
+-- core and the NTT root itself instead of calling 'Test.TestCore.setup' and
+-- 'Test.TestNtt.createNttGovernanceRoot', which use fixed party hints.
 --
--- None of these are run by `dpm test` (they take arguments); they are only
--- compiled.
+-- The scripts take arguments, so `dpm test` only compiles them.
 module Test.TiltE2E where
 
 import Daml.Script hiding (AnyContractId)

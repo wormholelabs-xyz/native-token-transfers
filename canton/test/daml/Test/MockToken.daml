@@ -1,11 +1,9 @@
--- | A minimal CIP-0056 token for tests: just enough of 'Holding' and
--- 'Allocation' for 'Wormhole.Core.Fees.chargeFee', without the splice-amulet
--- closure. Divergences from a real registry: no deadline enforcement and no
--- locking/change (each allocation minted whole).
+-- | Minimal CIP-0056 token for tests: 'Holding' and 'Allocation' for
+-- 'Wormhole.Core.Fees.chargeFee'. No deadline enforcement, no locking or
+-- change (each allocation is minted whole).
 --
--- 'FakeAllocation' proves the admin-signature pin: its view claims an arbitrary
--- instrument but carries only the sender's signature — a genuine allocation is
--- admin-co-signed, which can't be forged.
+-- 'FakeAllocation' proves the admin-signature pin: a genuine allocation is
+-- admin-co-signed and cannot be forged.
 module Test.MockToken where
 
 import Daml.Script
@@ -98,8 +96,7 @@ template FakeAllocation
       allocation_withdrawImpl _self _arg =
         pure Allocation_WithdrawResult with senderHoldingCids = [], meta = emptyMetadata
 
--- | The bridge's allocation convention: @executor = sender = payer@, @receiver@ =
--- fee recipient. Timestamps are placeholders (no deadline enforcement).
+-- | Bridge allocation convention: @executor = sender = payer@, @receiver@ = fee recipient.
 mkAllocationSpec : Party -> Party -> InstrumentId -> Decimal -> Time -> AllocationSpecification
 mkAllocationSpec payer recipient instrument amount now = AllocationSpecification with
   settlement = SettlementInfo with
@@ -117,8 +114,7 @@ mkAllocationSpec payer recipient instrument amount now = AllocationSpecification
     instrumentId = instrument
     meta = emptyMetadata
 
--- | Wallet+registry side: mint an admin-co-signed allocation of @amount@ from
--- @payer@ to @recipient@, with empty 'ExtraArgs'.
+-- | Mint an admin-co-signed allocation of @amount@ from @payer@ to @recipient@.
 mintAndAllocate : Party -> Party -> Party -> InstrumentId -> Decimal -> Script (ContractId Allocation, ExtraArgs)
 mintAndAllocate admin payer recipient instrument amount = do
   now <- getTime
