@@ -112,12 +112,9 @@ import {
 } from "./nttContracts.js";
 import { CantonNttWormholeTransceiver } from "./transceiver.js";
 
-/** Canton settings of an NTT deployment, beside the generic NTT contracts (plan 3.2) */
+/** Canton settings of an NTT deployment, beside the generic NTT contracts */
 export interface CantonNttSettings {
-  /**
-   * The party that owns the lock/unlock reserve: the admin, or nttCustody when gg is admin. The
-   * anchor checks pin it (plan 3.5, layer 3); a transfer needs it.
-   */
+  /** Owner of the lock/unlock reserve: the admin, or nttCustody when gg is admin; anchor-pinned, needed by a transfer */
   reserveCustodian?: string;
   /** Base URL of the NTT flow service; default: the network's entry of nttFlowServiceUrls */
   flowServiceUrl?: string;
@@ -129,10 +126,7 @@ export interface CantonNttSettings {
   mode?: Ntt.Mode;
 }
 
-/**
- * Ntt.Contracts for Canton: `manager` and `transceiver.wormhole` are 64-hex addresses, `token` is
- * the instrument "<admin>/<id>", `peers` hold the peer managers by chain (plan 3.2).
- */
+/** Ntt.Contracts for Canton: `manager` and `transceiver.wormhole` are 64-hex addresses, `token` is the instrument "<admin>/<id>", `peers` hold peer managers by chain */
 export type CantonNttContracts = Ntt.Contracts & { canton?: CantonNttSettings };
 
 /** Settings of a CantonNtt that are objects, not config values */
@@ -146,10 +140,9 @@ export interface CantonNttOptions {
   /** Parties whose view getMessageId reads when the call names none */
   readAs?: readonly string[];
   /**
-   * The party this client administers the deployment as, hosted on the connected participant.
-   * When set, the getters read the NttManager from this party's own active contract set (it is a
-   * signatory), and the admin methods act as it when no payer is given. A party that no longer
-   * sees the manager (after an admin transfer) falls back to /v1/managers for the getters.
+   * Party this client administers the deployment as, hosted on the connected participant. Getters read the
+   * NttManager from its own active contract set; admin methods act as it when no payer is given. A party that
+   * no longer sees the manager falls back to /v1/managers.
    */
   adminParty?: string;
 }
@@ -169,13 +162,11 @@ export interface OwnAdminTransferProposal {
 
 /** Ntt.TransferOptions plus the Canton ones */
 export interface CantonNttTransferOptions extends Ntt.TransferOptions {
-  /** The transfer nonce (uint32); random when absent. Retrying with the same nonce is deduplicated. */
+  /** Transfer nonce (uint32); random when absent. A retry with the same nonce is deduplicated. */
   nonce?: number;
   /**
-   * The decimals the caller scaled the amount with (Ntt.TransferOptions). The transfer is refused
-   * when the NttManager it submits against has other decimals. Set it whenever the amount was
-   * scaled with decimals read apart from this transfer: getTokenDecimals answers from
-   * /v1/managers, which nothing authenticates.
+   * Decimals the caller scaled the amount with. The transfer is refused when the NttManager has other
+   * decimals. Set it whenever the scale came from getTokenDecimals (/v1/managers, unauthenticated).
    */
   tokenDecimals?: number;
 }
@@ -183,8 +174,7 @@ export interface CantonNttTransferOptions extends Ntt.TransferOptions {
 /** Canton options of a redeem */
 export interface CantonNttRedeemOptions extends Ntt.RedeemOptions {
   /**
-   * The recipient party. The VAA holds only its hash; without this option the payer is used when
-   * its hash is the VAA recipient.
+   * Recipient party; defaults to the payer when its hash is the VAA recipient (the VAA holds only the hash).
    */
   recipient?: string;
 }
@@ -307,11 +297,9 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
- * The NTT protocol on Canton (ntt 0.7.0). Reads come from the NTT flow service: the manager
- * summary for the getters, the anchored NttManager blob of a flow for everything a submission
- * depends on. Transfers and redeems are one command each, built for a local party; the unsigned
- * transaction carries a rebuild function that a Canton signer calls after a stale-contract
- * rejection.
+ * The NTT protocol on Canton. Reads come from the NTT flow service; submissions depend on the anchored
+ * NttManager blob of a flow. Transfers and redeems are one command each; the unsigned transaction carries a
+ * rebuild function for stale-contract rejections.
  */
 export class CantonNtt<N extends Network, C extends CantonChains>
   implements Ntt<N, C>
@@ -370,8 +358,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * Builds the client from the platform config, which must hold exactly one Canton chain with
-   * `contracts.ntt` (as CantonWormholeCore.fromRpc does). No ledger call is made.
+   * Builds the client from the platform config; it must hold exactly one Canton chain with `contracts.ntt`.
    */
   static async fromRpc<N extends Network>(
     connection: CantonLedgerClient,
@@ -448,11 +435,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     };
   }
 
-  // ---------------------------------------------------------------------------------------------
-  // Reads
-  // ---------------------------------------------------------------------------------------------
-
-  /** The /v1/managers entry of the configured manager. For display; never a trust anchor. */
+  /** The /v1/managers entry of the configured manager; display only. */
   async managerSummary(): Promise<NttManagerSummary> {
     const matches = (await this.flowSource().managers()).filter(
       (manager) => manager.managerAddress === this.managerAddress
@@ -478,7 +461,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       },
       { includeCreatedEventBlob: true }
     );
-    // A contract of another ntt package has a layout this client does not know; it is never ours.
+    // another ntt package has an unknown layout
     return contracts
       .map((active) => disclosedContractFromActive(active, role))
       .filter((contract) =>
@@ -489,11 +472,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * The configured NttManager as a party sees it in its own active contract set: the admin and
-   * the other signatories see it, nobody else does. The participant is the party's own, so this
-   * read needs no flow service; it still passes the manager checks (pinned package, signatories,
-   * address, custodian relation; anchor.ts checkManagerContract). Undefined when the party sees
-   * no such manager.
+   * The configured NttManager from a party's own active contract set (admin and other signatories see it).
+   * Passes the manager checks (anchor.ts checkManagerContract). Undefined when the party sees none.
    */
   async ownManager(
     party: string,
@@ -532,8 +512,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * The policy of a read: the configured token, mode and custodian are left to the getters, which
-   * compare them with the config and report the difference.
+   * Read policy: the configured token, mode and custodian are left to the getters to compare.
    */
   private readPolicy(): NttAnchorPolicy {
     const {
@@ -546,11 +525,9 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * The manager as the getters read it. With options.adminParty set and the manager in that
-   * party's own active contract set, the own view wins. /v1/managers is then a cross-check only:
-   * when it names the same contract, any field that differs is an error; when it names another
-   * contract (its cache trails a change by a few seconds), or it cannot be read, it is not used.
-   * Without an own view, the /v1/managers entry is the answer, as before.
+   * The manager as the getters read it. With options.adminParty set and the manager in its own view, that view
+   * wins and /v1/managers is a cross-check: a differing field is an error; a different contract or an unreadable
+   * entry is ignored. Otherwise /v1/managers is the answer.
    */
   async managerState(): Promise<NttManagerSummary> {
     const party = this.options.adminParty;
@@ -573,8 +550,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * A flow after the anchor checks (layers 1 to 3). The flow's NttManager blob gives the manager
-   * fields every submission depends on.
+   * A flow after the anchor checks (layers 1 to 3); its NttManager blob gives the manager fields.
    */
   async verifiedFlow(
     flow: NttFlowName,
@@ -582,7 +558,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     context: FlowContext = {},
     policy: NttAnchorPolicy = this.anchorPolicy()
   ): Promise<VerifiedNttFlow> {
-    // The manager is always this deployment's; a parameter cannot replace it.
+    // manager is fixed to this deployment
     if ("manager" in parameters)
       throw new Error("A flow parameter cannot name the manager");
     const source = this.flowSource();
@@ -594,10 +570,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * The manager fields read from the anchored blob of the transfer flow. The configured token
-   * and mode are not pinned here, so verifyAddresses can report them. Only the NttManager is
-   * used: a role the service cannot supply for a transfer (a custodian's preapproval or pot) does
-   * not stop the read.
+   * Manager fields from the anchored blob of the transfer flow. Token and mode are unpinned so verifyAddresses
+   * can report them.
    */
   async verifiedManager(): Promise<NttManagerView> {
     const {
@@ -630,7 +604,6 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     ) as unknown as AccountAddress<C>;
   }
 
-  /** Canton NTT has no pauser role */
   async getPauser(): Promise<AccountAddress<C> | null> {
     return null;
   }
@@ -652,11 +625,9 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * The token decimals: the config's, else the manager summary's; both must agree when both exist.
-   * Without a configured value and without options.adminParty this is the flow service's word
-   * (/v1/managers). A caller that scales a transfer amount with it must pass the same value as
-   * the transfer's tokenDecimals option, which is compared with the NttManager the command
-   * submits against.
+   * Token decimals: the config's, else the manager summary's; both must agree when both exist. A caller that
+   * scales an amount with it must pass it as the transfer's tokenDecimals. Without config or options.adminParty:
+   * the flow service's /v1/managers answer, unauthenticated.
    */
   async getTokenDecimals(): Promise<number> {
     const configured = this.contracts.ntt!.tokenDecimals;
@@ -699,8 +670,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * The peer of a chain: from the manager summary, else from the config. A peer in both must
-   * agree. Canton has no rate limits, so the inbound limit is 0 with a rate limit duration of 0.
+   * Peer of a chain: manager summary, else config; both must agree. Inbound limit is 0 (no rate limits).
    */
   async getPeer<PC extends Chain>(chain: PC): Promise<Ntt.Peer<PC> | null> {
     const configured = this.configuredPeer(chain);
@@ -786,9 +756,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * Compares the config with the anchored manager: the transceiver address is recomputed from gg
-   * and the manager's transceiver emitter id (Emitter owner gg), and the token, its decimals and
-   * the reserve custodian are compared. Returns the configured values that differ, or null.
+   * Differences between config and anchored manager: transceiver address (recomputed from gg and the
+   * transceiver emitter id), token, decimals, reserve custodian. Null when none.
    */
   async verifyAddresses(): Promise<Partial<Ntt.Contracts> | null> {
     const manager = await this.verifiedManager();
@@ -832,7 +801,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     ).messageFee;
   }
 
-  // Canton NTT has no rate limits and no inbound queue: "no limit" values, as XRPL returns them.
+  // fixed "no limit" values
 
   async getCurrentOutboundCapacity(): Promise<bigint> {
     return 0n;
@@ -852,7 +821,6 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     return 0n;
   }
 
-  /** 0: no rate limiting */
   async getRateLimitDuration(): Promise<bigint> {
     return 0n;
   }
@@ -871,23 +839,13 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * Whether the VAA's transfer has been redeemed: its digest is in the consumed set of the
-   * covering ReplayNode of this deployment's trie (consumer gg, namespace the manager's). Release
-   * and Mint consume the digest in the same transaction that delivers the tokens, and Canton has
-   * no inbound queue, so a consumed digest is a completed transfer.
+   * Whether the VAA's digest is in the consumed set of the covering ReplayNode (consumer gg, namespace the
+   * manager's). Release and Mint consume the digest in the delivering transaction, so consumed means completed.
+   * The node comes from the set-peer flow, which serves the covering node of any digest in either mode.
    *
-   * The node comes from the flow service's set-peer flow: the release and mint flows serve a node
-   * for a consumed digest too (so a flow answer alone tells nothing), and the mint flow needs the
-   * recipient party and its DepositPreapproval, which a VAA does not name. The set-peer flow
-   * serves the covering node of any digest in either mode. The node passes the anchor checks and
-   * is decoded from its blob; any layout mismatch throws.
-   *
-   * The answer is the flow service's word. Nothing here is submitted, so the ledger does not
-   * bind the node blob to a contract, and the checks only show that the blob is well formed: a
-   * hostile service can serve a forged node and report a digest as consumed (or not). With an
-   * honest service true is final and false is as fresh as its view of the trie (anchor.ts
-   * flowReplayNodeRecordsDigest). A false true costs no funds: the VAA stays redeemable, and
-   * Release and Mint check the replay state on the ledger.
+   * SECURITY: the answer is the flow service's word; the node blob is not bound to a contract, so a hostile
+   * service can forge it. True is final with an honest service; false is as fresh as its view (anchor.ts
+   * flowReplayNodeRecordsDigest). A wrong answer costs no funds: Release and Mint check replay state on the ledger.
    */
   async getIsExecuted(attestation: Ntt.Attestation): Promise<boolean> {
     this.checkInboundVaa(attestation);
@@ -901,24 +859,14 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * The same as getIsExecuted. On EVM a message is approved once the transceivers attest it on
-   * the destination, before (and apart from) its execution; the routes read "approved" as "the
-   * destination has started the redeem". Canton has no such step: Release and Mint verify the
-   * guardian-signed VAA and consume its digest in one transaction, and nothing about the VAA is
-   * on the ledger before that. Answering true for any guardian-signed VAA would report a redeem
-   * that has not begun, so approved means consumed, as on chains whose redeem is one step.
+   * Same as getIsExecuted: Canton has no attest-before-execute step, so approved means consumed.
    */
   async getIsApproved(attestation: Ntt.Attestation): Promise<boolean> {
     return this.getIsExecuted(attestation);
   }
 
-  // ---------------------------------------------------------------------------------------------
-  // Admin methods (milestone N4). The admin signs each one; it is read from the payer argument or
-  // options.adminParty. Each command acts on the NttManager the admin sees in its own active
-  // contract set; a command that publishes (SetPeer) takes the CoreState and the transceiver
-  // Emitter from the anchored transfer flow. When gg is the admin, admin changes are governance
-  // actions (SetPeerByVaa, AcceptAdminTransferByVaa, SetFactoryByVaa) and these methods refuse.
-  // ---------------------------------------------------------------------------------------------
+  // Admin methods: the admin signs each (payer argument, else options.adminParty). When gg is admin they refuse;
+  // use the governance VAA flows (SetPeerByVaa, AcceptAdminTransferByVaa, SetFactoryByVaa).
 
   /** The admin party of an admin method: the payer, else options.adminParty */
   private adminPartyOf(
@@ -1006,9 +954,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * SetPaused with newPaused = true, as the admin (the payer, else options.adminParty). Pausing
-   * blocks Transfer, Release and Mint; the admin choices keep working. Refuses a manager that is
-   * already paused. The manager is read from the admin's own view; no flow is read.
+   * SetPaused(true) as the admin. Blocks Transfer, Release and Mint; admin choices keep working. Refuses an
+   * already paused manager.
    */
   async *pause(
     payer?: AccountAddress<C>
@@ -1028,8 +975,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * One SetPeer command. `peerOf` makes the peer from the existing one (undefined when the chain
-   * has none), read at build time, so a rebuild merges into the current peer table.
+   * One SetPeer command. `peerOf` derives the peer from the existing one (undefined if none) at build time,
+   * so a rebuild merges into the current table.
    */
   private async setPeerEnvelope(
     admin: string,
@@ -1044,9 +991,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       );
     const peer = peerOf(own.manager.peers.get(chainId));
     checkPeerDecimals(peer.decimals);
-    // The admin is no stakeholder of the CoreState and the transceiver Emitter; the anchored
-    // transfer flow serves both. The flow's own NttManager may trail the admin's view by the
-    // service's cache; it must still be the same deployment.
+    // the admin is not a stakeholder of the CoreState and transceiver Emitter; the anchored transfer flow serves both
+    // the flow's manager may trail the admin's view by the service cache; it must be the same deployment
     const flow = await this.verifiedFlow(
       "transfer",
       {},
@@ -1111,11 +1057,9 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * Sets or replaces the peer of a chain: one SetPeer, which stores the peer manager address, the
-   * peer transceiver address and the peer token decimals together, and publishes a transceiver
-   * registration message (through the core, so the core message fee must be zero until N5). As
-   * the admin (the payer, else options.adminParty), who also pays the message. Addresses are
-   * universal or native addresses of `chain`, or 64-hex strings.
+   * One SetPeer: stores peer manager address, peer transceiver address and peer token decimals, and publishes a
+   * transceiver registration (core message fee must be zero). Admin is the payer, else options.adminParty.
+   * Addresses are universal or native addresses of `chain`, or 64-hex strings.
    */
   async *setPeerFull(
     chain: Chain,
@@ -1142,9 +1086,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * Changes the peer manager address and token decimals of a chain that has a peer, keeping its
-   * transceiver address (Canton's SetPeer sets all three; setPeerFull adds a peer). Canton has no
-   * rate limits, so inboundLimit must be 0.
+   * Changes peer manager address and decimals of an existing peer, keeping its transceiver address.
+   * inboundLimit must be 0.
    */
   async *setPeer(
     peer: ChainAddress,
@@ -1174,8 +1117,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * Changes the peer transceiver address of a chain that has a peer, keeping its manager address
-   * and decimals. Canton has one transceiver, index 0.
+   * Changes peer transceiver address of an existing peer, keeping manager address and decimals; index 0 only.
    */
   async *setTransceiverPeer(
     ix: number,
@@ -1210,14 +1152,10 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * Proposes `newOwner` as the next admin: creates an AdminTransferProposal signed by the current
-   * admin (the payer, else options.adminParty). This is the first half of Canton's two-step admin
-   * transfer. Nothing changes until the new admin accepts with acceptOwnership, signing as itself
-   * (AcceptAdminTransfer carries the proposer's standing consent and nests TransferAdmin, which
-   * needs both). A proposal to guardianGovernance is the custody opt-in: it completes only with
-   * AcceptAdminTransferByVaa, relayed with a guardian-signed governance VAA, not with
-   * acceptOwnership. The proposal stays until accepted, or until the proposer retracts it
-   * (RetractAdminTransfer, not built here); it goes stale when the admin changes.
+   * First half of the two-step admin transfer: creates an AdminTransferProposal signed by the current admin
+   * (payer, else options.adminParty). Nothing changes until the new admin accepts with acceptOwnership. A proposal
+   * to guardianGovernance is the custody opt-in; it completes only with AcceptAdminTransferByVaa. The proposal
+   * stays until accepted or retracted, and goes stale when the admin changes.
    */
   async *setOwner(
     newOwner: AccountAddress<C>,
@@ -1296,9 +1234,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     vettedFactory: string
   ): Promise<CantonCommandEnvelope> {
     const proposals = await this.ownAdminTransferProposals(newAdmin);
-    // The acceptor is no stakeholder of the manager yet: the anchored transfer flow serves it.
-    // The configured custodian is not pinned here; the acceptor's config may already name the
-    // custodianship it takes over. The custodian relation itself is still checked.
+    // the acceptor is not yet a manager stakeholder; the anchored transfer flow serves it
+    // custodian is not pinned (config may name the custodianship taken over); the custodian relation is checked
     const { reserveCustodian: _reserveCustodian, ...policy } =
       this.anchorPolicy();
     const flow = await this.verifiedFlow(
@@ -1360,14 +1297,10 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * The second half of Canton's two-step admin transfer (setOwner is the first): `newOwner`
-   * accepts the standing AdminTransferProposal from the current admin, signing as itself.
-   * AcceptAdminTransfer nests TransferAdmin with the proposer's stored consent, so the old admin
-   * does not sign again. The new admin names the committed factory it vetted (its contract id);
-   * the command is refused before submission when the manager commits another. For lock/unlock,
-   * the reserve custodian follows the admin and the LockedLedger's observer moves with it; a
-   * ledger that holds a balance is refused (moving the reserve is not built yet). The proposal is
-   * read from the new admin's own view, the manager and the ledger from the anchored transfer flow.
+   * Second half of the two-step admin transfer: `newOwner` accepts the standing AdminTransferProposal, signing
+   * as itself. The new admin names the committed factory it vetted by contract id; the command is refused when
+   * the manager commits another. Lock/unlock: the reserve custodian follows the admin; a ledger holding a balance
+   * is refused. The proposal is read from the new admin's view, manager and ledger from the anchored transfer flow.
    */
   async *acceptOwnership(
     newOwner: AccountAddress<C>,
@@ -1436,10 +1369,6 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     );
   }
 
-  // ---------------------------------------------------------------------------------------------
-  // Transfer
-  // ---------------------------------------------------------------------------------------------
-
   private unsignedTransaction(
     envelope: CantonCommandEnvelope,
     description: string,
@@ -1495,10 +1424,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     const flow = await this.verifiedFlow("transfer", {});
     const { manager } = flow;
     if (manager.paused) throw new NttAnchorError("the NttManager is paused");
-    // The amount is in units of the manager's tokenDecimals. A caller that scaled it with other
-    // decimals (a config, a platform default or a /v1/managers answer that differs) would move a
-    // multiple of the amount it meant. manager is read from the blob this command discloses, so
-    // these comparisons are against the contract the ledger runs the Transfer on.
+    // amount is in the manager's tokenDecimals; a config, platform default or /v1/managers scale that differs
+    // would move a multiple. manager comes from the blob this command discloses.
     const configuredDecimals = this.contracts.ntt!.tokenDecimals;
     if (
       configuredDecimals !== undefined &&
@@ -1581,15 +1508,12 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * One Transfer command: locks (locking mode) or burns (burning mode) `amount` units at the
-   * manager's tokenDecimals from the sender's unlocked holdings, and publishes the NTT message.
-   * A configured tokenDecimals, or an options.tokenDecimals, that differs from the manager's is
-   * refused, so an amount scaled with the wrong decimals never moves. With neither, nothing
-   * checks the caller's scale. An amount with dust the peer cannot represent is refused
-   * before anything is built (see
-   * sendableAmount). The command id derives from the transfer and the nonce, so a retry with the
-   * same nonce is deduplicated. Read the message id from the committed transaction with
+   * One Transfer command: locks (locking) or burns (burning) `amount` at the manager's tokenDecimals from the
+   * sender's unlocked holdings and publishes the NTT message. A configured or options.tokenDecimals that differs
+   * from the manager's is refused, as is dust the peer cannot represent (sendableAmount). The command id derives
+   * from transfer and nonce, so a same-nonce retry is deduplicated. Read the message id with
    * messageIdFromTransaction or getMessageId.
+   * WARNING: with neither, nothing checks the caller's scale.
    */
   async *transfer(
     sender: AccountAddress<C>,
@@ -1706,10 +1630,6 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     );
   }
 
-  // ---------------------------------------------------------------------------------------------
-  // Redeem
-  // ---------------------------------------------------------------------------------------------
-
   /** The VAA must transfer to the configured manager on this chain */
   private checkInboundVaa(vaa: Ntt.Attestation): void {
     const { payload } = vaa;
@@ -1801,10 +1721,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     };
     const commandId = redeemCommandId(digest);
     if (manager.tokenConfig === "LockUnlock") {
-      // Release checks the ledger balance and its custody pot before it moves anything. The flow
-      // service caches its reads, so right after a lock it can serve the ledger from before it;
-      // the ledger would then refuse the release with an assertion, not as a stale contract, and
-      // no signer rebuilds on that. Wait out the cache and read the flow once more instead.
+      // Release checks ledger balance and custody pot. The flow service cache can serve a pre-lock ledger; the ledger
+      // then refuses with an assertion, not a stale-contract error, so no signer rebuilds. Wait out the cache, read once more.
       const ledger = flowLockedLedger(flow);
       const release =
         untrimAmount(wireAmount, manager.tokenDecimals) *

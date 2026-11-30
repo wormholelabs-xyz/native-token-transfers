@@ -1,7 +1,6 @@
-// Client of the NTT flow service (canton/disclosure): the disclosure sets of the NTT flows and
-// the manager summary. Ported from the ntt CLI's former disclosure client, which this replaces,
-// with the same bounds and checks. The service is trusted for liveness only: every flow passes
-// the anchor checks (anchor.ts) before use, and a served payload is never a trust anchor.
+// Client of the NTT flow service (canton/disclosure): the disclosure sets of the NTT flows and the manager
+// summary. The service is trusted for liveness only: every flow passes the anchor checks (anchor.ts) before use,
+// and a served payload is never a trust anchor.
 import type {
   DisclosedContract,
   FetchFunction,
@@ -20,9 +19,9 @@ import {
 import type { NttTokenConfig } from "./nttContracts.js";
 
 /**
- * The flows this client reads. `set-peer` serves the governance path (SetPeerByVaa); this client
- * reads it only for the covering ReplayNode of a digest, the one flow that serves that node for
- * either mode without a recipient (getIsExecuted).
+ * The flows this client reads. `set-peer` serves the governance path (SetPeerByVaa); it is read only for the
+ * covering ReplayNode of a digest, the one flow that serves that node for either mode without a recipient
+ * (getIsExecuted).
  */
 export type NttFlowName = "transfer" | "release" | "mint" | "set-peer";
 
@@ -146,7 +145,7 @@ function integerField(
   return number;
 }
 
-/** Parses and bounds a flow response (port of the CLI's parseFlowResponse) */
+/** Parses and bounds a flow response */
 export function parseFlowResponse(
   responseJson: unknown,
   requestedFlow: NttFlowName
@@ -260,7 +259,7 @@ function parsePeers(
   return peers;
 }
 
-/** Parses one /v1/managers entry (port of the CLI's parseManagerSummary, plus the A6 fields) */
+/** Parses one /v1/managers entry */
 export function parseManagerSummary(entry: unknown): NttManagerSummary {
   if (!isObject(entry))
     throw new Error("NTT flow service: a manager entry is not an object");

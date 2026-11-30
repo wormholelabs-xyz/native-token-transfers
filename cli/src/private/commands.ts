@@ -326,7 +326,7 @@ async function runRedeem(redeemArguments: RedeemArguments): Promise<void> {
   );
 
   if (destinationChain === "Canton") {
-    // The recipient executes its own redeem, as before: the token must act as it.
+    // The recipient executes its own redeem: the token must act as it.
     const result = await cantonRedeem(
       buildCantonClients(registry, cantonRecipientPartyId),
       { registry, deployment, parsedVaa, recipient: cantonRecipientPartyId! },

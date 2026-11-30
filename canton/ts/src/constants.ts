@@ -4,7 +4,7 @@ import type { CorePackageIds } from "@wormhole-foundation/sdk-canton";
 /** Package name of the NTT Daml package */
 export const NTT_PACKAGE_NAME = "ntt";
 
-/** Package id of ntt 0.7.0 (Transfer takes expectedManagerAddress; party tag "wormhole:v1") */
+/** Package id of the pinned ntt package (Transfer takes expectedManagerAddress; party tag "wormhole:v1") */
 export const NTT_PACKAGE_ID_0_7_0 =
   "43e1b2060c420d9bbd78ebeaeca1c30b58ee967fd40b5aacd58088d6f239a63d";
 
@@ -12,8 +12,7 @@ export const NTT_PACKAGE_ID_0_7_0 =
 export type NttPackageIds = CorePackageIds;
 
 /**
- * Pinned ntt packages per network. Testnet and Mainnet are added once ntt 0.7.0 is deployed
- * there; until then the caller passes them in its config.
+ * Pinned ntt packages per network. Networks without an entry take the package ids from the caller's config.
  */
 export const nttPackageIds: { readonly [N in Network]?: NttPackageIds } = {
   Devnet: { current: NTT_PACKAGE_ID_0_7_0 },
@@ -30,9 +29,8 @@ export function pinnedNttPackageIds(
 }
 
 /**
- * Base URL of the NTT flow service (canton/disclosure) per network. The service is public and the
- * same for every user of a network. A network is added once its service is live; until then the
- * caller passes a URL (contracts.ntt.canton.flowServiceUrl) or a flow source of its own.
+ * Base URL of the NTT flow service (canton/disclosure) per network; the same for every user of a network.
+ * Networks without an entry take a URL (contracts.ntt.canton.flowServiceUrl) or a flow source from the caller.
  */
 export const nttFlowServiceUrls: { readonly [N in Network]?: string } = {};
 
@@ -46,8 +44,8 @@ export const FLOW_DISCLOSURES_MAX = 32;
 export const MANAGERS_MAX = 512;
 
 /**
- * Wait before a rebuild reads a flow again after a stale-contract rejection. The flow service
- * caches answers, failures included, for 5 seconds by default (plan risk NR5).
+ * Wait before a rebuild reads a flow again after a stale-contract rejection; the flow service caches answers,
+ * failures included, for 5 seconds by default.
  */
 export const FLOW_REBUILD_DELAY_MS = 5_500;
 

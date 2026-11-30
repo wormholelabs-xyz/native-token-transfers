@@ -10,8 +10,7 @@ import (
 )
 
 // findDpm locates the dpm toolchain (PATH or ~/.dpm/bin), skipping the test if
-// unavailable. Copied from wormhole's watcher_integration_test.go (this repo
-// doesn't depend on that module).
+// unavailable. Copy of wormhole's watcher_integration_test.go helper; no dependency on that module.
 func findDpm(t *testing.T) string {
 	if p, err := exec.LookPath("dpm"); err == nil {
 		return p

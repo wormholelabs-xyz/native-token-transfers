@@ -1,25 +1,21 @@
-// Trust anchor of the NTT manager (plan 3.5). The user's participant cannot read the NttManager,
-// so the flow service names it. Every flow passes these checks before a command is built:
+// Trust anchor of the NTT manager. The user's participant cannot read the NttManager, so the flow service
+// names it. Every flow passes these checks before a command is built:
 //
 //   Layer 1: every disclosed ntt and core contract carries a pinned package id.
-//   Layer 2: the flow's manager contract id equals the /v1/managers entry of the configured
-//            manager address, with the same mode, instrument, reserve custodian, token decimals
-//            and peers. Same service, so it catches mistakes, not a hostile service.
-//   Layer 3: the blob envelope of the NttManager lists the configured guardianGovernance and the
-//            configured reserve custodian as signatories, and the create argument read from that
-//            blob (not the served payload) has the configured manager address, guardianGovernance
-//            and reserve custodian, with reserveCustodian = admin, or nttCustody when gg is admin.
-//            The ledger binds the blob to its contract id when a command discloses it, so
-//            these fields are the ones a submitted command runs against.
-//   Layer 4: Transfer carries expectedManagerAddress (nttContracts.ts); the ledger aborts on a
-//            mismatch.
+//   Layer 2: the flow's manager contract id equals the /v1/managers entry of the configured manager
+//            address (same mode, instrument, reserve custodian, token decimals, peers). Same service,
+//            so it catches mistakes, not a hostile service.
+//   Layer 3: the NttManager blob envelope lists the configured guardianGovernance and reserve custodian
+//            as signatories, and the create argument read from the blob (not the served payload) has the
+//            configured manager address, guardianGovernance and reserve custodian, with
+//            reserveCustodian = admin, or nttCustody when gg is admin. The ledger binds the blob to its
+//            contract id when a command discloses it.
+//   Layer 4: Transfer carries expectedManagerAddress (nttContracts.ts); the ledger aborts on mismatch.
 //
-// Reads that submit nothing (getIsExecuted, verifyAddresses, the getters) pass the same checks,
-// but no ledger then binds a blob to a contract: the checks show that the blob is well formed and
-// agrees with the config, not that the contract exists. Such an answer is the flow service's word.
-//
-// nttCustody signs every manager (it is inherited from the NttGovernance root), so a signatory
-// check alone does not pin a custodian that is nttCustody: the decoded admin must then be gg.
+// SECURITY: reads that submit nothing (getIsExecuted, verifyAddresses, getters) pass the same checks, but
+// no ledger binds the blob to a contract; the answer is the flow service's word.
+// SECURITY: nttCustody signs every manager (inherited from the NttGovernance root), so a signatory check
+// does not pin a custodian that is nttCustody; the decoded admin must then be gg.
 import type {
   CantonInstrumentId,
   DisclosedContract,
@@ -91,7 +87,7 @@ export interface VerifiedNttFlow {
   summary: NttManagerSummary;
 }
 
-/** Why a flow was refused; nothing has been submitted */
+/** Why a flow was refused */
 export class NttAnchorError extends Error {
   constructor(message: string) {
     super(`${message}; nothing has been submitted`);
@@ -175,8 +171,7 @@ export function reserveCustodianFor(manager: {
 }
 
 /**
- * Checks the NttManager entry (layers 1 and 3) and returns its fields, read from the blob. The
- * served payload is not used.
+ * Checks the NttManager entry (layers 1 and 3) and returns its fields, read from the blob.
  */
 export function checkManagerContract(
   contract: DisclosedContract,
@@ -321,10 +316,9 @@ export interface FlowContext {
   /** The redeem recipient (release, mint) */
   recipient?: string;
   /**
-   * The roles the caller's command uses, when it uses only part of the flow (an admin command
-   * reads the transfer flow for the CoreState and the transceiver Emitter). A role outside this
-   * list is still checked when served, but its absence, or the service reporting it missing, is
-   * not an error. Default: every role of the flow.
+   * Roles the caller's command uses when it uses only part of the flow (an admin command reads the transfer
+   * flow for the CoreState and the transceiver Emitter). A role outside the list is still checked when served;
+   * its absence is not an error. Default: every role of the flow.
    */
   uses?: readonly string[];
 }
@@ -619,17 +613,14 @@ export function flowDisclosures(
 }
 
 /**
- * Whether the covering ReplayNode of a verified flow records a VAA digest as consumed. The node
- * passed the flow's checks (pinned core package, signed by gg); its create argument is read from
- * the blob, not from the served payload, and must be the node of this deployment's trie: consumer
- * and guardianGovernance gg, namespace the anchored manager's, and a prefix that starts the digest.
- * Any layout difference throws (decodeReplayNode).
+ * Whether the covering ReplayNode of a verified flow records a VAA digest as consumed. The create argument
+ * is read from the blob and must be the node of this deployment's trie: consumer and guardianGovernance gg,
+ * namespace the anchored manager's, and a prefix that starts the digest. Any layout difference throws
+ * (decodeReplayNode).
  *
- * The answer is as trustworthy as the source of the flow. The blob is parsed, not authenticated:
- * unless a command discloses it, no ledger binds it to a contract, so a hostile flow service can
- * serve a forged node. From an honest service a true answer is final (a digest never leaves the
- * trie) and a false answer is only as fresh as the service's view: a stale or withheld node reads
- * as not consumed.
+ * SECURITY: the blob is parsed, not authenticated; unless a command discloses it, a hostile flow service can
+ * serve a forged node. From an honest service true is final (a digest never leaves the trie); false is as fresh
+ * as the service's view: a stale or withheld node reads as not consumed.
  */
 export function flowReplayNodeRecordsDigest(
   flow: VerifiedNttFlow,

@@ -134,7 +134,7 @@ async function onlyTransaction(
   return transactions[0]!;
 }
 
-/** The transaction with a rebuild that says so, as the CLI did before each new flow */
+/** The transaction with a rebuild that says so */
 function announcingRebuilds(
   transaction: CantonUnsignedTransaction<Network, "Canton">
 ): CantonUnsignedTransaction<Network, "Canton"> {
@@ -222,7 +222,7 @@ export interface CantonSendResult {
 
 /**
  * One NttManager Transfer as the clients' party. The command id derives from the user, manager,
- * amount, destination and nonce (the same formula as before the SDK), so a retry with the same
+ * amount, destination and nonce, so a retry with the same
  * --transfer-nonce is deduplicated. Returns undefined for a dry run (built, not submitted).
  */
 export async function cantonSend(

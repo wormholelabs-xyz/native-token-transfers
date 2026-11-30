@@ -1,6 +1,5 @@
-// Daml-facing definitions of the ntt package (ntt 0.7.0, Wormhole.Ntt.*): template names, flow
-// roles, record layouts, payload decoders and choice arguments. Everything that depends on the
-// Daml source lives here, so a new ntt version changes this file (plan risk NR1).
+// Daml-facing definitions of the ntt package (Wormhole.Ntt.*): template names, flow roles, record layouts,
+// payload decoders and choice arguments. Everything that depends on the Daml source lives here.
 import type {
   DamlJson,
   LfType,
@@ -75,10 +74,8 @@ export const FLOW_ROLES = {
 export const TRANSFER_PREAPPROVAL_CONTEXT_KEY =
   "token-cip0056.transferPreapprovalCid";
 
-// ---------------------------------------------------------------------------------------------
-// Record layouts, in the field order of the Daml source (ntt 0.7.0). A create argument read from
-// a created event blob has no field labels; these layouts are the only place that knows the order.
-// ---------------------------------------------------------------------------------------------
+// Record layouts, in the field order of the Daml source. A create argument read from a created event blob
+// has no field labels; these layouts are the only place that knows the order.
 
 /** Splice.Api.Token.HoldingV1.InstrumentId */
 const INSTRUMENT_ID: LfType = lfType.record("InstrumentId", [
@@ -93,7 +90,7 @@ const PEER: LfType = lfType.record("Peer", [
   ["decimals", lfType.int64],
 ]);
 
-/** Wormhole.Ntt.Manager.NttManager (ntt 0.7.0) */
+/** Wormhole.Ntt.Manager.NttManager */
 export const NTT_MANAGER_LAYOUT: LfType = lfType.record("NttManager", [
   ["namespace", lfType.text],
   ["admin", lfType.party],
@@ -121,7 +118,7 @@ export const NTT_MANAGER_LAYOUT: LfType = lfType.record("NttManager", [
   ["peerEpoch", lfType.int64],
 ]);
 
-/** Wormhole.Ntt.Ledger.LockedLedger (ntt 0.7.0) */
+/** Wormhole.Ntt.Ledger.LockedLedger */
 export const LOCKED_LEDGER_LAYOUT: LfType = lfType.record("LockedLedger", [
   ["guardianGovernance", lfType.party],
   ["admin", lfType.party],
@@ -130,7 +127,7 @@ export const LOCKED_LEDGER_LAYOUT: LfType = lfType.record("LockedLedger", [
   ["custodyHoldingCid", lfType.optional(lfType.contractId)],
 ]);
 
-/** Wormhole.Ntt.Manager.AdminTransferProposal (ntt 0.7.0) */
+/** Wormhole.Ntt.Manager.AdminTransferProposal */
 export const ADMIN_TRANSFER_PROPOSAL_LAYOUT: LfType = lfType.record(
   "AdminTransferProposal",
   [
@@ -140,19 +137,19 @@ export const ADMIN_TRANSFER_PROPOSAL_LAYOUT: LfType = lfType.record(
   ]
 );
 
-// ---------------------------------------------------------------------------------------------
 // Payload decoders. Each accepts the JSON Ledger API form, whether a source served it or
 // createArgumentToJson read it from a blob.
-// ---------------------------------------------------------------------------------------------
 
-function describe(value: unknown): string {
+function describeForError(value: unknown): string {
   const text = JSON.stringify(value);
   return text === undefined ? String(value) : text.slice(0, 80);
 }
 
 function objectOf(json: unknown, what: string): Record<string, unknown> {
   if (typeof json !== "object" || json === null || Array.isArray(json))
-    throw new Error(`${what}: expected an object, got ${describe(json)}`);
+    throw new Error(
+      `${what}: expected an object, got ${describeForError(json)}`
+    );
   return json as Record<string, unknown>;
 }
 
@@ -231,7 +228,7 @@ function mapEntries(json: unknown, what: string): Array<[unknown, unknown]> {
     return json.map((pair, index) => {
       if (!Array.isArray(pair) || pair.length !== 2)
         throw new Error(
-          `${what}[${index}]: expected a [key, value] pair, got ${describe(pair)}`
+          `${what}[${index}]: expected a [key, value] pair, got ${describeForError(pair)}`
         );
       return [pair[0], pair[1]];
     });
@@ -278,7 +275,7 @@ export function decodeNttManager(json: unknown): NttManagerView {
   const tokenConfig = manager["tokenConfig"];
   if (tokenConfig !== "LockUnlock" && tokenConfig !== "BurnMint")
     throw new Error(
-      `NttManager.tokenConfig: unknown value ${describe(tokenConfig)}`
+      `NttManager.tokenConfig: unknown value ${describeForError(tokenConfig)}`
     );
   const instrument = objectOf(
     manager["instrumentId"],
@@ -291,7 +288,7 @@ export function decodeNttManager(json: unknown): NttManagerView {
     factoryTag !== "BurnMintFactoryCid"
   )
     throw new Error(
-      `NttManager.factory: unknown constructor ${describe(factoryTag)}`
+      `NttManager.factory: unknown constructor ${describeForError(factoryTag)}`
     );
   if (typeof manager["paused"] !== "boolean")
     throw new Error("NttManager.paused is not a Bool");
@@ -400,12 +397,10 @@ export function decodeAdminTransferProposal(
   };
 }
 
-// ---------------------------------------------------------------------------------------------
-// The core's replay trie (Wormhole.Core.Replay:ReplayNode, wormhole-core 0.12.3). NTT consumes
-// every inbound VAA digest into the trie of (consumer gg, namespace NttManager.namespace). A node
-// holds the hex nibble prefix it covers and the set of consumed digest suffixes below it: a digest
-// is consumed when the covering node's prefix starts it and its remaining nibbles are in the set.
-// ---------------------------------------------------------------------------------------------
+// The core's replay trie (Wormhole.Core.Replay:ReplayNode). NTT consumes every inbound VAA digest into the
+// trie of (consumer gg, namespace NttManager.namespace). A node holds the hex nibble prefix it covers and the
+// consumed digest suffixes below it: a digest is consumed when the covering node's prefix starts it and its
+// remaining nibbles are in the set.
 
 /** The ReplayNode fields */
 export interface ReplayNodeView {
@@ -447,17 +442,16 @@ function nibbleText(value: LfValue, typeName: string, path: string): string {
 }
 
 /**
- * Decodes the create argument of a ReplayNode read from its created event blob (blob.ts). The
- * layout is Replay.daml's, field by field:
+ * Decodes the create argument of a ReplayNode read from its created event blob (blob.ts). Layout, field by
+ * field (Replay.daml):
  *
  *   consumer : Party, guardianGovernance : Party, namespace : Text,
  *   prefix : DigestNibblePrefix, splitThreshold : Int, consumed : Set DigestNibbleSuffix
  *
- * A Daml Set is the record `Set { map : Map k () }` (DA.Set.Types); the JSON Ledger API writes it
- * as {"map": [[{"tag": "DigestNibbleSuffix", "value": "<hex>"}, {}], ...]}. Every difference from
- * this layout throws: a missing or extra field, another value kind, a constructor of another
- * name, a set value that is not unit, a repeated suffix, or a suffix of the wrong width. The
- * reader never guesses, so a changed core package fails closed.
+ * A Daml Set is the record `Set { map : Map k () }` (DA.Set.Types); the JSON Ledger API writes it as
+ * {"map": [[{"tag": "DigestNibbleSuffix", "value": "<hex>"}, {}], ...]}. Every difference throws: a missing or
+ * extra field, another value kind, a constructor of another name, a non-unit set value, a repeated suffix, or a
+ * suffix of the wrong width.
  */
 export function decodeReplayNode(createArgument: Uint8Array): ReplayNodeView {
   let value: LfValue;
@@ -545,9 +539,7 @@ export function decodeTransferResult(json: unknown): WormholeMessageView {
   return decodePublishMessageResult({ _1: null, _2: json as DamlJson });
 }
 
-// ---------------------------------------------------------------------------------------------
-// Choice arguments. Fees above zero are not supported yet, so the fee allocation is None.
-// ---------------------------------------------------------------------------------------------
+// Choice arguments; the fee allocation is None (fee 0 only)
 
 /** Splice.Api.Token.MetadataV1.ExtraArgs, with an optional receiver TransferPreapproval context */
 export function extraArgs(transferPreapprovalCid?: string): DamlJson {

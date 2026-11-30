@@ -607,9 +607,7 @@ else
       expect(submitCount()).toBe(submitsBefore);
     });
 
-    // ---------------------------------------------------------------------------------------------
-    // getIsExecuted and the admin operations (milestone N4)
-    // ---------------------------------------------------------------------------------------------
+    // getIsExecuted and the admin operations
 
     it("answers getIsExecuted from the covering replay node: false before a redeem, true after", async () => {
       const vaa = transferVaa(setup.burning, setup.user, 100_000_000n); // 1.0 at 8 decimals

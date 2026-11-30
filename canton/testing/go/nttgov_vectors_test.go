@@ -1,7 +1,6 @@
 // Vector tooling for the VAA-gated NTT governance actions
 // (RegisterManagerByVaa, SetFactoryByVaa): encode/sign helpers and pinned
-// payload fixtures matching the Daml hex in Test.TestNtt. Plain `go test`
-// (no build tag); never touches a sandbox.
+// payload fixtures matching the Daml hex in Test.TestNtt. Plain `go test`, no build tag.
 //
 // Wire format (Wormhole.Ntt.Payload):
 //
@@ -139,13 +138,8 @@ func signGovernanceVAA(t *testing.T, body []byte) []byte {
 	return vaa
 }
 
-// ---------------------------------------------------------------------------
-// Registration binding: a domain-separated hash preimage (Wormhole.Core.Bytes),
-// using a 4-byte length prefix -- NOT the wire codec's 2-byte prefix.
-//
-// Exported so ntt_register_by_vaa_integration_test.go can compute the same
-// binding against real, allocated party texts.
-// ---------------------------------------------------------------------------
+// Registration binding: domain-separated hash preimage (Wormhole.Core.Bytes) with a 4-byte length prefix,
+// not the wire codec's 2-byte prefix. ntt_register_by_vaa_integration_test.go reuses it against allocated party texts.
 
 // nttRegistrationBindingTag is Wormhole.Ntt.Manager.nttRegistrationBindingTag.
 const nttRegistrationBindingTag = "wormhole:ntt-registration:v2"
@@ -189,9 +183,7 @@ func TestNttRegistrationBindingFromTextPinned(t *testing.T) {
 	require.NotEqual(t, a0, d0)
 }
 
-// ---------------------------------------------------------------------------
 // Ground truth: reproduce the pinned Daml hex byte-for-byte.
-// ---------------------------------------------------------------------------
 
 // TestReproduceAcceptAdminHappyVAA regenerates Test.TestNtt's
 // acceptAdminHappyVAA byte-for-byte. If it fails, this encoder has drifted
