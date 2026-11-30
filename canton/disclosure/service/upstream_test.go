@@ -47,7 +47,7 @@ func TestCheckJSONAPIURL(t *testing.T) {
 }
 
 func TestParseFlagsRejectsTokenOverCleartextToRemoteHost(t *testing.T) {
-	args := append([]string{"--json-api", "http://participant.internal:7575", "--access-token-file", "/run/secrets/token"}, testPartyFlags...)
+	args := append([]string{"--json-api", "http://participant.internal:7575", "--access-token-file", "/run/secrets/token"}, testRequiredFlags...)
 	_, err := parseFlags(args)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "https")
@@ -185,7 +185,7 @@ func TestParseFlagsJSONAPIURLRuleForEachAuthMode(t *testing.T) {
 	for _, tc := range cases {
 		for authModeName, flags := range authModeFlags {
 			t.Run(authModeName+" "+tc.jsonAPIURL, func(t *testing.T) {
-				args := append(append([]string{"--json-api", tc.jsonAPIURL}, testPartyFlags...), flags...)
+				args := append(append([]string{"--json-api", tc.jsonAPIURL}, testRequiredFlags...), flags...)
 				_, err := parseFlags(args)
 				wantErr := tc.wantErrWithAuth
 				if authModeName == "none" {

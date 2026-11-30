@@ -58,7 +58,7 @@ func TestParseFlags_NonLoopbackListenNeedsProxyFlag(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			args := append(append([]string{"--json-api", "http://127.0.0.1:6975"}, testPartyFlags...), tc.extraArgs...)
+			args := append(append([]string{"--json-api", "http://127.0.0.1:6975"}, testRequiredFlags...), tc.extraArgs...)
 			opts, err := parseFlags(args)
 			if tc.wantErr {
 				require.Error(t, err)
@@ -74,6 +74,7 @@ func TestParseFlags_NonLoopbackListenNeedsProxyFlag(t *testing.T) {
 func TestRun_NonLoopbackBindWithoutProxyFlagStops(t *testing.T) {
 	opts := &options{
 		listen:                  "0.0.0.0:0",
+		coreDisclosureURL:       testCoreDisclosureURL,
 		upstreamAuth:            upstreamAuthNone{},
 		jsonAPIBaseURL:          "http://127.0.0.1:1",
 		readerParties:           testReaderParties(),

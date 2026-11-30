@@ -36,7 +36,7 @@ func TestRemovedRawEndpointServesNothing(t *testing.T) {
 }
 
 func TestParseFlags_AllowListFlagRemoved(t *testing.T) {
-	_, err := parseFlags(append([]string{"--json-api", "http://127.0.0.1:6975", "--allow-list", "list.json"}, testPartyFlags...))
+	_, err := parseFlags(append([]string{"--json-api", "http://127.0.0.1:6975", "--allow-list", "list.json"}, testRequiredFlags...))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "allow-list")
 }

@@ -40,7 +40,7 @@ func TestFlowEntriesCarryCreateArgumentVerbatim(t *testing.T) {
 	preapprovalPayload := preapprovalArg(testRecipient, b.instrumentAdmin, b.instrumentID)
 	fixtures := flowFixtures{
 		tailNttManager:   jsonArray(acsContractJSONWithArg("pkg:"+tailNttManager, "mgr-cid-1", "bWdy", "sync1", managerArg)),
-		tailCoreState:    jsonArray(acsContractJSONWithArg("pkg:"+tailCoreState, "cs-cid-1", "Y3M=", "sync1", coreStateArg)),
+		tailCoreState:    jsonArray(acsContractJSONWithArg(testCoreTemplateID(tailCoreState), testContractID("cs-cid-1"), "Y3M=", "sync1", coreStateArg)),
 		tailReplayNode:   jsonArray(b.replayNodeJSON("")),
 		tailLockedLedger: jsonArray(b.ledgerJSON(&potCid)),
 		tailCoinFactory:  jsonArray(b.factoryJSON()),
