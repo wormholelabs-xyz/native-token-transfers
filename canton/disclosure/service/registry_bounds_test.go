@@ -15,8 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Tests of the registry behavior at the participant list limit and the service read bounds,
-// and of the review fixes N3 to N10 of PR #77.
+// Tests of the registry behavior at the participant list limit and the service read bounds.
 
 // upstreamListAboveScanBound is an active-contracts body one element above the scan bound.
 func upstreamListAboveScanBound() string {

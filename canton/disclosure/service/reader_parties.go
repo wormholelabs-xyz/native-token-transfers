@@ -9,6 +9,9 @@ import (
 // maxPartyIDBytes is the Canton party identifier length limit.
 const maxPartyIDBytes = 255
 
+// maxSynchronizerIDBytes is the synchronizer identifier length limit.
+const maxSynchronizerIDBytes = 255
+
 // readerRole names the party as which the service reads one template.
 type readerRole int
 

@@ -18,8 +18,8 @@ import (
 // flowTemplateByTail is the package-qualified name of each template that a flow selector reads.
 // Each set comes from its choice body in canton/ntt/daml/Wormhole/Ntt/Manager.daml.
 //
-// The JSON Ledger API v2 returns HTTP 400 for an unqualified "Module:Entity" template filter
-// (confirmed live). The package name is each DAR's own "name:" field.
+// The JSON Ledger API v2 returns HTTP 400 for an unqualified "Module:Entity" template filter.
+// The package name is each DAR's own "name:" field.
 var flowTemplateByTail = map[string]string{
 	tailNttManager:            "#ntt:Wormhole.Ntt.Manager:NttManager",
 	tailAdminTransferProposal: "#ntt:Wormhole.Ntt.Manager:AdminTransferProposal",
@@ -37,7 +37,7 @@ var flowTemplateByTail = map[string]string{
 }
 
 // custodyPotHoldingTemplateByTail is each template a custody pot can have. The service reads a
-// pot by the contract id that its LockedLedger names. The ACS of these templates is never scanned.
+// pot by the contract id that its LockedLedger names.
 var custodyPotHoldingTemplateByTail = map[string]string{
 	tailCoin:   "#token-cip0056:Token.CIP0056.Coin:Coin",
 	tailAmulet: "#splice-amulet:Splice.Amulet:Amulet",
@@ -70,7 +70,7 @@ type server struct {
 	inboundRequestDeadline time.Duration
 	readiness              *readinessProbe
 	registry               *registryConfig // nil when the registry API is off
-	coreContracts          *coreDisclosureClient
+	coreDisclosure         *coreDisclosureClient
 }
 
 const (
@@ -80,13 +80,13 @@ const (
 
 var errInboundBusy = errors.New("disclosure-service: inbound request cap reached")
 
-func newServer(opts *options, acs acsClient, coreContracts *coreDisclosureClient) *server {
+func newServer(opts *options, acs acsClient, coreDisclosure *coreDisclosureClient) *server {
 	s := &server{
-		opts:          opts,
-		acs:           acs,
-		coreContracts: coreContracts,
-		maxContracts:  opts.maxContractsPerTemplate,
-		logger:        log.New(os.Stderr, "", log.LstdFlags),
+		opts:           opts,
+		acs:            acs,
+		coreDisclosure: coreDisclosure,
+		maxContracts:   opts.maxContractsPerTemplate,
+		logger:         log.New(os.Stderr, "", log.LstdFlags),
 
 		inboundSlots:           make(chan struct{}, maxConcurrentInboundRequests),
 		inboundRequestDeadline: inboundRequestDeadline,
@@ -124,8 +124,7 @@ var corsGETPatterns = map[string]bool{
 	"GET /registry/metadata/v1/instruments/{instrumentId}": true,
 }
 
-// CORS values. The routes are public and take no credentials, so the origin is "*" and the
-// service never sends Access-Control-Allow-Credentials.
+// CORS values. The routes are public and take no credentials, so the origin is "*".
 const (
 	corsAllowedMethods       = "GET"
 	corsAllowedHeaders       = "Accept, Content-Type"
@@ -141,8 +140,8 @@ func (s *server) isCORSGETRoute(r *http.Request) bool {
 	return corsGETPatterns[pattern]
 }
 
-// writeCORSPreflight answers OPTIONS on a public GET route with 204. It reads no body, calls no
-// upstream, and has a constant cost, so it runs outside the inbound cap like the probes.
+// writeCORSPreflight answers OPTIONS on a public GET route with 204. Its cost is constant and
+// it calls no upstream, so it runs outside the inbound cap like the probes.
 func writeCORSPreflight(w http.ResponseWriter) {
 	header := w.Header()
 	header.Set("Access-Control-Allow-Methods", corsAllowedMethods)

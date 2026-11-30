@@ -215,7 +215,7 @@ func startCoreDisclosureStub(t *testing.T, srv *server, handler http.Handler, ti
 		handler.ServeHTTP(w, r)
 	}))
 	t.Cleanup(stub.Close)
-	srv.coreContracts = newTestCoreDisclosureClient(stub.URL, timeout)
+	srv.coreDisclosure = newTestCoreDisclosureClient(stub.URL, timeout)
 	return recorder
 }
 
@@ -573,7 +573,7 @@ func TestFlowsFailWhenCoreServiceIsDown(t *testing.T) {
 	closedStub := httptest.NewServer(http.NotFoundHandler())
 	closedURL := closedStub.URL
 	closedStub.Close()
-	srv.coreContracts = newTestCoreDisclosureClient(closedURL, coreDisclosureRequestTimeout)
+	srv.coreDisclosure = newTestCoreDisclosureClient(closedURL, coreDisclosureRequestTimeout)
 	logged := captureServerLog(srv)
 	recorder := requestFlow(t, srv, "release", "manager="+b.managerAddr+"&digest="+b.digest)
 	requireCorePublicErrorWithLoggedDetail(t, recorder, logged, http.StatusBadGateway, publicMessageCoreDisclosureError, coreRouteCoreState)
@@ -582,7 +582,7 @@ func TestFlowsFailWhenCoreServiceIsDown(t *testing.T) {
 func TestFlowsWithoutCoreClientFailClosed(t *testing.T) {
 	b, fixtures := releaseCoreFixtures()
 	srv := newFlowTestServer(t, fixtures)
-	srv.coreContracts = nil
+	srv.coreDisclosure = nil
 	recorder := requestFlow(t, srv, "release", "manager="+b.managerAddr+"&digest="+b.digest)
 	assert.Equal(t, http.StatusInternalServerError, recorder.Code)
 }

@@ -289,7 +289,7 @@ func decodeRequestedTemplate(t *testing.T, r *http.Request) (parties []partyID, 
 // acsContractJSON renders one active-contracts response element in the JSON Ledger API v2 wire
 // shape (contractEntry.JsActiveContract{createdEvent, synchronizerId, ...}). It is independent
 // of main.go's internal decode types, so the test pins the actual wire contract as ground truth.
-// synchronizerId sits beside createdEvent, at the same level (confirmed live).
+// synchronizerId sits beside createdEvent, at the same level.
 func acsContractJSON(templateID, contractID, blob, synchronizerID string) string {
 	return fmt.Sprintf(
 		`{"contractEntry":{"JsActiveContract":{"createdEvent":{"contractId":%q,"templateId":%q,"packageName":%q,"createdEventBlob":%q},"synchronizerId":%q}}}`,

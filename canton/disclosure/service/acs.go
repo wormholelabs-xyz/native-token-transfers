@@ -190,8 +190,7 @@ type acsClient interface {
 
 // activeContractsRequest mirrors the JSON Ledger API v2's POST /v2/state/active-contracts
 // request body. It has one filtersByParty entry per reader party, one cumulative template filter
-// per call, and includeCreatedEventBlob:true. This shape is confirmed live against a real
-// participant.
+// per call, and includeCreatedEventBlob:true.
 type activeContractsRequest struct {
 	ActiveAtOffset int64 `json:"activeAtOffset"`
 	EventFormat    struct {
@@ -259,7 +258,7 @@ type acsCreatedEvent struct {
 }
 
 // acsActiveContract is the JsActiveContract variant of a contractEntry oneOf. synchronizerId is
-// a sibling field on JsActiveContract, alongside createdEvent (confirmed live).
+// a sibling field on JsActiveContract, alongside createdEvent.
 type acsActiveContract struct {
 	CreatedEvent   *acsCreatedEvent `json:"createdEvent"`
 	SynchronizerID string           `json:"synchronizerId"`

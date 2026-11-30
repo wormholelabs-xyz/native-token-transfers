@@ -169,9 +169,8 @@ type daCoinFactory struct {
 // flowDisclosureEntry is one served, role-labeled contract, over the wire.
 //
 // CreateArgument is the contract's createArgument as the participant's JSON Ledger API returned
-// it (verbose, with field labels). The service passes it through as raw JSON and does not
-// re-encode it; only insignificant whitespace can differ. It is absent when the upstream read
-// returned none.
+// it (verbose, with field labels), passed through as raw JSON. It is absent when the upstream
+// read returned none.
 type flowDisclosureEntry struct {
 	Role             string          `json:"role"`
 	TemplateID       string          `json:"templateId"`
@@ -590,10 +589,10 @@ func fetchGuardianAnchored[T guardianAnchored](ctx context.Context, s *server, t
 //
 // SECURITY: the core service is untrusted; the participant read is the source of each served field.
 func fetchCoreContract[T any](ctx context.Context, s *server, lookup coreContractLookup, checkRequestedKey func(T) error) (decodedEntry[T], error) {
-	if s.coreContracts == nil {
+	if s.coreDisclosure == nil {
 		return decodedEntry[T]{}, newFlowError(http.StatusInternalServerError, "no core disclosure client for %s", lookup.role)
 	}
-	disclosure, err := s.coreContracts.lookupCoreContract(ctx, lookup)
+	disclosure, err := s.coreDisclosure.lookupCoreContract(ctx, lookup)
 	if err != nil {
 		return decodedEntry[T]{}, err
 	}
