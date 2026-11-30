@@ -6,7 +6,7 @@ export const NTT_PACKAGE_NAME = "ntt";
 
 /** Package id of the pinned ntt package (Transfer takes expectedManagerAddress; party tag "wormhole:v1") */
 export const NTT_PACKAGE_ID_0_7_0 =
-  "6e79a59de303c09640fb3ef79fadb8f4cdf02ef3d076b7358b6ba3a3a0595c5b";
+  "c2f950e35a46be9c3a6731cf98a1fc499ad08b812a62529f0a952b90cb4de55f";
 
 /** The pinned ntt package of a network: the current id, and a retiring one during an upgrade */
 export type NttPackageIds = CorePackageIds;

@@ -1,10 +1,9 @@
 -- | Helpers for driving the CIP-56 token-standard interfaces.
 --
--- A registry's factory is a stateless service contract (a reified dictionary):
--- its choices are nonconsuming, so its cid is stable and changes only when the
--- registry is upgraded. The deployment commits that cid at registration (as a
--- typed 'Wormhole.Ntt.Manager.NttFactory') and uses it thereafter, so an
--- untrusted caller cannot substitute a look-alike factory.
+-- A registry factory is stateless with nonconsuming choices, so its cid is stable
+-- until a registry upgrade. The deployment commits that cid at registration (typed
+-- 'Wormhole.Ntt.Manager.NttFactory'), so an untrusted caller cannot substitute a
+-- look-alike factory.
 module Wormhole.Ntt.Cip56 where
 
 import DA.List (unique)
@@ -14,16 +13,12 @@ import Splice.Api.Token.HoldingV1 (Holding, InstrumentId (..))
 import Splice.Api.Token.MetadataV1 (ExtraArgs, emptyMetadata)
 import Splice.Api.Token.TransferInstructionV1 qualified as TIV1
 
--- | The @executeBefore@ horizon stamped on factory transfers. The field is
--- mandatory in the CIP-56 transfer spec, but its value never matters here:
--- 'executeSyncTransfer' requires the transfer to settle in the submitting
--- transaction, so any future time works.
+-- | @executeBefore@ horizon on factory transfers. Mandatory in CIP-56; any future
+-- time works because 'executeSyncTransfer' requires settlement in the same transaction.
 transferValidity : RelTime
 transferValidity = hours 24
 
--- | The value-moving part of a CIP-56 transfer. A named record rather than
--- positional arguments, so that sender and receiver cannot be swapped silently
--- at a call site.
+-- | Value-moving part of a CIP-56 transfer; a record so sender and receiver cannot be swapped.
 data SyncTransfer = SyncTransfer with
     sender       : Party
     receiver     : Party
@@ -32,34 +27,25 @@ data SyncTransfer = SyncTransfer with
   deriving (Eq, Show)
 
 -- | How 'executeSyncTransfer' proves that exactly the requested amount moved.
--- Each check reads only holdings that the submitting transaction can fetch,
--- so the caller picks the side whose stakeholders are authorizers.
+-- Each check reads only holdings the submitting transaction can fetch, so the
+-- caller picks the side whose stakeholders are authorizers.
 data SettledAmountCheck
   = ReceiverHoldingsSumToAmount
-    -- ^ The receiver is an authorizer: its new holdings are distinct, each
-    -- passes 'validateSettledHolding' for the receiver, and they sum to the
-    -- amount. Admits a registry fee that the sender pays on top.
+    -- ^ Receiver is an authorizer: new holdings are distinct, each passes
+    -- 'validateSettledHolding', and they sum to the amount. Admits a sender-paid registry fee.
   | SenderOutflowEqualsAmount
-    -- ^ The sender is an authorizer and the receiver may be a third party:
-    -- inputs and change each pass 'validateSettledHolding' for the sender,
-    -- the change is distinct and disjoint from the inputs, and the inputs
-    -- less the change equal the amount. Rejects a registry fee charged to
-    -- the sender. A registry can still report a pre-existing sender holding
-    -- as change: a holding carries no marker of the transaction that
-    -- created it.
+    -- ^ Sender is an authorizer, receiver may be a third party: inputs and change
+    -- pass 'validateSettledHolding', change is distinct and disjoint from inputs,
+    -- inputs less change equal the amount. Rejects a sender-charged registry fee.
+    -- A registry can still report a pre-existing sender holding as change: holdings
+    -- carry no creating-transaction marker.
   | SenderOutflowAndReceiverInflowEqualAmount
-    -- ^ Both checks above. For a hand-off between two custodians that both
-    -- authorize: rejects a registry fee on either side.
+    -- ^ Both checks; for a hand-off between two authorizing custodians. Rejects a fee on either side.
   deriving (Eq, Show)
 
--- | Execute a CIP-56 'TIV1.TransferFactory_Transfer' that must settle in the
--- current transaction. A registry that answers with a Pending or Failed result
--- has not moved the tokens, so the whole transaction aborts instead of letting
--- the bridge continue as if value had moved.
---
--- Returns the receiver's new holdings and the sender's change holdings, which
--- the manager uses to keep the custody pot consolidated. @settledAmountCheck@
--- selects the exact-amount assertion; see 'SettledAmountCheck'.
+-- | Execute a CIP-56 'TIV1.TransferFactory_Transfer' that must settle in this
+-- transaction; a Pending or Failed result aborts. Returns the receiver's new
+-- holdings and the sender's change holdings (used to consolidate the custody pot).
 executeSyncTransfer
   :  ContractId TIV1.TransferFactory
   -> SyncTransfer
@@ -88,8 +74,7 @@ executeSyncTransfer factoryCid syncTransfer settledAmountCheck inputHoldingCids 
       checkReceiverInflowEqualsAmount syncTransfer receiverHoldingCids
       pure settled
 
--- | 'ReceiverHoldingsSumToAmount': the receiver's new holdings are distinct,
--- valid, and sum to the amount.
+-- | 'ReceiverHoldingsSumToAmount' check.
 checkReceiverInflowEqualsAmount : SyncTransfer -> [ContractId Holding] -> Update ()
 checkReceiverInflowEqualsAmount syncTransfer receiverHoldingCids = do
   assertMsg "ntt: duplicate receiver holding" (unique receiverHoldingCids)
@@ -97,8 +82,7 @@ checkReceiverInflowEqualsAmount syncTransfer receiverHoldingCids = do
   assertMsg "ntt: registry did not deliver the exact transfer amount"
     (delivered == syncTransfer.amount)
 
--- | 'SenderOutflowEqualsAmount': the change is distinct, disjoint from the
--- inputs, valid, and @inputTotal@ less the change equals the amount.
+-- | 'SenderOutflowEqualsAmount' check.
 checkSenderOutflowEqualsAmount
   : SyncTransfer -> [ContractId Holding] -> Decimal -> [ContractId Holding] -> Update ()
 checkSenderOutflowEqualsAmount syncTransfer inputHoldingCids inputTotal senderChangeCids = do
@@ -119,7 +103,7 @@ settleSyncTransfer
   -> Update ([ContractId Holding], [ContractId Holding])
 settleSyncTransfer factoryCid syncTransfer inputHoldingCids extraArgs = do
   now <- getTime
-  res <- exercise factoryCid TIV1.TransferFactory_Transfer with
+  transferResult <- exercise factoryCid TIV1.TransferFactory_Transfer with
     expectedAdmin = syncTransfer.instrumentId.admin
     transfer = TIV1.Transfer with
       sender = syncTransfer.sender
@@ -131,13 +115,12 @@ settleSyncTransfer factoryCid syncTransfer inputHoldingCids extraArgs = do
       inputHoldingCids
       meta = emptyMetadata
     extraArgs
-  case res.output of
+  case transferResult.output of
     TIV1.TransferInstructionResult_Completed receiverHoldingCids ->
-      pure (receiverHoldingCids, res.senderChangeCids)
+      pure (receiverHoldingCids, transferResult.senderChangeCids)
     _ -> abort "ntt: transfer did not settle synchronously"
 
--- | The side of a transfer a holding belongs to; names the holding in
--- rejection messages.
+-- | Side of a transfer a holding belongs to; names it in rejection messages.
 data SettledHoldingRole
   = CustodyHolding
   | SenderHolding
@@ -156,9 +139,9 @@ holdingOwnerName = \case
   SenderHolding -> "sender"
   ReceiverHolding -> "receiver"
 
--- | Validate one holding as @expectedOwner@'s own, of @expectedInstrumentId@,
--- unlocked, and signed by the instrument admin, which a template-computed
--- view cannot forge; return its amount.
+-- | Check a holding is @expectedOwner@'s, of @expectedInstrumentId@, unlocked, and
+-- signed by the instrument admin (a template-computed view cannot forge this);
+-- return its amount.
 validateSettledHolding
   : SettledHoldingRole -> Party -> InstrumentId -> Holding -> Either Text Decimal
 validateSettledHolding role expectedOwner expectedInstrumentId holding = do

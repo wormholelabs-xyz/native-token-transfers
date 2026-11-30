@@ -112,7 +112,7 @@ describe("layer 1: pinned package ids", () => {
         ...policyOf("burning"),
         nttPackageIds: ["ab".repeat(32)],
       })
-    ).toThrow(/layer 1: NttManager .* has package 6e79a59d.*; pinned: abab/);
+    ).toThrow(/layer 1: NttManager .* has package c2f950e3.*; pinned: abab/);
   });
 
   it("refuses a core contract of another core package", () => {

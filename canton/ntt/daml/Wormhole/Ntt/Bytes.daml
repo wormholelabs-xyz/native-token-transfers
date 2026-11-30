@@ -1,12 +1,6 @@
--- | NTT byte types with one valid form: 32 bytes of lowercase hex, no @0x@.
--- They follow the rule of "Wormhole.Core.Bytes": a positional
--- single-constructor @data@ with a private constructor, built only through
--- 'parseHexText'. Each template @ensure@ and each choice re-checks a value
--- from the Ledger API with 'checkHexValueIsWellFormed'.
---
--- NTT also uses the core types: 'UniversalAddress' (recipient, sender and
--- token addresses), 'EmitterAddress' (peer transceiver addresses), 'HexBytes'
--- (nested payloads), 'MessagePayload', 'EncodedVaa' and 'VaaDigest'.
+-- | NTT byte types: 32 bytes of lowercase hex, no @0x@. Same rule as
+-- "Wormhole.Core.Bytes": private constructor, built only through 'parseHexText'.
+-- Templates and choices re-check Ledger API values with 'checkHexValueIsWellFormed'.
 module Wormhole.Ntt.Bytes
   ( NttManagerAddress
   , NttMessageId

@@ -1,22 +1,17 @@
--- | The NTT bootstrap root and manager registry.
+-- | NTT bootstrap root and manager registry.
 --
--- 'NttGovernance' is created once per @guardianGovernance@ (gg) by the
--- guardian quorum: gg and @nttCustody@ sign its create. That create is the
--- only time gg and @nttCustody@ actively sign for NTT. Afterwards, 'RegisterManager' lends the root's
--- inherited signatures to create a fully co-signed 'NttManager' per
--- deployment, so deployment stays permissionless and crankless: any admin
--- with a disclosure of this root can register (for burn/mint, co-signed by
--- the instrument's admin — see 'RegisterManager'), and no fresh quorum runs
--- per manager. This is the same signed-anchor pattern the core uses for
--- @EmitterRegistry@.
+-- 'NttGovernance' is created once per @guardianGovernance@ (gg) by the quorum; gg
+-- and @nttCustody@ sign only that create. 'RegisterManager' then lends the root's
+-- inherited signatures to create a co-signed 'NttManager' per deployment, so any
+-- admin holding a disclosure of this root can register without a fresh quorum
+-- (burn/mint is co-signed by the instrument admin). Same signed-anchor pattern as
+-- the core's @EmitterRegistry@.
 --
--- Lending these signatures is safe because 'RegisterManager' only ever
--- creates the fixed 'NttManager' (and 'LockedLedger') templates, whose choices
--- gate every movement of quorum-held value behind VAA verification, plus a
--- fresh gg-owned transceiver 'Emitter' and a gg-scoped replay-trie root — both
--- minted atomically in the same registration transaction, contending on the
--- core's 'EmitterRegistry' and 'ReplayRootRegistry' anchors in addition to
--- this root.
+-- The lent signatures are bound by 'RegisterManager' creating only the fixed
+-- 'NttManager' and 'LockedLedger' templates (every movement of quorum-held value
+-- is VAA-gated), plus a gg-owned transceiver 'Emitter' and gg-scoped replay-trie
+-- root minted in the same transaction. Registrations contend on the core's
+-- 'EmitterRegistry' and 'ReplayRootRegistry' anchors and on this root.
 module Wormhole.Ntt.Governance where
 
 import DA.Map (Map)
@@ -58,49 +53,34 @@ template NttGovernance
       && all checkHexValueIsWellFormed (Map.keys consumedGovernance)
       && checkConsumedGovernanceIsBounded evictedGovernanceMaxTimestampSeconds consumedGovernance
 
-    -- | Stand up a deployment, atomically: allocate the next manager id, mint
-    -- the deployment's gg-owned transceiver 'Emitter' and claim its gg-scoped
-    -- replay-trie root, then create the 'NttManager' (plus, for lock/unlock,
-    -- its zero-balance 'LockedLedger'). @admin@ is the transferable
-    -- operational role. For lock/unlock it is the sole controller — gg's
-    -- authority (the transceiver owner, the replay consumer) is inherited
-    -- from this contract's own signatories, and no separate namespace party
-    -- exists anymore. For burn/mint the instrument's admin co-signs; see the
-    -- controller note below.
+    -- | Atomically stand up a deployment: allocate the next manager id, mint the
+    -- gg-owned transceiver 'Emitter', claim the gg-scoped replay-trie root, create
+    -- the 'NttManager' (plus a zero-balance 'LockedLedger' for lock/unlock).
+    -- @admin@ is the transferable operational role. Lock/unlock: sole controller,
+    -- gg authority (transceiver owner, replay consumer) is inherited from this
+    -- contract's signatories. Burn/mint: the instrument admin co-signs.
     --
-    -- The deployment's stable identity is the derived @namespace : Text@:
-    -- @"ntt:" <> keccak256(tag ‖ instrument.admin ‖ instrument.id ‖
-    -- registering admin ‖ managerId)@ ('nttNamespaceFor'). The manager and
-    -- transceiver addresses are likewise bound to the registering @admin@
-    -- ('nttManagerAddressFor'). Both survive 'Wormhole.Ntt.Manager.TransferAdmin'
-    -- because they are computed once, here, and stored, never recomputed
-    -- against the current admin.
+    -- Namespace is @"ntt:" <> keccak256(tag ‖ instrument.admin ‖ instrument.id ‖
+    -- registering admin ‖ managerId)@ ('nttNamespaceFor'); manager and transceiver
+    -- addresses bind to the registering @admin@ ('nttManagerAddressFor'). All are
+    -- computed once and stored, so they survive 'Wormhole.Ntt.Manager.TransferAdmin'.
     --
-    -- A lock/unlock reserve is owned by the registering @admin@ (explicitly
-    -- custodial) until the role is handed to the guardian quorum with
-    -- 'Wormhole.Ntt.Manager.TransferAdmin', which moves the reserve to
-    -- @nttCustody@. That keeps registration permissionless without ever
-    -- pooling an unvetted deployment's custody with anyone else's.
+    -- A lock/unlock reserve belongs to the registering @admin@ until
+    -- 'Wormhole.Ntt.Manager.TransferAdmin' moves it to @nttCustody@, so an unvetted
+    -- deployment's custody is never pooled with another's.
     --
-    -- For burn/mint, four rules make the mint capability sound: gg must
-    -- administer the instrument (gg is the only minter), gg must co-sign the
-    -- registration (see the controller note below), the factory must be the
-    -- canonical 'CoinFactory' ('requireCanonicalFactory'), and the instrument
-    -- id must be hash-committed to the registering admin via
-    -- 'nttInstrumentIdFor' — see there for why this keeps a bridged
-    -- instrument exclusive to one deployment.
+    -- Burn/mint rules: gg administers the instrument (only minter), gg co-signs
+    -- (see the controller note), the factory is the canonical 'CoinFactory'
+    -- ('requireCanonicalFactory'), and the instrument id is hash-committed to the
+    -- registering admin ('nttInstrumentIdFor'), keeping it exclusive to one deployment.
     --
-    -- @coreStateCid@/@emitterFeeAllocation@/@claimFeeAllocation@ fund the
-    -- registries' onboarding fees; @None@ when a registry charges none.
-    -- INVARIANT: gg never pays fees. It is the requester/consumer of the
-    -- nested 'RegisterEmitter'/'ClaimReplayRoot' for authority reasons only;
-    -- @admin@ is the co-controlling @payer@ on both, so every charge draws
-    -- from the registering admin's allocations.
+    -- Fee allocations fund the registries' onboarding fees; @None@ when a registry
+    -- charges none. INVARIANT: gg never pays fees; it is requester/consumer of the
+    -- nested 'RegisterEmitter'/'ClaimReplayRoot' for authority only, @admin@ is the
+    -- co-controlling @payer@, so charges draw from the registering admin's allocations.
     --
-    -- Consuming, so concurrent registrations contend on this root (and, via
-    -- the nested exercises, on the core's 'EmitterRegistry' and
-    -- 'ReplayRootRegistry' anchors); a loser re-resolves the fresh cids and
-    -- retries.
+    -- Consuming: concurrent registrations contend here and on the core anchors;
+    -- a loser re-resolves cids and retries.
     choice RegisterManager
       : (ContractId NttGovernance, ContractId NttManager, ContractId Emitter, Optional (ContractId LockedLedger), WormholeMessage)
       with
@@ -114,39 +94,36 @@ template NttGovernance
         tokenConfig           : NttTokenConfig
         tokenDecimals         : Int
         factory               : NttFactory  -- the registry's factory, typed by mode
-        coreStateCid          : ContractId CoreState  -- also funds the TransceiverInit broadcast, so no longer optional
+        coreStateCid          : ContractId CoreState  -- also funds the TransceiverInit broadcast
         consistencyLevel      : Int
         emitterFeeAllocation  : Optional (ContractId Allocation, ExtraArgs)
         claimFeeAllocation    : Optional (ContractId Allocation, ExtraArgs)
         feeAllocation         : Optional (ContractId Allocation, ExtraArgs)  -- the TransceiverInit message fee
-      -- For burn/mint, gg co-signs because it lends its mint authority to
-      -- this deployment, which makes registration a governance action
-      -- ('RegisterManagerByVaa' is the VAA-gated form). Lock/unlock has no
-      -- minter and stays @admin@-only.
+      -- Burn/mint: gg co-signs because it lends its mint authority to the
+      -- deployment, a governance action ('RegisterManagerByVaa' is the VAA-gated
+      -- form). Lock/unlock has no minter: @admin@ only.
       controller admin :: (if tokenConfig == BurnMint then [guardianGovernance] else [])
       do
-        (mgr, emitterCid, ledger, msg) <- registerManagerBody
+        (managerCid, emitterCid, ledgerCid, transceiverInitMessage) <- registerManagerBody
           guardianGovernance nttCustody nextId admin chainId
           emitterRegistryCid replayRootRegistryCid claimedRootsNodeCid
           instrumentId instrumentNonce tokenConfig tokenDecimals factory
           coreStateCid consistencyLevel emitterFeeAllocation claimFeeAllocation feeAllocation
-        reg' <- create this with nextId = nextId + 1
-        pure (reg', mgr, emitterCid, ledger, msg)
+        successorRootCid <- create this with nextId = nextId + 1
+        pure (successorRootCid, managerCid, emitterCid, ledgerCid, transceiverInitMessage)
 
-    -- | Governance-VAA-gated registration of a gg-minted burn/mint deployment:
-    -- the guardian quorum co-signs off-chain, alongside the registering
-    -- @admin@, in a 'Wormhole.Ntt.Payload.RegisterBurnMintManager' VAA, so no
-    -- live gg signature is needed. @chainId@, @tokenDecimals@, @tokenConfig@
-    -- and @instrumentId@ are derived from the VAA, not caller-supplied.
+    -- | Governance-VAA-gated registration of a gg-minted burn/mint deployment: the
+    -- quorum co-signs off-chain with the registering @admin@ in a
+    -- 'Wormhole.Ntt.Payload.RegisterBurnMintManager' VAA, so no live gg signature
+    -- is needed. @chainId@, @tokenDecimals@, @tokenConfig@ and @instrumentId@
+    -- come from the VAA.
     --
-    -- The registration binding commits to this root's @rootIdentity@, so a
-    -- second root under the same gg rejects the VAA.
+    -- The binding commits to this root's @rootIdentity@, so a second root under
+    -- the same gg rejects the VAA.
     --
-    -- Guardians should sign this VAA in the same ceremony as a later
-    -- 'Wormhole.Ntt.Manager.AcceptAdminTransferByVaa' handoff for the same
-    -- deployment, if custody is meant to be quorum-owned from genesis;
-    -- until that handoff runs, @admin@ still controls
-    -- 'Wormhole.Ntt.Manager.SetPeer'.
+    -- For quorum-owned custody from genesis, sign this VAA in the same ceremony as
+    -- 'Wormhole.Ntt.Manager.AcceptAdminTransferByVaa'; until that handoff, @admin@
+    -- controls 'Wormhole.Ntt.Manager.SetPeer'.
     choice RegisterManagerByVaa
       : (ContractId NttGovernance, ContractId NttManager, ContractId Emitter, Optional (ContractId LockedLedger), WormholeMessage)
       with
@@ -156,7 +133,7 @@ template NttGovernance
         claimedRootsNodeCid   : ContractId ReplayNode  -- gg claimed-roots node covering the deployment's claim digest
         instrumentNonce       : Int
         factory               : NttFactory
-        coreStateCid          : ContractId CoreState  -- mandatory: needed for VAA verification even at zero fees
+        coreStateCid          : ContractId CoreState  -- VAA verification needs it even at zero fees
         consistencyLevel      : Int
         emitterFeeAllocation  : Optional (ContractId Allocation, ExtraArgs)
         claimFeeAllocation    : Optional (ContractId Allocation, ExtraArgs)
@@ -167,7 +144,7 @@ template NttGovernance
       do
         checkVaaArgumentIsWellFormed vaaBytes
         -- 1. Pin CoreState before trusting any of its fields.
-        cs <- requireCommittedCoreState guardianGovernance coreStateCid
+        committedCoreState <- requireCommittedCoreState guardianGovernance coreStateCid
 
         -- 2. Read-only VAA signature verification; nothing consumed yet.
         vaa <- exercise coreStateCid ParseAndVerifyVAA with
@@ -175,33 +152,32 @@ template NttGovernance
           encodedVAA = vaaBytes
 
         -- 3. VAA origin checks.
-        checkVaaIsCurrentSetGovernance cs vaa
+        checkVaaIsCurrentSetGovernance committedCoreState vaa
 
-        -- 4. Exhaustive constructor dispatch: reject any non-registration action.
+        -- 4. Reject any non-registration action.
         (chainId, registrationBinding, tokenDecimals) <- case parseNttGovernance vaa.payload of
           RegisterBurnMintManager chain binding decimals -> pure (chain, binding, decimals)
           _ -> abort "ntt governance: not a register-burn-mint-manager action"
 
-        -- 5. Replay, checked before the binding check below. A registration
-        -- has no structural replay protection, so the floor applies to it.
+        -- 5. Replay, before the binding check. Registration has no structural
+        -- replay protection, so the evicted-timestamp floor applies.
         assertMsg "ntt governance: registration VAA already consumed"
           (not (Map.member vaa.hash consumedGovernance))
         assertMsg "ntt governance: VAA timestamp at or below the evicted governance timestamp floor"
           (checkTimestampIsAboveEvictedGovernanceFloor evictedGovernanceMaxTimestampSeconds vaa.timestamp)
 
-        -- 6. Derived-value range asserts, reachable ahead of the binding
-        -- check (also re-asserted inside 'registerManagerBody').
+        -- 6. Range asserts ahead of the binding check; repeated in 'registerManagerBody'.
         assertMsg "ntt: tokenDecimals must be between 0 and 10"
           (tokenDecimals >= 0 && tokenDecimals <= 10)
         assertMsg "ntt: chainId must be a positive uint16"
           (chainId > 0 && chainId <= 65535)
 
-        -- 7. Binding: no static VAA can pass this, since party fingerprints
-        -- are nondeterministic and only known once parties are allocated.
+        -- 7. Binding: party fingerprints are only known after allocation, so no
+        -- static VAA can pass.
         assertMsg "ntt governance: registration binding does not match"
           (registrationBinding == nttRegistrationBindingFor rootIdentity guardianGovernance admin instrumentNonce)
 
-        -- 8. Factory template-pin, ahead of the shared body's identical check.
+        -- 8. Factory template pin; repeated in the shared body.
         requireCanonicalFactory guardianGovernance factory
 
         let instrumentId = InstrumentId with
@@ -209,7 +185,7 @@ template NttGovernance
               id = nttInstrumentIdFor admin instrumentNonce
 
         -- 9. Run the shared registration body; recreate the root once.
-        (mgr, emitterCid, ledger, msg) <- registerManagerBody
+        (managerCid, emitterCid, ledgerCid, transceiverInitMessage) <- registerManagerBody
           guardianGovernance nttCustody nextId admin chainId
           emitterRegistryCid replayRootRegistryCid claimedRootsNodeCid
           instrumentId instrumentNonce BurnMint tokenDecimals factory
@@ -220,11 +196,11 @@ template NttGovernance
           (Map.lookup vaa.hash replayRecord.consumedGovernance == Some vaa.timestamp
             || not (checkTimestampIsAboveEvictedGovernanceFloor
                  replayRecord.evictedGovernanceMaxTimestampSeconds vaa.timestamp))
-        reg' <- create this with
+        successorRootCid <- create this with
           nextId = nextId + 1
           consumedGovernance = replayRecord.consumedGovernance
           evictedGovernanceMaxTimestampSeconds = replayRecord.evictedGovernanceMaxTimestampSeconds
-        pure (reg', mgr, emitterCid, ledger, msg)
+        pure (successorRootCid, managerCid, emitterCid, ledgerCid, transceiverInitMessage)
 
 -- | The replay record of @root@, for 'Wormhole.Core.State.tryGovernanceReplayRecordForRegenesisFromRecords'.
 nttGovernanceReplayRecordOf : NttGovernance -> GovernanceReplayRecord
@@ -232,13 +208,10 @@ nttGovernanceReplayRecordOf root = GovernanceReplayRecord with
   consumedGovernance = root.consumedGovernance
   evictedGovernanceMaxTimestampSeconds = root.evictedGovernanceMaxTimestampSeconds
 
--- | Registration body shared by 'RegisterManager' and
--- 'RegisterManagerByVaa': mints the transceiver 'Emitter', claims the
--- replay-trie root, creates the 'NttManager' (plus 'LockedLedger' for
--- lock/unlock), and publishes the deployment's identity for the accountant.
--- Module-level, not a choice, so 'RegisterManagerByVaa' can call it after
--- consuming @self@, without nest-exercising 'RegisterManager'. Callers create
--- the successor 'NttGovernance' root themselves.
+-- | Registration body shared by 'RegisterManager' and 'RegisterManagerByVaa':
+-- mints the transceiver 'Emitter', claims the replay-trie root, creates the
+-- 'NttManager' (and 'LockedLedger' for lock/unlock), publishes the deployment
+-- identity for the accountant. Callers create the successor 'NttGovernance' root.
 registerManagerBody
   : Party                          -- guardianGovernance
   -> Party                          -- nttCustody
@@ -253,7 +226,7 @@ registerManagerBody
   -> NttTokenConfig
   -> Int                            -- tokenDecimals
   -> NttFactory
-  -> ContractId CoreState           -- also funds the TransceiverInit broadcast, so no longer optional
+  -> ContractId CoreState           -- also funds the TransceiverInit broadcast
   -> Int                            -- consistencyLevel (the TransceiverInit broadcast)
   -> Optional (ContractId Allocation, ExtraArgs)  -- emitterFeeAllocation
   -> Optional (ContractId Allocation, ExtraArgs)  -- claimFeeAllocation
@@ -264,14 +237,13 @@ registerManagerBody
   emitterRegistryCid replayRootRegistryCid claimedRootsNodeCid
   instrumentId instrumentNonce tokenConfig tokenDecimals factory
   coreStateCid consistencyLevel emitterFeeAllocation claimFeeAllocation feeAllocation = do
-    -- Decimal conversions ('untrimToDecimal') are exact only up to the 10
-    -- fractional digits a Daml Decimal carries.
+    -- 'untrimToDecimal' is exact only up to Daml Decimal's 10 fractional digits.
     assertMsg "ntt: tokenDecimals must be between 0 and 10"
       (tokenDecimals >= 0 && tokenDecimals <= 10)
     assertMsg "ntt: chainId must be a positive uint16"
       (chainId > 0 && chainId <= 65535)
-    -- Uint8 on the wire; the watcher drops out-of-range messages, and this
-    -- one-shot init has no re-broadcast path.
+    -- Uint8 on the wire; the watcher drops out-of-range messages and this
+    -- one-shot init cannot be re-broadcast.
     assertMsg "ntt: consistency level must be a uint8" (isUint8 consistencyLevel)
     assertMsg "ntt: factory type does not match the token config"
       (factoryMatchesConfig tokenConfig factory)
@@ -279,15 +251,13 @@ registerManagerBody
       BurnMint -> do
         assertMsg "ntt: burn/mint instrument is not administered by guardianGovernance"
           (instrumentId.admin == guardianGovernance)
-        -- The id binding keeps the instrument exclusive to one deployment
-        -- (see 'nttInstrumentIdFor').
+        -- Id binding keeps the instrument exclusive to one deployment ('nttInstrumentIdFor').
         assertMsg "ntt: burn/mint instrument id is not bound to the registering admin"
           (instrumentId.id == nttInstrumentIdFor admin instrumentNonce)
         requireCanonicalFactory guardianGovernance factory
       LockUnlock -> pure ()
 
-    -- Mint the deployment's transceiver: gg's requester authority is
-    -- inherited from the calling choice's own signatories; @admin@ pays.
+    -- gg's requester authority is inherited from the calling choice's signatories; @admin@ pays.
     (_, emitterCid) <- exercise emitterRegistryCid RegisterEmitter with
       requester = guardianGovernance
       payer = admin
@@ -303,9 +273,8 @@ registerManagerBody
     let managerAddress = nttManagerAddressFor guardianGovernance admin nextId
         namespace = nttNamespaceFor instrumentId admin nextId
 
-    -- Claim the deployment's replay-trie root, sub-scoped under gg by the
-    -- derived namespace. The core consumes the (gg, namespace) claim digest
-    -- in the gg claimed-roots tree, so a second root for it fails.
+    -- Replay-trie root scoped under gg by namespace; the core consumes the
+    -- (gg, namespace) claim digest, so a second root fails.
     rootCid <- exercise replayRootRegistryCid ClaimReplayRoot with
       consumer = guardianGovernance
       namespace
@@ -316,8 +285,7 @@ registerManagerBody
       expectedGuardianGovernance = guardianGovernance
       claimedRootsNodeCid
     root <- fetch rootCid
-    -- guardianGovernance is a ReplayNode signatory, so this equality also
-    -- proves gg co-signed the claimed root.
+    -- gg is a ReplayNode signatory, so this also proves gg co-signed the root.
     assertMsg "ntt: replay root registry is not this bridge instance's"
       (root.guardianGovernance == guardianGovernance)
     assertMsg "ntt: replay root consumer is not guardianGovernance"
@@ -327,7 +295,7 @@ registerManagerBody
     assertMsg "ntt: the custody party cannot hold the admin role" (admin /= nttCustody)
     assertMsg "ntt: guardianGovernance cannot own a lock/unlock reserve"
       (reserveCustodian /= guardianGovernance)
-    mgr <- create NttManager with
+    managerCid <- create NttManager with
       namespace
       admin
       guardianGovernance
@@ -346,7 +314,7 @@ registerManagerBody
       paused = False
       factoryEpoch = 0
       peerEpoch = 0
-    ledger <- case tokenConfig of
+    ledgerCid <- case tokenConfig of
       LockUnlock -> Some <$> create LockedLedger with
         guardianGovernance
         admin
@@ -355,10 +323,8 @@ registerManagerBody
         custodyHoldingCid = None
       BurnMint -> pure None
 
-    -- Publishes the deployment's identity for the accountant, once; no
-    -- re-broadcast path. The successor cid is the live transceiver — callers
-    -- get it directly, with no re-resolve.
-    (emitterCid', msg) <- exercise emitterCid PublishMessage with
+    -- One-shot identity broadcast; the returned emitter cid is the live transceiver.
+    (publishedEmitterCid, transceiverInitMessage) <- exercise emitterCid PublishMessage with
       payload = encodeTransceiverInit TransceiverInit with
         nttManagerAddress = managerAddress
         nttManagerMode = case tokenConfig of LockUnlock -> 0; BurnMint -> 1
@@ -369,4 +335,4 @@ registerManagerBody
       coreStateCid
       payer = admin
       feeAllocation
-    pure (mgr, emitterCid', ledger, msg)
+    pure (managerCid, publishedEmitterCid, ledgerCid, transceiverInitMessage)
