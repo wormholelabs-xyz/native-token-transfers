@@ -147,7 +147,7 @@ Rule for the guardian quorum:
 
 The fee registry runs with the authority of `feeCustody`, not `gg`.
 Fee custody moved from `gg` to `feeCustody`.
-Since core 0.9.0, the fee instrument admin is not `gg` and not `feeCustody`.
+The fee instrument admin is not `gg` and not `feeCustody`.
 
 ## Replay scope of a deployment
 

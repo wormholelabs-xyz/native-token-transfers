@@ -68,6 +68,12 @@ For each release, do these steps:
 With an `upgrades:` field, `damlc` compares each build with the last release.
 The build fails when the new package is not upgrade-compatible with it.
 
+An upgrade cannot add a signatory to an existing contract. An upgrade cannot
+remove a signatory. An upgrade cannot remove a template field. Canton checks
+upgrade compatibility by package name when it receives a DAR. Thus a
+participant that has an earlier `ntt` package rejects a DAR that is not
+upgrade-compatible.
+
 One version number identifies one build. Do not use a version number again
 for a different build. Participants use the package name and version to put
 the upgrades of a package in order.
@@ -93,6 +99,11 @@ Version 0.7.0 changes these values:
 - `Transfer` has the argument `expectedManagerAddress : NttManagerAddress`.
   The choice aborts unless it equals the `managerAddress` of the manager (see
   "Send").
+- The binding of a `RegisterBurnMintManager` VAA carries the tag
+  `wormhole:ntt-registration:v2`. It is the keccak256 hash of the tag, the
+  `rootIdentity`, `gg` (length-prefixed party text), the registering admin
+  (length-prefixed party text) and the 8-byte nonce. It holds `gg` and
+  `rootIdentity`. `nextId` is not in the preimage.
 
 ### Operator independence
 
@@ -843,8 +854,8 @@ same checks, in this order:
 3. Check that the VAA emitter is the configured peer transceiver for its source
    chain.
 4. Check that the source manager address of the nested message matches the peer.
-   Check that the recipient manager address matches this deployment.
-5. Bind the `recipient` that the caller supplies to the `recipientAddress` of
+5. Check that the recipient manager address matches this deployment.
+6. Bind the `recipient` that the caller supplies to the `recipientAddress` of
    the VAA (see below). Thus a relayer cannot steer the payout.
 
 `Release` (lock/unlock) then debits the `LockedLedger` of the deployment. The

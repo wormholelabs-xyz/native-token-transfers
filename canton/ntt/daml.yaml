@@ -15,8 +15,8 @@ sdk-version: 3.7.3
 name: ntt
 version: 0.7.0
 source: daml
-# 0.7.x is not upgrade-compatible with 0.6.x: the Transfer choice signature and the
-# party address tag changed (README "Versions and upgrades").
+# 0.7.x is not upgrade-compatible: the Transfer choice signature and the
+# party address tag differ from 0.6.x.
 dependencies:
   - daml-prim
   - daml-stdlib

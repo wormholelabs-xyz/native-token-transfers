@@ -92,7 +92,7 @@ other flow is 1024 bytes or less. The `register` limit holds each parameter
 value at its maximum length with each byte percent-encoded. The parameter
 names count without encoding.
 
-On the Ledger API, `ntt` 0.6.x and core 0.12.x encode each byte value as a
+On the Ledger API, `ntt` 0.7.x and core 0.12.x encode each byte value as a
 variant: `{"tag": "<type>", "value": "<lowercase hex>"}`. The service reads
 the `NttManagerAddress` of `NttManager`, `LockedLedger` and
 `AdminTransferProposal`, and the `DigestNibblePrefix` of `ReplayNode`, from
