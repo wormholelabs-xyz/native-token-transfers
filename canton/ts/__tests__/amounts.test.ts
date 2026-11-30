@@ -71,7 +71,7 @@ describe("command ids, as the ntt CLI derives them", () => {
     nonce: 1,
   };
 
-  // Vectors computed with the ntt CLI's former transferCommandId (ethers' ABI encoder).
+  // Vectors computed with the ntt CLI's transferCommandId (ethers' ABI encoder).
   it("matches the CLI vectors", () => {
     expect(transferCommandId(base)).toBe(
       "ntt-private-send-84eba7587ff07481f85642ed6c3e9d1e290ddc05b7d79d4c0d7a8707dcbb2f4e"

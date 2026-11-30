@@ -453,7 +453,7 @@ describe("transfer", () => {
   });
 
   it("refuses an amount scaled with other decimals than the submitted manager's, with no configured decimals", async () => {
-    // H1 of the PR 95 review: the config has no tokenDecimals, and the service answered the
+    // The config has no tokenDecimals, and the service answered the
     // decimals read (getTokenDecimals) with 10 for a manager that has 8. The caller scaled the
     // amount with 10; the transfer then reads the real manager.
     const { tokenDecimals: _unset, ...withoutDecimals } =

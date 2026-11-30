@@ -1,13 +1,14 @@
 //go:build integration
 
-// Integration test closing the NTT recipient-binding test gap: no automated test
-// exercised the matching-recipient path through a real `NttManager.Mint`, because the
-// static fixture VAA has a fixed recipientAddress and a live Party's fingerprint
-// is allocated fresh each run. The live two-step harness:
+// Integration test of the matching-recipient path through a real `NttManager.Mint`. The static fixture
+// VAA has a fixed recipientAddress and a live Party's fingerprint is allocated fresh each run, so the
+// harness has three steps:
 //
 //  1. integrationNttReceiveMatchSetup allocates the recipient and returns
 //     partyAddressFor(recipient), computed on-ledger.
+//
 //  2. Sign a fresh VAA against that hash here, with the devnet guardian test key.
+//
 //  3. integrationNttReceiveMatch relays it against the same sandbox (state
 //     persists); its assertions (mint lands; replay rejected) fail the script.
 //

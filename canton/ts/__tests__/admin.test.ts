@@ -1,4 +1,4 @@
-// Milestone N4 against the recorded sandbox run: getIsExecuted and getIsApproved, and the admin
+// Recorded sandbox run: getIsExecuted and getIsApproved, and the admin
 // operations (pause, unpause, the peer setters, setOwner, acceptOwnership), with their failure
 // paths. The admin's own active contract set is served by a mocked participant.
 import { Buffer } from "node:buffer";

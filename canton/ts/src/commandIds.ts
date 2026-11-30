@@ -1,9 +1,7 @@
-// Command ids of NTT transactions. They are derived from the intent, not from contract ids, so a
-// rebuilt or retried submission of the same transfer or redeem is deduplicated by the participant.
-// The admin commands that exercise a choice take the base SDK's content-derived id (it includes
-// the manager contract id); the proposal create has its own below.
-// The formulas are those of the ntt CLI before it moved onto this SDK, so a transfer started by
-// an older CLI and retried by this SDK is deduplicated too.
+// Command ids of NTT transactions, derived from the intent, not from contract ids, so a rebuilt or retried
+// submission of the same transfer or redeem is deduplicated by the participant. Admin commands that exercise a
+// choice take the base SDK's content-derived id (it includes the manager contract id); the proposal create has
+// its own below. Formulas match the ntt CLI's, so a retry across both is deduplicated.
 import { encoding } from "@wormhole-foundation/sdk-base";
 import { keccak256 } from "@wormhole-foundation/sdk-definitions";
 import { canonicalJson } from "@wormhole-foundation/sdk-canton";
@@ -15,7 +13,7 @@ import {
 
 const HEX_32 = /^[0-9a-f]{64}$/;
 
-function word(value: bigint): Uint8Array {
+function abiWordOf(value: bigint): Uint8Array {
   if (value < 0n || value >= 2n ** 256n)
     throw new Error(`${value} does not fit 256 bits`);
   return encoding.bignum.toBytes(value, 32);
@@ -62,13 +60,13 @@ export function transferCommandId(fields: TransferCommandIdFields): string {
   const userTail = new Uint8Array(paddedLength);
   userTail.set(user);
   const encoded = encoding.bytes.concat(
-    word(6n * 32n), // offset of the string, after the six head words
+    abiWordOf(6n * 32n), // offset of the string, after the six head words
     bytes32(fields.manager, "manager"),
-    word(fields.rawAmount),
-    word(BigInt(fields.recipientChainId)),
+    abiWordOf(fields.rawAmount),
+    abiWordOf(BigInt(fields.recipientChainId)),
     bytes32(fields.recipient, "recipient"),
-    word(BigInt(fields.nonce)),
-    word(BigInt(user.length)),
+    abiWordOf(BigInt(fields.nonce)),
+    abiWordOf(BigInt(user.length)),
     userTail
   );
   return `${TRANSFER_COMMAND_ID_PREFIX}${encoding.hex.encode(keccak256(encoded))}`;
@@ -92,11 +90,10 @@ export function vaaDigest(vaaHash: Uint8Array): string {
 }
 
 /**
- * The command id of an AdminTransferProposal create: "ntt-admin-propose-" ‖ keccak256 of the
- * proposal and the manager contract it is made against. A create names no contract, so a command
- * id derived from its content alone would deduplicate a second, legitimate proposal of the same
- * pair (after the role went away and came back); the manager contract id changes with every admin
- * change, and a retry of one build keeps it.
+ * The command id of an AdminTransferProposal create: "ntt-admin-propose-" ‖ keccak256 of the proposal and the
+ * manager contract it is made against. A create names no contract, so a content-only id would deduplicate a
+ * second, legitimate proposal of the same pair (after the role went away and came back); the manager contract id
+ * changes with every admin change, and a retry of one build keeps it.
  */
 export function proposeAdminCommandId(fields: {
   admin: string;

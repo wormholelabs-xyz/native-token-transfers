@@ -244,9 +244,7 @@ describe("choice arguments", () => {
   });
 });
 
-// ---------------------------------------------------------------------------------------------
 // The core's ReplayNode (getIsExecuted) and the admin layouts
-// ---------------------------------------------------------------------------------------------
 
 /** Encoders of a serialized Daml-LF Value (lfValue.ts), to build blobs the reader must refuse */
 const lf = (() => {

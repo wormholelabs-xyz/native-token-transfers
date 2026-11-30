@@ -14,7 +14,7 @@ import {
 } from "./types.js";
 
 /**
- * The bytes32 of a Canton party on the wire (Manager.daml partyAddressFromText, ntt 0.7.0):
+ * The bytes32 of a Canton party on the wire (Manager.daml partyAddressFromText):
  * keccak256("wormhole:v1" ‖ u32be(len(party)) ‖ party), from the Canton SDK. A transfer to Canton
  * carries it as the recipient, and a wrong value strands the funds.
  */
