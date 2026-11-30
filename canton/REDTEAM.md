@@ -53,7 +53,7 @@ Thus each new `token-cip0056` version that a gg host vets is a decision about th
 ## F1: quorum custody gives gg authority to registry code
 
 Severity: Critical.
-Status: fixed in PR #75.
+Status: fixed.
 The attack needs the quorum to accept custody of a lock/unlock deployment.
 Before the fix, the registry can mint each burn/mint instrument with no limit.
 It can also publish each payload from each NTT transceiver.
@@ -87,7 +87,7 @@ It can also change each manager whose admin is gg.
 8. Result: R owns 1000000.0 of C's bridged instrument.
 
 `testRedTeamQuorumCustodyRegistryCannotUseGovernanceAuthority` uses the same steps with `SenderAuthorityGovernanceRegistryFactory`.
-Before the fix, both of its attacks succeed (PR #75, first commit):
+Before the fix, both of its attacks succeed:
 
 - The registry publishes a forged `NativeTokenTransfer` of 10000000.0 tokens from the transceiver of a different gg-adminned deployment.
 - The registry sets a peer on that deployment's manager.
@@ -109,7 +109,7 @@ Each attack above fails with an authorization error that names gg.
 ### Follow-up: a hand-off moves only the ledger balance
 
 Severity: High.
-Status: fixed in PR #75.
+Status: fixed.
 
 `ConsolidateCustody` is permissionless.
 It can merge the reserves of two deployments with the same custodian into the pot of one deployment.
@@ -146,8 +146,8 @@ Rule for the guardian quorum:
 `README.md`, section "Custody party", lists what the registry cannot do.
 
 The fee registry runs with the authority of `feeCustody`, not `gg`.
-Core 0.8.3 (`wormholelabs-xyz/wormhole` PR #81) moved fee custody from `gg` to `feeCustody`.
-Since core 0.9.0, the fee instrument admin is not `gg` and not `feeCustody`.
+Fee custody moved from `gg` to `feeCustody`.
+The fee instrument admin is not `gg` and not `feeCustody`.
 
 ## Replay scope of a deployment
 
@@ -224,7 +224,7 @@ possible in these cases:
 ## F2: a third-party relayer cannot deliver a release
 
 Severity: Medium.
-Status: fixed in PR #74 (branch commit `17bcd79`).
+Status: fixed.
 Before the fix, value stayed safe, but an inbound unlock needed the recipient to submit.
 
 ### Cause
@@ -290,7 +290,7 @@ The registry is the instrument admin, so it can already move each holding of its
 ## F3: outbound transfer accepts fields that the guardians cannot deliver
 
 Severity: Low.
-Status: fixed in PR #74 (branch commit `0c48f58`).
+Status: fixed.
 Before the fix, a wrong client input burned or locked value, and no peer could redeem it.
 
 ### Cause
@@ -329,7 +329,7 @@ The first fix asserted `byteLength recipientAddress == 32`.
 `byteLength` divides the character count by 2 and drops the remainder.
 Thus a 65-character address passed, and `leftPadTo 32` kept it.
 65 zero characters also passed `isZeroAddress`.
-The check now asserts exactly 64 characters.
+The check asserts exactly 64 characters.
 
 The same follow-up applies these checks to the payload codec:
 

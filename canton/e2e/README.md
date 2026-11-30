@@ -43,8 +43,8 @@ is already a git checkout from an earlier run, remove it first.
    the devnet guardian, the NTT governance root and a burn/mint manager (8
    decimals) on chain 75. It registers the EVM manager and transceiver as the
    chain 2 peer, and creates the recipient's deposit pre-approval.
-3. **EVM peer.** `setPeer` and `setWormholePeer` register the Canton manager and
-   transceiver for chain 75.
+3. **EVM peer.** `setPeer` registers the Canton manager for chain 75.
+   `setWormholePeer` registers the Canton transceiver for chain 75.
 4. **EVM → Canton.** It locks 2.5 tokens on EVM, fetches the VAA from the
    guardian, and mints with `Test.TiltE2E:tiltE2eReceive`. A second mint with
    the same VAA must fail.
@@ -59,8 +59,8 @@ that doesn't expose it still runs the test, without the update ids.
 
 The Canton steps live in
 [`../test/daml/Test/TiltE2E.daml`](../test/daml/Test/TiltE2E.daml). They pass
-party ids and addresses between steps as JSON, and look up the live contracts
-again in each step.
+party ids and addresses between steps as JSON. Each step looks up the live
+contracts again.
 
 The EVM account is devnet anvil account 15, which no other devnet test uses.
 

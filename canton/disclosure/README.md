@@ -7,8 +7,6 @@ service serves those disclosures over HTTP, one flow set at a time. Each
 flow set comes from its choice body in
 `canton/ntt/daml/Wormhole/Ntt/Manager.daml`.
 
-Mainnet base URL: `https://canton-disclosure.labsapis.com`.
-
 ## Deployment
 
 The flow routes and the CIP-0056 registry routes are public, as the Splice
@@ -94,7 +92,7 @@ other flow is 1024 bytes or less. The `register` limit holds each parameter
 value at its maximum length with each byte percent-encoded. The parameter
 names count without encoding.
 
-On the Ledger API, `ntt` 0.6.x and core 0.12.x encode each byte value as a
+On the Ledger API, `ntt` 0.7.x and core 0.12.x encode each byte value as a
 variant: `{"tag": "<type>", "value": "<lowercase hex>"}`. The service reads
 the `NttManagerAddress` of `NttManager`, `LockedLedger` and
 `AdminTransferProposal`, and the `DigestNibblePrefix` of `ReplayNode`, from
@@ -296,10 +294,10 @@ id from this file.
 
 ```
 # The disclosure set of one release.
-curl 'https://canton-disclosure.labsapis.com/v1/flows/release?manager=<hex64>&digest=<hex64>'
+curl 'https://<disclosure-host>/v1/flows/release?manager=<hex64>&digest=<hex64>'
 
 # The visible deployments.
-curl 'https://canton-disclosure.labsapis.com/v1/managers'
+curl 'https://<disclosure-host>/v1/managers'
 ```
 
 ## Errors
@@ -361,7 +359,7 @@ The service keeps a read by contract ID that finds no contract for 1 s or
 less. These entries use 128 of the 512 entries or fewer. When 128 are in
 use, the service does not keep the next one.
 
-The index of plan item N73-07 removes this cost.
+The contract index in [Open items](#open-items) removes this cost.
 
 The service does not keep the answers of the core disclosure service. It
 keeps the participant read of each core contract by contract ID, as for the
@@ -436,7 +434,7 @@ participant in the deployment notes.
 A stranger can make the first bound fail. For example, a stranger can create
 1025 `DepositPreapproval` contracts with `instrumentId.admin = gg`. `gg` is an
 observer of each. Each `mint` flow then returns 502. `gg` cannot archive these
-contracts. The index of plan item N73-07 removes this failure.
+contracts. The contract index in [Open items](#open-items) removes this failure.
 
 The service can hold 8 upstream responses at one time, each up to 64 MiB.
 Set the memory limit of the container to more than 512 MiB.
@@ -1102,9 +1100,8 @@ only after a review of its `CoinFactory` and `Coin` code.
 ### The core fee path runs fee registry code as `feeCustody`
 
 `chargeFee` in `Wormhole.Core.Fees` executes the payer allocation with
-`Allocation_ExecuteTransfer`. The receiver is the fee recipient. Core 0.8.1
-(`wormholelabs-xyz/wormhole` PR #81) makes the fee recipient the
-`feeCustody` party, not `gg`. In production, the fee instrument is Canton
+`Allocation_ExecuteTransfer`. The receiver is the fee recipient. The fee
+recipient is the `feeCustody` party, not `gg`. In production, the fee instrument is Canton
 Coin (Amulet). Thus the Amulet registry code runs with the authority of
 `feeCustody` and of the payer.
 
@@ -1147,11 +1144,10 @@ change the module and the checksum in the workflow together.
 
 ## Open items
 
-- The index of plan item N73-07. Until it is in place, the participant list
-  limit stops a flow (see [Bounds](#bounds)). This blocks public mainnet
-  traffic.
+- The contract index. Until it is in place, the participant list limit stops
+  a flow (see [Bounds](#bounds)). This blocks public traffic.
 - Live checks that did not run:
-  - The list limit and its status code on a participant (plan item N73-28).
+  - The list limit and its status code on a participant.
   - The `events-by-contract-id` response shape on a live participant.
   - `synchronizerId` after a reassignment. The service reads the
     synchronizer of the create. After a reassignment, a correct set can
