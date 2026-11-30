@@ -160,7 +160,7 @@ compute the namespace from the instrument, the registering admin and the
 `nextId` of the root. The caller cannot choose it. `nextId` increases by one
 for each registration, so each deployment of one root has its own namespace.
 
-Core 0.12.3 permits one root for each (consumer, namespace) pair.
+Core 0.12.4 permits one root for each (consumer, namespace) pair.
 `ClaimReplayRoot` records the pair digest in the claimed-roots tree of `gg`.
 A second claim of the pair fails with "digest already consumed". A second
 `NttGovernance` root of one `gg` at a used `nextId` computes a used namespace.
@@ -172,7 +172,7 @@ not cover the pair digest. The core rejects it with "replay node does not
 cover digest".
 
 This guarantee holds only in one core version. A breaking core version
-cannot fetch a `ReplayNode` or an `Emitter` of core 0.12.3. It also forces a
+cannot fetch a `ReplayNode` or an `Emitter` of core 0.12.4. It also forces a
 breaking `ntt` version, so each `NttManager` and `LockedLedger` must move. A
 re-genesis carries none of these contracts. If a migration starts from empty
 contracts, these attacks become possible:

@@ -80,16 +80,16 @@ the upgrades of a package in order.
 
 ### Version 0.7.x is not upgrade-compatible
 
-Version 0.7.0 builds against core 0.12.3 (`32abbcd2...`, SDK 3.7.3) and has
+Version 0.7.1 builds against core 0.12.4 (`c927dd91...`, SDK 3.7.3) and has
 the package id
-`43e1b2060c420d9bbd78ebeaeca1c30b58ee967fd40b5aacd58088d6f239a63d`.
-`wormhole-genesis` 0.3.0 builds against `ntt` 0.7.0 and core 0.12.3. It has
+`6e79a59de303c09640fb3ef79fadb8f4cdf02ef3d076b7358b6ba3a3a0595c5b`.
+`wormhole-genesis` 0.3.1 builds against `ntt` 0.7.1 and core 0.12.4. It has
 the package id
-`2c056df06c37ead3c59984c9d90e286b8d2535b8c45328ea01f4a0cf00c0c8f0`.
+`a54700074bbfff7e4450551e213df94c070de3a28bfd1823a54786da88831921`.
 `ntt/daml.yaml` has no
 `upgrades:` field. Use participants that have no earlier `ntt` package.
 
-Version 0.7.0 changes these values:
+Version 0.7.x changes these values:
 
 - The 32-byte address of a Canton party is
   `keccak256("wormhole:v1" ‖ lp(partyToText party))`. The address is the
@@ -148,14 +148,14 @@ transaction must archive the earlier root and create the new root. If the
 earlier root stays active, both roots accept one registration VAA. Both
 roots compute one namespace. The core rejects the second claim of that pair
 in the one claimed-roots tree of the `gg`, with "digest already consumed".
-For roots of `ntt` 0.7.0 and core 0.12.3, a re-genesis (`ReGenesisReplacing`,
+For roots of `ntt` 0.7.1 and core 0.12.4, a re-genesis (`ReGenesisReplacing`,
 see "Genesis") is this transaction. It replaces the core roots and the NTT
 root together. `EarlierGenesisRoots` names the templates of these package
 versions. Thus a breaking `ntt` or core version also needs a new
 `wormhole-genesis` version that depends on both package versions.
 
 A breaking core version needs a migration, not only a re-genesis. The
-`NttManager` choices take contract ids of core 0.12.3 templates. Thus a
+`NttManager` choices take contract ids of core 0.12.4 templates. Thus a
 breaking core version also forces a breaking `ntt` version.
 
 A breaking version of `wormhole-core`, `ntt` or `wormhole-genesis` for a
