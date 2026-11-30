@@ -135,7 +135,8 @@ This service has no flow for the core contracts alone. A client without an
 NTT deployment gets them from the core disclosure service of the guardian
 node (`guardiand canton-disclosure-service`): `/v1/core-state`,
 `/v1/emitter-registry`, `/v1/replay-root-registry`, `/v1/replay-node` and
-`/v1/claimed-roots-node`.
+`/v1/claimed-roots-node`. The flows of this service also get the core
+contracts from that service. See [Core contracts](#core-contracts).
 
 `admin` is the registering admin. `instrument-admin` and `instrument-id` are
 the `admin` and `id` of the `InstrumentId` that the registration bridges.
@@ -157,7 +158,9 @@ service calculates the replay namespace that the registration claims, as
 calculates `claimedRootDigest gg namespace` as the core does. It serves the
 node of the `gg` claimed-roots tree that covers this digest, with the role
 `covering claimed-roots ReplayNode`. Give this node as `claimedRootsNodeCid`.
-Two covering nodes give 500: the `gg` has two claimed-roots trees. The
+The service gets this node from the core disclosure service
+(`/v1/claimed-roots-node`) and checks that it covers the digest. When the
+core disclosure service has no such node, the flow returns 502. The
 `missing` array of `register` is always empty.
 
 The `register` response also has `claimNamespace` and `managerId`: the
@@ -171,6 +174,63 @@ and changes `nextId`. The ledger then rejects your submission. Send the
 The service does not serve a template outside a flow set. The service serves
 a `Coin` or an `Amulet` only as the custody pot that a `LockedLedger` names.
 It reads the pot by its contract id.
+
+### Core contracts
+
+The flows get these core contracts from the core disclosure service:
+
+| Role                                | Route of the core disclosure service | Key that the service checks                                       |
+| ----------------------------------- | ------------------------------------ | ----------------------------------------------------------------- |
+| `CoreState`                         | `/v1/core-state`                     | `guardianGovernance`                                              |
+| `EmitterRegistry`                   | `/v1/emitter-registry`               | `guardianGovernance`                                              |
+| `ReplayRootRegistry`                | `/v1/replay-root-registry`           | `guardianGovernance`                                              |
+| `covering ReplayNode`               | `/v1/replay-node`                    | `consumer`, `guardianGovernance`, `namespace`, prefix of `digest` |
+| `covering claimed-roots ReplayNode` | `/v1/claimed-roots-node`             | `consumer`, `guardianGovernance`, `namespace`, prefix of digest   |
+
+The core disclosure service is `guardiand canton-disclosure-service` in the
+wormhole repository. `--core-disclosure-url` gives its base URL. The service
+does not read these templates from the active contracts of the participant.
+Thus the number of `ReplayNode` contracts does not change the cost of a flow.
+
+The core disclosure service is not trusted. The service checks each answer:
+
+- The answer is one JSON object, 1 MiB or less. It has exactly the fields
+  `templateId`, `contractId`, `createdEventBlob`, `synchronizerId` and
+  `activeAtOffset`.
+- The package ID of `templateId` is the main package ID of the vendored
+  `wormhole-core` DAR in `canton/dars`. The template is the template of the
+  route.
+- `contractId` starts with `00` or `01` and is lowercase hex.
+  `createdEventBlob` is base64 and is not empty. `activeAtOffset` is a
+  positive integer.
+- The service reads the contract by its contract ID on the participant, as
+  `gg`. The participant must show the same template ID and the same
+  synchronizer.
+- The create argument on the participant must have the key of the table
+  above. The key values come from the `NttManager` or the `NttGovernance`
+  of the flow.
+
+The service serves the blob, the synchronizer and the `createArgument` of the
+participant read. Thus each core entry of a flow response has a
+`createArgument`. `activeAtOffset` is an offset of the participant of the
+core disclosure service. The service does not compare it with its own
+offsets.
+
+A failed core contract read gives one of these responses:
+
+| Failure                                                             | Status | `error`                                      |
+| ------------------------------------------------------------------- | ------ | -------------------------------------------- |
+| The core disclosure service returns 503                             | 503    | `core disclosure service unavailable, retry` |
+| The participant does not show the named contract as active          | 503    | `core contract not active, retry`            |
+| The core disclosure service does not answer in 10 s                 | 504    | `core disclosure service timeout`            |
+| A connection error, another status, or an answer that fails a check | 502    | `core disclosure service error`              |
+
+The service does not send a core request again. The client sends the flow
+request again. `/v1/readyz` does not call the core disclosure service.
+
+The `transceiver Emitter` of `set-peer` and `transfer` comes from the active
+contracts of the participant. The core disclosure service does not serve
+`Emitter` contracts.
 
 ### Canton Coin deployments
 
@@ -303,6 +363,10 @@ use, the service does not keep the next one.
 
 The index of plan item N73-07 removes this cost.
 
+The service does not keep the answers of the core disclosure service. It
+keeps the participant read of each core contract by contract ID, as for the
+custody pot.
+
 ## Data that an anonymous caller can get
 
 The routes are public. The owner accepts this exposure by design:
@@ -361,6 +425,8 @@ contract in `missing`.
 | Instruments in one registry page                              | 100                                                                                                                                                                                                                                                                                                                |
 | Instruments with a `Coin` total                               | 1000                                                                                                                                                                                                                                                                                                               |
 | Contracts scanned in one upstream response                    | 100 000                                                                                                                                                                                                                                                                                                            |
+| Time for one core disclosure request                          | 10 s; above it, the flow returns 504                                                                                                                                                                                                                                                                               |
+| Bytes of one core disclosure answer                           | 1 MiB; above it, the flow returns 502                                                                                                                                                                                                                                                                              |
 | Bytes of one upstream response                                | 64 MiB                                                                                                                                                                                                                                                                                                             |
 
 The list limit is a participant setting. Each deployment sets it on its own
@@ -383,6 +449,10 @@ Set the memory limit of the container to more than 512 MiB.
 - `--guardian-governance-party`, `--ntt-custody-party` (required) — the
   reader parties. The token must grant `readAs` for each. One participant
   must host both of them.
+- `--core-disclosure-url` (required) — base URL of the core disclosure
+  service. Use `https`. Plain `http` works only to a loopback IP address.
+  The URL must not contain user information, a query, or a fragment. It
+  can contain a path. See [Core contracts](#core-contracts).
 - `--access-token-file` — bearer token for the upstream, 16 KiB or less. The
   service reads the file again for each request. Thus you can replace the
   token without a restart.
@@ -411,9 +481,12 @@ Set the memory limit of the container to more than 512 MiB.
 ## Build and run
 
 1. Run `cd canton/disclosure/service && go build -o disclosure-service .`.
-2. Run `./disclosure-service --json-api <url>
+2. Start a core disclosure service (`guardiand canton-disclosure-service`)
+   that reads the same `gg`.
+3. Run `./disclosure-service --json-api <url>
 --guardian-governance-party <gg-party> --ntt-custody-party
-<ntt-custody-party> [--access-token-file <jwt-file>]`.
+<ntt-custody-party> --core-disclosure-url <core-url>
+[--access-token-file <jwt-file>]`.
 
 Container: run `docker build -t disclosure-service canton/disclosure/service`.
 Then run the container with `--listen 0.0.0.0:7599
@@ -850,8 +923,12 @@ The service reads the ledger only. It calls these endpoints:
 
 - `GET /v2/state/ledger-end`.
 - `POST /v2/state/active-contracts`.
-- `POST /v2/events/events-by-contract-id`, for the custody pot and the
-  committed factory.
+- `POST /v2/events/events-by-contract-id`, for the custody pot, the
+  committed factory and each core contract.
+
+The gateway also sends `GET` requests to the core disclosure service at
+`--core-disclosure-url`. The gateway must have a network path to that
+service.
 
 The service reads each template as `gg` or `nttCustody`. The section
 "Reader parties" gives the table.
@@ -878,6 +955,7 @@ set the flag.
 | `--listen`                    | The address that the edge connects to. With a local tunnel, keep the loopback default.                                          |
 | `--behind-edge-proxy`         | Set it only with a `--listen` address that is not loopback.                                                                     |
 | `--json-api`                  | The `https://` URL of the participant JSON Ledger API.                                                                          |
+| `--core-disclosure-url`       | The `https://` base URL of the core disclosure service.                                                                         |
 | `--json-api-ca-file`          | The PEM CA bundle of the participant server certificate. It replaces the system roots.                                          |
 | `--json-api-client-cert-file` | The PEM client certificate for mutual TLS.                                                                                      |
 | `--json-api-client-key-file`  | The PEM private key of that certificate.                                                                                        |
@@ -938,6 +1016,7 @@ Example:
   --json-api https://participant.internal:7575 \
   --guardian-governance-party '<gg>' \
   --ntt-custody-party '<nttCustody>' \
+  --core-disclosure-url https://core-disclosure.example \
   --json-api-ca-file /etc/disclosure/participant-ca.pem \
   --json-api-client-cert-file /etc/disclosure/gateway.crt \
   --json-api-client-key-file /etc/disclosure/gateway.key \

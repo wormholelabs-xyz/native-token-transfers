@@ -364,7 +364,7 @@ func TestOAuth_EndpointFailureIs5xxAndSkipsUpstream(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestParseFlags_UpstreamAuthModes(t *testing.T) {
-	base := append([]string{"--json-api", "https://participant.example"}, testPartyFlags...)
+	base := append([]string{"--json-api", "https://participant.example"}, testRequiredFlags...)
 	fullOAuth := []string{
 		"--oauth-token-url", "https://idp.example/oauth/token",
 		"--oauth-client-id", "gateway",
@@ -643,6 +643,7 @@ func TestRunFailsOnStartupTokenError(t *testing.T) {
 			upstream, _, _ := countingJSONAPI(t)
 			opts := &options{
 				listen:                  "127.0.0.1:0",
+				coreDisclosureURL:       testCoreDisclosureURL,
 				upstreamAuth:            upstreamAuthOAuth2{clientConfig: newTestOAuthConfig(t, endpoint.server.URL)},
 				jsonAPIBaseURL:          upstream.URL,
 				readerParties:           testReaderParties(),

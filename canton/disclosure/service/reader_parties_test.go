@@ -149,7 +149,7 @@ func TestParseFlagsReaderParties(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			opts, err := parseFlags(append([]string{"--json-api", jsonAPI}, tc.args...))
+			opts, err := parseFlags(append([]string{"--json-api", jsonAPI, "--core-disclosure-url", testCoreDisclosureURL}, tc.args...))
 			if tc.wantErr != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.wantErr)

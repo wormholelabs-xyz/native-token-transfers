@@ -102,7 +102,7 @@ func TestCORS_ErrorResponses(t *testing.T) {
 		srv := newFlowTestServer(t, fixtures)
 		captureServerLog(srv)
 		recorder := serveWithOrigin(srv, http.MethodGet, "/v1/flows/transfer?manager="+b.managerAddr)
-		assert.Equal(t, http.StatusNotFound, recorder.Code, recorder.Body.String())
+		assert.Equal(t, http.StatusServiceUnavailable, recorder.Code, recorder.Body.String())
 		requireCORSResponseHeaders(t, recorder)
 	})
 }

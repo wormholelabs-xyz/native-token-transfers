@@ -283,8 +283,10 @@ func TestParseFlowRequest_RegisterQueryCap(t *testing.T) {
 func TestHandleFlows_RegisterQueryCapOverHTTP(t *testing.T) {
 	maximalQuery, maximalRequest := maximalRegisterQuery(t)
 	guardianGovernance := string(maximalRequest.guardianGovernance)
-	flowServer := newFlowTestServer(t, registerFlowFixtures(guardianGovernance, testRegisterNextID, claimedRootsTreeRootJSON(guardianGovernance)))
+	maximalFixtures := registerFlowFixtures(guardianGovernance, testRegisterNextID, claimedRootsTreeRootJSON(guardianGovernance))
+	flowServer := newFlowTestServer(t, maximalFixtures)
 	flowServer.opts.readerParties.guardianGovernance = maximalRequest.guardianGovernance
+	startCoreDisclosureStub(t, flowServer, fixtureCoreDisclosureHandlerOf(t, maximalFixtures, maximalRequest.guardianGovernance), coreDisclosureRequestTimeout)
 	registerCapServer := httptest.NewUnstartedServer(flowServer)
 	registerCapServer.Config = newHTTPServer(flowServer)
 	registerCapServer.Start()

@@ -70,6 +70,7 @@ type server struct {
 	inboundRequestDeadline time.Duration
 	readiness              *readinessProbe
 	registry               *registryConfig // nil when the registry API is off
+	coreContracts          *coreDisclosureClient
 }
 
 const (
@@ -79,12 +80,13 @@ const (
 
 var errInboundBusy = errors.New("disclosure-service: inbound request cap reached")
 
-func newServer(opts *options, acs acsClient) *server {
+func newServer(opts *options, acs acsClient, coreContracts *coreDisclosureClient) *server {
 	s := &server{
-		opts:         opts,
-		acs:          acs,
-		maxContracts: opts.maxContractsPerTemplate,
-		logger:       log.New(os.Stderr, "", log.LstdFlags),
+		opts:          opts,
+		acs:           acs,
+		coreContracts: coreContracts,
+		maxContracts:  opts.maxContractsPerTemplate,
+		logger:        log.New(os.Stderr, "", log.LstdFlags),
 
 		inboundSlots:           make(chan struct{}, maxConcurrentInboundRequests),
 		inboundRequestDeadline: inboundRequestDeadline,

@@ -296,19 +296,6 @@ type replayTrieKey interface {
 func (digest vaaDigestHex) replayTrieKeyHex() string         { return digest.vaaDigestHexText }
 func (digest claimedRootDigestHex) replayTrieKeyHex() string { return digest.claimedRootDigestHexText }
 
-// digestPrefixes returns the 65 prefixes of key, from "" to the whole key.
-func digestPrefixes(key replayTrieKey) []string {
-	keyHex := key.replayTrieKeyHex()
-	if len(keyHex) != 64 {
-		panic(fmt.Sprintf("disclosure-service: replay trie key has %d characters, expected 64", len(keyHex)))
-	}
-	prefixes := make([]string, 0, len(keyHex)+1)
-	for prefixLength := 0; prefixLength <= len(keyHex); prefixLength++ {
-		prefixes = append(prefixes, keyHex[:prefixLength])
-	}
-	return prefixes
-}
-
 // flowQuery builds a query for tail at offset, capped at maxMatchingContractsPerQuery.
 func (s *server) flowQuery(tail string, offset int64, fieldMatches ...createArgumentFieldMatch) (activeContractsQuery, error) {
 	template, ok := flowTemplateByTail[tail]
@@ -421,7 +408,6 @@ func findManager(entries []decodedEntry[daNttManager], manager managerAddressHex
 // findGuardianAnchor selects the entry whose guardianGovernance equals gg. When gg is empty
 // (the register flow's optional param), it instead requires the fetched set to hold exactly one
 // entry; an ambiguous set without gg is a 409, because the client resolves it by supplying gg.
-// Serves CoreState, NttGovernance, EmitterRegistry, and ReplayRootRegistry.
 func findGuardianAnchor[T guardianAnchored](entries []decodedEntry[T], gg partyID, label string) (decodedEntry[T], error) {
 	if gg != "" {
 		match, matchCount := matchOne(entries, func(entry decodedEntry[T]) bool {
@@ -447,27 +433,36 @@ func findGuardianAnchor[T guardianAnchored](entries []decodedEntry[T], gg partyI
 	}
 }
 
-// coveringReplayNode finds the one node of consumer's namespace trie that covers digest.
-// Exactly one node covers any digest (the trie partition invariant); more or fewer shows a
-// forked or broken trie.
-func coveringReplayNode(entries []decodedEntry[daReplayNode], consumer partyID, namespace string, digest vaaDigestHex) (decodedEntry[daReplayNode], error) {
-	return exactlyOne(entries, roleCoveringReplayNode, func(entry decodedEntry[daReplayNode]) bool {
-		return entry.value.Consumer == consumer &&
-			entry.value.Namespace == namespace &&
-			strings.HasPrefix(digest.vaaDigestHexText, entry.value.Prefix.digestNibblePrefixHexText)
-	})
+// checkReplayNodeCovers requires node to be the node of the (consumer, namespace) trie of gg whose prefix covers key.
+func checkReplayNodeCovers(node daReplayNode, consumer, gg partyID, namespace string, key replayTrieKey) error {
+	keyHex := key.replayTrieKeyHex()
+	if len(keyHex) != 64 {
+		panic(fmt.Sprintf("disclosure-service: replay trie key has %d characters, expected 64", len(keyHex)))
+	}
+	if node.Consumer != consumer {
+		return fmt.Errorf("ReplayNode consumer is %s, expected %s", node.Consumer, consumer)
+	}
+	if node.GuardianGovernance != gg {
+		return fmt.Errorf("ReplayNode guardianGovernance is %s, expected %s", node.GuardianGovernance, gg)
+	}
+	if node.Namespace != namespace {
+		return fmt.Errorf("ReplayNode namespace is %q, expected %q", node.Namespace, namespace)
+	}
+	if !strings.HasPrefix(keyHex, node.Prefix.digestNibblePrefixHexText) {
+		return fmt.Errorf("ReplayNode prefix %q does not cover %s", node.Prefix.digestNibblePrefixHexText, keyHex)
+	}
+	return nil
 }
 
-// coveringClaimedRootsNode finds the one node of the gg claimed-roots tree that covers digest:
-// consumer and guardianGovernance gg, namespace claimedRootsNamespace. Two trees of one gg give
-// two covering nodes.
-func coveringClaimedRootsNode(entries []decodedEntry[daReplayNode], gg partyID, digest claimedRootDigestHex) (decodedEntry[daReplayNode], error) {
-	return exactlyOne(entries, roleCoveringClaimedRootsNode, func(entry decodedEntry[daReplayNode]) bool {
-		return entry.value.Consumer == gg &&
-			entry.value.GuardianGovernance == gg &&
-			entry.value.Namespace == claimedRootsNamespace &&
-			strings.HasPrefix(digest.claimedRootDigestHexText, entry.value.Prefix.digestNibblePrefixHexText)
-	})
+// checkGuardianAnchorIs requires the guardianGovernance of a core singleton to be gg.
+func checkGuardianAnchorIs(anchor daGuardianAnchor, gg partyID) error {
+	if gg == "" {
+		panic("disclosure-service: core singleton check without a guardianGovernance party")
+	}
+	if anchor.GuardianGovernance != gg {
+		return fmt.Errorf("guardianGovernance is %s, expected %s", anchor.GuardianGovernance, gg)
+	}
+	return nil
 }
 
 func findLockedLedger(entries []decodedEntry[daLockedLedger], manager managerAddressHex) (decodedEntry[daLockedLedger], error) {
@@ -576,14 +571,6 @@ func (s *server) fetchManager(ctx context.Context, manager managerAddressHex, of
 	return mgr, nil
 }
 
-func (s *server) fetchCoreState(ctx context.Context, gg partyID, offset int64) (decodedEntry[daGuardianAnchor], error) {
-	return s.fetchGuardianAnchor(ctx, tailCoreState, gg, roleCoreState, offset)
-}
-
-func (s *server) fetchGuardianAnchor(ctx context.Context, tail string, gg partyID, label string, offset int64) (decodedEntry[daGuardianAnchor], error) {
-	return fetchGuardianAnchored[daGuardianAnchor](ctx, s, tail, gg, label, offset)
-}
-
 // fetchGuardianAnchored filters on guardianGovernance when gg is set.
 func fetchGuardianAnchored[T guardianAnchored](ctx context.Context, s *server, tail string, gg partyID, label string, offset int64) (decodedEntry[T], error) {
 	var fieldMatches []createArgumentFieldMatch
@@ -597,28 +584,72 @@ func fetchGuardianAnchored[T guardianAnchored](ctx context.Context, s *server, t
 	return findGuardianAnchor(entries, gg, label)
 }
 
-func (s *server) fetchCoveringNode(ctx context.Context, consumer partyID, namespace string, digest vaaDigestHex, offset int64) (decodedEntry[daReplayNode], error) {
-	entries, err := fetchDecoded[daReplayNode](ctx, s, tailReplayNode, offset,
-		partyFieldMatch(consumer, "consumer"),
-		exactFieldMatch(namespace, "namespace"),
-		createArgumentFieldMatch{fieldPath: []string{"prefix", "value"}, wantValues: digestPrefixes(digest), compareHex: true})
-	if err != nil {
-		return decodedEntry[daReplayNode]{}, err
+// fetchCoreContract gets the contract id of lookup from the core disclosure service, then reads
+// that contract by id on the participant. It serves the participant's copy after it checks the
+// template, the synchronizer and checkRequestedKey against the core answer.
+//
+// SECURITY: the core service is untrusted; the participant read is the source of each served field.
+func fetchCoreContract[T any](ctx context.Context, s *server, lookup coreContractLookup, checkRequestedKey func(T) error) (decodedEntry[T], error) {
+	if s.coreContracts == nil {
+		return decodedEntry[T]{}, newFlowError(http.StatusInternalServerError, "no core disclosure client for %s", lookup.role)
 	}
-	return coveringReplayNode(entries, consumer, namespace, digest)
+	disclosure, err := s.coreContracts.lookupCoreContract(ctx, lookup)
+	if err != nil {
+		return decodedEntry[T]{}, err
+	}
+	entry, found, err := s.acs.ActiveContractByID(ctx, s.readersFor(lookup.templateTail), disclosure.contractID)
+	if err != nil {
+		return decodedEntry[T]{}, &flowError{status: upstreamErrorStatus(err), msg: fmt.Sprintf("disclosure-service: read %s %s: %v", lookup.role, disclosure.contractID, err), cause: err}
+	}
+	if !found {
+		return decodedEntry[T]{}, coreDisclosureFlowError(http.StatusServiceUnavailable, errCoreContractNotActive, lookup, fmt.Errorf("contract %s is not active for the reader parties", disclosure.contractID))
+	}
+	rejectAnswer := func(detail error) error {
+		return coreDisclosureFlowError(http.StatusBadGateway, errCoreDisclosureAnswerRejected, lookup, fmt.Errorf("contract %s: %w", disclosure.contractID, detail))
+	}
+	if contractID(entry.ContractID) != disclosure.contractID {
+		return decodedEntry[T]{}, newFlowError(http.StatusBadGateway, "read %s %s returned contract %s", lookup.role, disclosure.contractID, entry.ContractID)
+	}
+	if err := checkUpstreamTemplate(flowTemplateByTail[lookup.templateTail], entry.PackageName, entry.TemplateID); err != nil {
+		return decodedEntry[T]{}, rejectAnswer(err)
+	}
+	if entry.TemplateID != disclosure.templateID.coreTemplateIDText {
+		return decodedEntry[T]{}, rejectAnswer(fmt.Errorf("participant template %s, core service template %s", entry.TemplateID, disclosure.templateID.coreTemplateIDText))
+	}
+	if entry.SynchronizerID != disclosure.synchronizerID {
+		return decodedEntry[T]{}, rejectAnswer(fmt.Errorf("participant synchronizer %q, core service synchronizer %q", entry.SynchronizerID, disclosure.synchronizerID))
+	}
+	var decodedValue T
+	if err := json.Unmarshal(entry.CreateArgument, &decodedValue); err != nil {
+		return decodedEntry[T]{}, newFlowError(http.StatusInternalServerError, "decode %s createArgument for contract %s: %v", lookup.role, entry.ContractID, err)
+	}
+	if err := checkRequestedKey(decodedValue); err != nil {
+		return decodedEntry[T]{}, rejectAnswer(err)
+	}
+	return decodedEntry[T]{entry: entry, value: decodedValue}, nil
 }
 
-func (s *server) fetchCoveringClaimedRootsNode(ctx context.Context, gg partyID, claimNamespace replayNamespace, offset int64) (decodedEntry[daReplayNode], error) {
+func (s *server) fetchCoreSingleton(ctx context.Context, lookup coreContractLookup, gg partyID) (decodedEntry[daGuardianAnchor], error) {
+	return fetchCoreContract(ctx, s, lookup, func(anchor daGuardianAnchor) error { return checkGuardianAnchorIs(anchor, gg) })
+}
+
+func (s *server) fetchCoreState(ctx context.Context, gg partyID) (decodedEntry[daGuardianAnchor], error) {
+	return s.fetchCoreSingleton(ctx, coreStateLookup(), gg)
+}
+
+// fetchCoveringNode reads the node of the (gg, namespace) trie that covers digest. NTT consumes as gg.
+func (s *server) fetchCoveringNode(ctx context.Context, gg partyID, namespace string, digest vaaDigestHex) (decodedEntry[daReplayNode], error) {
+	return fetchCoreContract(ctx, s, coveringReplayNodeLookup(gg, namespace, digest), func(node daReplayNode) error {
+		return checkReplayNodeCovers(node, gg, gg, namespace, digest)
+	})
+}
+
+// fetchCoveringClaimedRootsNode reads the node of the gg claimed-roots tree that covers the (gg, claimNamespace) digest.
+func (s *server) fetchCoveringClaimedRootsNode(ctx context.Context, gg partyID, claimNamespace replayNamespace) (decodedEntry[daReplayNode], error) {
 	pairDigest := claimedRootDigest(gg, claimNamespace)
-	entries, err := fetchDecoded[daReplayNode](ctx, s, tailReplayNode, offset,
-		partyFieldMatch(gg, "consumer"),
-		partyFieldMatch(gg, "guardianGovernance"),
-		exactFieldMatch(claimedRootsNamespace, "namespace"),
-		createArgumentFieldMatch{fieldPath: []string{"prefix", "value"}, wantValues: digestPrefixes(pairDigest), compareHex: true})
-	if err != nil {
-		return decodedEntry[daReplayNode]{}, err
-	}
-	return coveringClaimedRootsNode(entries, gg, pairDigest)
+	return fetchCoreContract(ctx, s, claimedRootsNodeLookup(gg, claimNamespace), func(node daReplayNode) error {
+		return checkReplayNodeCovers(node, gg, gg, claimedRootsNamespace, pairDigest)
+	})
 }
 
 func (s *server) fetchLedger(ctx context.Context, manager managerAddressHex, offset int64) (decodedEntry[daLockedLedger], error) {
@@ -768,11 +799,11 @@ func (s *server) assembleRelease(ctx context.Context, request releaseRequest, of
 	if err := requireTokenConfig(mgr.value, tokenConfigLockUnlock, "release"); err != nil {
 		return nil, err
 	}
-	coreState, err := s.fetchCoreState(ctx, partyID(mgr.value.GuardianGovernance), offset)
+	coreState, err := s.fetchCoreState(ctx, mgr.value.GuardianGovernance)
 	if err != nil {
 		return nil, err
 	}
-	node, err := s.fetchCoveringNode(ctx, mgr.value.GuardianGovernance, mgr.value.Namespace, request.digest, offset)
+	node, err := s.fetchCoveringNode(ctx, mgr.value.GuardianGovernance, mgr.value.Namespace, request.digest)
 	if err != nil {
 		return nil, err
 	}
@@ -825,11 +856,11 @@ func (s *server) assembleMint(ctx context.Context, request mintRequest, offset i
 	if err := requireTokenConfig(mgr.value, tokenConfigBurnMint, "mint"); err != nil {
 		return nil, err
 	}
-	coreState, err := s.fetchCoreState(ctx, partyID(mgr.value.GuardianGovernance), offset)
+	coreState, err := s.fetchCoreState(ctx, mgr.value.GuardianGovernance)
 	if err != nil {
 		return nil, err
 	}
-	node, err := s.fetchCoveringNode(ctx, mgr.value.GuardianGovernance, mgr.value.Namespace, request.digest, offset)
+	node, err := s.fetchCoveringNode(ctx, mgr.value.GuardianGovernance, mgr.value.Namespace, request.digest)
 	if err != nil {
 		return nil, err
 	}
@@ -868,7 +899,7 @@ func (s *server) assembleSetPeer(ctx context.Context, request setPeerRequest, of
 	if err != nil {
 		return nil, err
 	}
-	coreState, err := s.fetchCoreState(ctx, partyID(mgr.value.GuardianGovernance), offset)
+	coreState, err := s.fetchCoreState(ctx, mgr.value.GuardianGovernance)
 	if err != nil {
 		return nil, err
 	}
@@ -876,7 +907,7 @@ func (s *server) assembleSetPeer(ctx context.Context, request setPeerRequest, of
 	if err != nil {
 		return nil, err
 	}
-	node, err := s.fetchCoveringNode(ctx, mgr.value.GuardianGovernance, mgr.value.Namespace, request.digest, offset)
+	node, err := s.fetchCoveringNode(ctx, mgr.value.GuardianGovernance, mgr.value.Namespace, request.digest)
 	if err != nil {
 		return nil, err
 	}
@@ -899,11 +930,11 @@ func (s *server) assembleAcceptAdmin(ctx context.Context, request acceptAdminReq
 	if mgr.value.Admin == mgr.value.GuardianGovernance {
 		return nil, newFlowError(http.StatusConflict, "flow accept-admin: the admin is already guardianGovernance")
 	}
-	coreState, err := s.fetchCoreState(ctx, partyID(mgr.value.GuardianGovernance), offset)
+	coreState, err := s.fetchCoreState(ctx, mgr.value.GuardianGovernance)
 	if err != nil {
 		return nil, err
 	}
-	node, err := s.fetchCoveringNode(ctx, mgr.value.GuardianGovernance, mgr.value.Namespace, request.digest, offset)
+	node, err := s.fetchCoveringNode(ctx, mgr.value.GuardianGovernance, mgr.value.Namespace, request.digest)
 	if err != nil {
 		return nil, err
 	}
@@ -983,7 +1014,7 @@ func (s *server) assembleTransfer(ctx context.Context, request transferRequest, 
 	if err != nil {
 		return nil, err
 	}
-	coreState, err := s.fetchCoreState(ctx, partyID(mgr.value.GuardianGovernance), offset)
+	coreState, err := s.fetchCoreState(ctx, mgr.value.GuardianGovernance)
 	if err != nil {
 		return nil, err
 	}
@@ -1051,15 +1082,19 @@ func (s *server) assembleRegister(ctx context.Context, request registerRequest, 
 	if err != nil {
 		return nil, err
 	}
-	emitterRegistry, err := s.fetchGuardianAnchor(ctx, tailEmitterRegistry, gg, roleEmitterRegistry, offset)
+	anchorGuardianGovernance := nttGovernance.value.GuardianGovernance
+	if gg != "" && anchorGuardianGovernance != gg {
+		panic("disclosure-service: NttGovernance selected for another gg")
+	}
+	emitterRegistry, err := s.fetchCoreSingleton(ctx, emitterRegistryLookup(), anchorGuardianGovernance)
 	if err != nil {
 		return nil, err
 	}
-	replayRootRegistry, err := s.fetchGuardianAnchor(ctx, tailReplayRootRegistry, gg, roleReplayRootRegistry, offset)
+	replayRootRegistry, err := s.fetchCoreSingleton(ctx, replayRootRegistryLookup(), anchorGuardianGovernance)
 	if err != nil {
 		return nil, err
 	}
-	coreState, err := s.fetchCoreState(ctx, gg, offset)
+	coreState, err := s.fetchCoreState(ctx, anchorGuardianGovernance)
 	if err != nil {
 		return nil, err
 	}
@@ -1083,10 +1118,9 @@ func (s *server) assembleRegister(ctx context.Context, request registerRequest, 
 		disclosures = append(disclosures, discloseAs(roleCanonicalCoinFactory, factory.entry))
 	}
 
-	// SECURITY: nextId and the claimed-roots node are read at one offset. A registration that
-	// lands first archives this NttGovernance, so the ledger rejects a submission built from it.
+	// SECURITY: a registration that lands first archives this NttGovernance, so the ledger rejects a submission built from it.
 	claimNamespace := nttNamespace(request.instrumentAdmin, request.instrumentID, request.admin, managerID)
-	claimedRootsNode, err := s.fetchCoveringClaimedRootsNode(ctx, nttGovernance.value.GuardianGovernance, claimNamespace, offset)
+	claimedRootsNode, err := s.fetchCoveringClaimedRootsNode(ctx, anchorGuardianGovernance, claimNamespace)
 	if err != nil {
 		return nil, err
 	}

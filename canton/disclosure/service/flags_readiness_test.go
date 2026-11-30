@@ -34,7 +34,7 @@ func TestParseFlagsNumericBounds(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			args := append([]string{"--json-api", "http://127.0.0.1:6975", tc.flag, tc.value}, testPartyFlags...)
+			args := append([]string{"--json-api", "http://127.0.0.1:6975", tc.flag, tc.value}, testRequiredFlags...)
 			_, err := parseFlags(args)
 			if tc.wantErr {
 				require.Error(t, err)
