@@ -3,22 +3,21 @@
 This directory vendors the built DAR binaries the Canton NTT packages
 data-depend on. Daml has no git or URL dependency mechanism
 (`data-dependencies` in `daml.yaml` only accepts local paths to built `.dar`
-files), so cross-repo dependencies are committed here as binaries with
-provenance and sha256. These DARs are taken verbatim from a canonical build
-and must never be rebuilt from source: a different compiler produces
-different package-ids, which would break both on-network vetting (Splice
-interfaces) and package-id identity against what is actually deployed
-(`wormhole-core`).
+files). Cross-repo dependencies are therefore committed here as binaries with
+provenance and sha256. Each DAR comes verbatim from a canonical build.
+Do not rebuild a DAR from source. A different compiler produces different
+package-ids. These break on-network vetting (Splice interfaces) and
+package-id identity of `wormhole-core`.
 
 ## `wormhole-core` (the core bridge primitives)
 
 `ntt` and the `ntt-test` package data-depend on `wormhole-core` (publish via
-`Emitter`, parse/verify VAAs, the `GetGuardianGovernance` trust anchor). It is
-developed in `wormholelabs-xyz/wormhole` under `canton/core` and is not built
-in this repo; it is consumed as a pinned artifact, exactly as the Splice
-interfaces below are.
+`Emitter`, parse and check VAAs, the `GetGuardianGovernance` trust anchor).
+Developers work on it in `wormholelabs-xyz/wormhole` under `canton/core`. This
+repo does not build it. This repo uses it as a pinned artifact, as it uses the
+Splice interfaces below.
 
-Provenance: built from wormhole integration/canton 0f31a2bf6 (PR #103),
+Provenance: built from wormhole integration/canton 0f31a2bf6,
 commit `0f31a2bf6bb118c47578aa381aeffbffbfa155cf`, version 0.12.3, SDK 3.7.3,
 LF target 2.3. The main package id is
 `32abbcd2a6b5ebc2530f8e2cfc3fd1b853ed496443c6a0125fd2cea617b33371`.
@@ -28,7 +27,7 @@ The sha256 of the DAR is
 Version 0.12.3 has no `upgrades:` baseline. Version 0.12.0 is not
 upgrade-compatible with 0.11.1: the `GuardianSet` type and the VAA choice
 signatures changed. A contract of an earlier version cannot run under 0.12.x,
-so 0.12.x starts from a fresh genesis. Versions 0.8.0 to 0.8.3 are withdrawn.
+so 0.12.x starts from a fresh genesis.
 
 Version 0.12.0 has these changes for `ntt`:
 
@@ -97,9 +96,10 @@ mixing incompatible copies risks conflicts.
 Provenance: `0.6.14_splice-node.tar.gz` from
 https://github.com/digital-asset/decentralized-canton-sync/releases/tag/v0.6.14
 (path `splice-node/dars/` inside the bundle). These interface DARs are
-immutable and distributed identically across releases (verified byte-for-byte
-by sha256 against the copies shipped in cn-quickstart). Built `--target=2.1`;
-our packages target LF 2.3, which may data-depend on lower LF 2.x versions.
+immutable and distributed identically across releases. A sha256 comparison
+checked them byte-for-byte against the copies in cn-quickstart. Their build target is
+`--target=2.1`. Our packages target LF 2.3. A package of LF 2.3 can data-depend
+on a lower LF 2.x version.
 The wormhole repository at `0f31a2bf6` vendors the same three core interface
 DARs with the same sha256 (from the 0.6.12 bundle).
 
@@ -118,8 +118,9 @@ vetted version that the submitter prefers. Thus, on each participant that
 hosts gg, the vetting of a new `token-cip0056` version is a decision about
 the gg mint authority.
 
-It is developed in `wormholelabs-xyz/CantonExamples` under `tokens/cip0056`
-and is consumed as a pinned artifact, exactly as `wormhole-core` above.
+Developers work on it in `wormholelabs-xyz/CantonExamples` under
+`tokens/cip0056`. This repo uses it as a pinned artifact, as it uses
+`wormhole-core` above.
 
 Provenance: built from `wormholelabs-xyz/CantonExamples` branch `dev` at
 commit `b448589d8742ef5983ec8dc7c6ddd275ceccd1b7` — package `token-cip0056`
@@ -145,4 +146,4 @@ host vets the package id.
 "Each package" is `ntt`, `ntt-test`, `wormhole-genesis` and
 `wormhole-genesis-test`.
 
-Verify with `sha256sum <file>` against this table before trusting a copy.
+Before you trust a copy, compare `sha256sum <file>` with this table.

@@ -107,8 +107,8 @@ It rejects a registry request body that is larger than 64 KiB.
 
 The two method rules let `OPTIONS` through. A browser sends an `OPTIONS`
 preflight before some cross-origin GET requests. The service answers a
-preflight on `/v1` and on the GET registry metadata routes with 204 and the
-CORS headers. It returns 404 for `OPTIONS` on the other routes. A
+preflight on `/v1` with 204 and the CORS headers. It does the same on the GET
+registry metadata routes. It returns 404 for `OPTIONS` on the other routes. A
 preflight does not call the participant. If no browser client calls the
 service, keep `OPTIONS` blocked: use `http.request.method ne "GET"` on `/v1`
 and `{"GET" "POST"}` on `/registry/`.

@@ -4,45 +4,45 @@ This directory is the Canton/Daml implementation of Wormhole
 [NTT](https://github.com/wormhole-foundation/native-token-transfers), the same
 protocol implemented for EVM, Solana, and Sui elsewhere in this repository.
 
-It builds on the Wormhole core bridge. The core itself (the `wormhole-core`
-Daml package: `Emitter`, VAA parsing and verification, guardian sets, replay
-protection) is not in this repository. It lives in
+It builds on the Wormhole core bridge. The core is the `wormhole-core` Daml
+package. It holds `Emitter`, VAA parsing, VAA checks, guardian sets, replay
+protection. It lives in
 [`wormholelabs-xyz/wormhole`](https://github.com/wormholelabs-xyz/wormhole)
-under `canton/`, is documented in that repo's
-[`canton/README.md`](https://github.com/wormholelabs-xyz/wormhole/blob/integration/canton/canton/README.md),
-and is consumed here as a pinned, vendored DAR (see
-[`dars/README.md`](dars/README.md)). NTT uses two core primitives: publish a
-message, and verify-and-consume a VAA. The NTT "Wormhole transceiver" on
-Canton is simply a core `Emitter`.
+under `canton/`, not in this repository. The core
+[`canton/README.md`](https://github.com/wormholelabs-xyz/wormhole/blob/integration/canton/canton/README.md)
+documents it. This repository uses it as a pinned, vendored DAR (see
+[`dars/README.md`](dars/README.md)).
 
-Like the core, NTT uses no contract keys: every contract is resolved
-off-ledger and passed as an explicit, disclosed contract id. Background for
-the core concepts referenced below (message publishing and fees, the replay
-trie, disclosed-cid submission, the trust model) is in the core
-`canton/README.md`.
+NTT uses two core primitives. One primitive publishes a message. The other
+checks and consumes a VAA. The NTT "Wormhole transceiver" on Canton is a core
+`Emitter`.
+
+Like the core, NTT uses no contract keys. An off-ledger service resolves each
+contract. The submitter passes it as an explicit, disclosed contract id. The
+core `canton/README.md` describes the core concepts that this document names:
+message publishing, message fees, the replay trie, disclosed-cid submission, and
+the trust model.
 
 ## Packages
 
-| Directory (Daml package)                 | Contents                                                                                                                                                                                                                                                                                                                                                                              |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ntt` (`ntt`)                            | The protocol. `Manager` (the `NttManager`), `Governance` (the `NttGovernance` bootstrap root and manager registry), `Ledger` (per-deployment `LockedLedger` custody accounting), `Deposit` (the recipient's `DepositPreapproval`), `Payload` (wire codec), `Amount` (`TrimmedAmount` and conversions), `Cip56` (token-standard helpers). Templates only; uploadable to a participant. |
-| `genesis` (`wormhole-genesis`)           | `Wormhole.Genesis`: the `WormholeGenesisOffer` template and its `AcceptGenesis` choice. One accept creates the core and NTT roots. Templates only; uploadable to a participant.                                                                                                                                                                                                       |
-| `genesis-test` (`wormhole-genesis-test`) | The Daml Script tests of `wormhole-genesis` (`Test.TestAcceptGenesis`).                                                                                                                                                                                                                                                                                                               |
-| `disclosure/service`                     | The production disclosure service: a Go binary that serves each flow's disclosure set over HTTP; see [`disclosure/README.md`](disclosure/README.md).                                                                                                                                                                                                                                  |
-| `test` (`ntt-test`)                      | The Daml Script test suite (`Test.TestNtt`) plus a copied subset of core test helpers (`Test.TestCore`, `Test.TestReplay`, `Test.MockToken`) so NTT runs end to end under `dpm test`.                                                                                                                                                                                                 |
-| `dars/`                                  | Vendored DAR binaries: the pinned `wormhole-core` DAR and the CIP-0056 interface DARs. Provenance and sha256 in [`dars/README.md`](dars/README.md).                                                                                                                                                                                                                                   |
+| Directory (Daml package)                 | Contents                                                                                                                                                                                                                                                                                                                                                                                     |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ntt` (`ntt`)                            | The protocol. Modules: `Manager` (the `NttManager`), `Governance` (the `NttGovernance` bootstrap root, the manager registry), `Ledger` (per-deployment `LockedLedger` custody accounting), `Deposit` (the recipient's `DepositPreapproval`), `Payload` (wire codec), `Amount` (`TrimmedAmount`, conversions), `Cip56` (token-standard helpers). Templates only. A participant can upload it. |
+| `genesis` (`wormhole-genesis`)           | `Wormhole.Genesis`: the `WormholeGenesisOffer` template and its `AcceptGenesis` choice. One accept creates the core and NTT roots. Templates only; uploadable to a participant.                                                                                                                                                                                                              |
+| `genesis-test` (`wormhole-genesis-test`) | The Daml Script tests of `wormhole-genesis` (`Test.TestAcceptGenesis`).                                                                                                                                                                                                                                                                                                                      |
+| `disclosure/service`                     | The production disclosure service: a Go binary that serves each flow's disclosure set over HTTP; see [`disclosure/README.md`](disclosure/README.md).                                                                                                                                                                                                                                         |
+| `test` (`ntt-test`)                      | The Daml Script test suite (`Test.TestNtt`). It has a copied subset of core test helpers (`Test.TestCore`, `Test.TestReplay`, `Test.MockToken`). NTT runs end to end under `dpm test`.                                                                                                                                                                                                       |
+| `dars/`                                  | Vendored DAR binaries: the pinned `wormhole-core` DAR and the CIP-0056 interface DARs. Provenance and sha256 in [`dars/README.md`](dars/README.md).                                                                                                                                                                                                                                          |
 
 The manager drives the CIP-0056 token-standard interfaces (`Holding`,
-`TransferFactory`, `BurnMintFactory`) directly, so any conforming token works
-without a per-token wrapper contract. (An earlier design had a bespoke
-`NttToken` interface with per-token implementations; it was dropped for this
-reason.)
+`TransferFactory`, `BurnMintFactory`) directly. Any conforming token works
+without a per-token wrapper contract.
 
 ## Build & test
 
 Requires the `dpm` toolchain (Daml SDK 3.7.3, declared in every `daml.yaml`)
 and a JDK 21. Each package builds against the vendored core and CIP-0056
-interface DARs; core is never rebuilt here.
+interface DARs. Do not rebuild the core here.
 
 ```sh
 # from this directory
@@ -51,8 +51,8 @@ cd test && dpm test            # runs the NTT Daml Script suite
 cd ../genesis-test && dpm test # runs the wormhole-genesis suite
 ```
 
-A live-sandbox Go integration harness (the recipient-binding match test) lives
-in [`testing/go/`](testing/go/); see its build tag and comments to run it
+[`testing/go/`](testing/go/) holds a live-sandbox Go integration harness (the
+recipient-binding match test). Its build tag and comments show how to run it
 against a `dpm sandbox`.
 
 ## Versions and upgrades
@@ -86,71 +86,13 @@ the package id
 Version 0.7.0 changes these values:
 
 - The 32-byte address of a Canton party is
-  `keccak256("wormhole:v1" ‖ lp(partyToText party))`. The tag was
-  `wormhole:ntt-recipient:v1`. The address is the `recipientAddress` of a
-  transfer into Canton and the `sender` of a transfer out of Canton (see
-  "Party address"). Thus each party has a new address. A VAA that names a
-  recipient by the old address does not redeem under 0.7.0. The functions
-  are renamed: `partyAddressTag`, `partyAddressFromText` and
-  `partyAddressFor` (were `recipientAddressTag`, `recipientAddressFromText`
-  and `recipientAddressFor`).
+  `keccak256("wormhole:v1" ‖ lp(partyToText party))`. The address is the
+  `recipientAddress` of a transfer into Canton and the `sender` of a transfer
+  out of Canton (see "Party address"). The functions are `partyAddressTag`,
+  `partyAddressFromText` and `partyAddressFor`.
 - `Transfer` has the argument `expectedManagerAddress : NttManagerAddress`.
   The choice aborts unless it equals the `managerAddress` of the manager (see
   "Send").
-
-### Version 0.6.x is not upgrade-compatible
-
-Version 0.6.2 builds against core 0.12.3 (`32abbcd2...`, SDK 3.7.3) and has
-the package id
-`3aa43a1c498bd8c13467a8d9438d568c1a325bc948119395195bc2fbcb427093`.
-`wormhole-genesis` 0.2.2 builds against `ntt` 0.6.2 and core 0.12.3. It has
-the package id
-`4a69c9c01de4f71eecc442d3aa48f197fec850e49115f91f8ace3340cf99c510`.
-Version 0.6.1 built against core 0.12.2 (`e162e0c0...`) and has the package
-id `37753fce...`. Version 0.6.0 built against core 0.12.0 (`aec76d21...`) and has the package
-id `79a1cc2c...`. `ntt/daml.yaml` has no `upgrades:` field. Use participants
-that have no earlier `ntt` package.
-
-Version 0.6.0 changes these values:
-
-- Each byte value has a constrained type with one valid form: lowercase hex
-  of an exact width. NTT uses the core types (`UniversalAddress`,
-  `EmitterAddress`, `EncodedVaa`, `MessagePayload`, `VaaDigest`, `HexBytes`)
-  and its own types (`NttManagerAddress`, `NttMessageId`,
-  `NttRegistrationBinding`, `NttGovernanceRootIdentity`). On the Ledger API,
-  each value is a variant: `{"tag": "<type>", "value": "<hex>"}`.
-- The VAA choices have no `pubKeys` argument. `CoreState` holds each guardian
-  public key.
-- `NttGovernance` has a `rootIdentity`, and its replay record holds 32
-  digests or fewer, with an eviction floor.
-- The registration binding of a `RegisterBurnMintManager` VAA holds the root
-  identity (tag `wormhole:ntt-registration:v2`).
-
-Version 0.6.1 has the templates and choices of 0.6.0. A re-genesis merges the
-NTT replay record with the core function
-`tryGovernanceReplayRecordForRegenesisFromRecords`.
-
-Version 0.6.2 adds the argument `claimedRootsNodeCid` to `RegisterManager`
-and `RegisterManagerByVaa` (see "Deployment"). `wormhole-genesis` 0.2.2
-creates the root of the `gg` claimed-roots tree at a first genesis. Its
-`GenesisRoots` has the field `claimedRootsNodeCid`.
-
-### Version 0.5.x is not upgrade-compatible
-
-Version 0.5.0 removes the `operator` field and signatory from `NttGovernance`,
-`NttManager` and `LockedLedger`. `gg` is the only NTT anchor. Version 0.5.0
-builds against core 0.9.0 (`bba94798...`) and has the package id
-`449925fb667ed1169fac61165fa236a03cc798a6b873bbc0c605ea062961d62e`.
-An upgrade cannot remove a template field or a signatory. Thus
-`ntt/daml.yaml` has no `upgrades:` field. Use participants that have no
-earlier `ntt` package.
-
-Version 0.5.0 changes these values:
-
-- The manager address preimage holds `gg`, not the operator.
-- The registration binding of a `RegisterBurnMintManager` VAA holds `gg`,
-  not the operator.
-- The transceiver address preimage holds `gg` as registrar (core 0.9.0).
 
 ### Operator independence
 
@@ -208,10 +150,8 @@ breaking core version also forces a breaking `ntt` version.
 A breaking version of `wormhole-core`, `ntt` or `wormhole-genesis` for a
 re-genesis uses a new package name. The re-genesis needs the old and the new
 versions vetted on each `gg` host at the same time. Canton rejects some
-breaking changes under the same package name, but not all. Core 0.8.3 changed
-signatories and kept the name. `damlc` gave only a warning. Core 0.9.0, 0.10.0,
-0.11.0 and 0.12.0 also kept the name. No participant outside LocalNet vetted
-the earlier version, so each started from a first genesis. Do not vet a
+breaking changes under the same package name, but not all. A change of
+signatories under the same name gives only a `damlc` warning. Do not vet a
 breaking version with a force flag.
 The Canton watcher accepts only the package name `wormhole-core`. Thus a new
 core package name also needs a `guardiand` release.
@@ -247,8 +187,8 @@ possible:
   second message with an earlier message ID. A new emitter with another
   emitter address loses its peers on the other chains.
 - A `peerEpoch` or `factoryEpoch` that starts at 0 lets a withheld
-  governance VAA succeed. That VAA was never submitted, so the carried trie
-  has no record of it. For example, it can set a replaced peer again.
+  governance VAA succeed. Nobody submitted that VAA, so the carried trie has
+  no record of it. For example, it can set a replaced peer again.
 - A paused manager that moves with `paused` false starts transfers, releases
   and mints again. Its admin did not exercise `SetPaused` to start them.
 - A lower `LockedLedger` balance stops releases. A higher balance lets one
@@ -456,55 +396,6 @@ guardian must check that no `CoreState`, no `EmitterRegistry`, no
 `NttGovernance` and no claimed-roots `ReplayNode` of the `gg` is active before
 it accepts a `FirstGenesis`.
 
-### Version 0.4.x is not upgrade-compatible
-
-Version 0.4.0 added the `nttCustody` signatory to `NttGovernance` and
-`NttManager`. It also added the `reserveCustodian` field to `NttManager`.
-An upgrade cannot add a signatory to an existing contract.
-Thus `ntt/daml.yaml` has no `upgrades:` field, and `dars/` has no earlier
-`ntt` DAR.
-
-An `Optional` field keeps the package upgrade-compatible.
-It gives no safe path for an existing deployment:
-
-- An existing root has no `nttCustody` signature. No manager of that root can
-  give its reserve to `nttCustody`.
-- The reserve of an existing gg-adminned deployment is a gg holding. To move
-  it, the registry runs one more transfer with gg as the sender.
-- With the value `None`, old contracts keep the state "gg owns the reserve".
-
-No production deployment uses an earlier version. The LocalNet rehearsals
-used 0.2.0 and 0.3.0. The earlier versions also include 0.3.1 (core 0.7.0),
-0.3.2 (core 0.8.0, package id `f77fe8a8...`) and 0.3.3 (core 0.8.1,
-package id `6c5c1733...`). Version 0.4.0 built against core 0.8.0. Version
-0.4.1 built against core 0.8.1 (`5b256d13...`) and has the package id
-`88e55a615a516145c7b4d8f0f754f0e95adc8a87bf8c4fa41cdf919cdbb4b7b1`. Version
-0.3.4 builds against core 0.8.3 (package id `1c555ab2...`). Version 0.4.2
-builds against core 0.8.3 (`9d546b11...`) and has the package id
-`1a3e3b0e78f9f08adac111bc44110469dc271f61a9c0e5ed2f7b0b20a569feb8`. Canton
-checks upgrade compatibility by
-package name when it receives a DAR. Thus a participant that has an earlier
-`ntt` package rejects the 0.4.x DAR. Use participants that have no earlier
-`ntt` package.
-
-To move a deployment from an earlier version, do these steps:
-
-1. Hold a new root ceremony. In one transaction, archive the old
-   `NttGovernance` and create the new one. The signatories of both roots
-   act. For a 0.4.x root, the operator also acts.
-2. In the same transaction, set `nextId` of the new root to the `nextId` of
-   the archived root. Thus no manager address and no replay namespace occurs
-   two times.
-3. In the same transaction, set the `rootIdentity` of the new root as a first
-   genesis does. A root before 0.6.0 has no `rootIdentity`, and its digests
-   have no timestamps. Set `consumedGovernance` to empty. Set
-   `evictedGovernanceMaxTimestampSeconds` to the latest body timestamp of
-   the registration VAAs that the guardians signed for the archived root. Thus no earlier registration VAA
-   applies again.
-4. Register each deployment again on the new root.
-5. On each peer chain, register the new manager and transceiver addresses.
-6. Move each reserve from its old custodian to the new `reserveCustodian`.
-
 ## Parties and the trust model
 
 Three parties sign every `NttManager`, and each signature has one job:
@@ -532,34 +423,38 @@ admin-only lock/unlock registration. This owner does not show that the
 guardian quorum approved the deployment. Peer chains decide which Canton
 deployment to trust.
 
-The deployment's stable identity is no longer a co-signing party. It is a
-derived `namespace : Text`, computed once at registration and stored on the
-manager:
+The stable identity of a deployment is a derived `namespace : Text`. The
+manager computes it once at registration and stores it:
 
 ```
 namespace = "ntt:" <> keccak256(tag ‖ lp(instrument.admin) ‖ lp(instrument.id) ‖ lp(registeringAdmin) ‖ managerId)
 ```
 
-(`lp` is the 4-byte length prefix used throughout this package's address
-preimages.) It sub-scopes `gg`'s replay trie — inbound VAAs are consumed with
-`consumer = gg, namespace = mgr.namespace` — and never changes, but unlike a
-party it needs no ceremony to mint or safeguard: `gg` is already a lifetime
-signatory of every manager, so the derived text rides along on `gg`'s
-inherited authority. The registering admin in the preimage binds the
-deployment's identity to its creator, and `managerId` guarantees exactly one
-namespace per deployment (closing the corner case where two deployments would
-otherwise share both instrument and registering admin).
+`lp` is the 4-byte length prefix that all address preimages in this package
+use.
 
-`gg` and `nttCustody` act exactly once: a guardian quorum ceremony (the same
-external-signing flow that creates the genesis `CoreState`) creates the
-`NttGovernance` root.
-Everything afterwards runs on inherited authority. `RegisterManager` lends the
-root's signatures to create managers — and, atomically, to mint the
-deployment's `gg`-owned transceiver `Emitter` and claim its `gg`-scoped replay
-root — and the manager's choice bodies lend the manager's signatures to move
-tokens. Value can only move inside fixed template code, and every inbound
-movement first checks and consumes a VAA, so no single signatory can move
-bridged value, and nobody has to co-sign at transfer time. That is what keeps
+The namespace sub-scopes the replay trie of `gg`. Inbound VAAs use
+`consumer = gg, namespace = mgr.namespace`. It never changes. Unlike a party,
+it needs no ceremony to mint or safeguard. `gg` is a lifetime signatory of
+every manager. Thus the derived text rides along on the inherited authority of
+`gg`. The registering admin in the preimage binds the identity of the
+deployment to its creator. `managerId` gives exactly one namespace for each
+deployment. It closes the corner case where two deployments share both the
+instrument and the registering admin.
+
+`gg` and `nttCustody` act exactly once. A guardian quorum ceremony creates the
+`NttGovernance` root. It uses the same external-signing flow that creates the
+genesis `CoreState`. Everything afterwards runs on inherited authority:
+
+- `RegisterManager` lends the signatures of the root to create managers. In the
+  same transaction, it lends them to mint the `gg`-owned transceiver `Emitter`
+  of the deployment and to claim its `gg`-scoped replay root.
+- The choice bodies of the manager lend the signatures of the manager to move
+  tokens.
+
+Value can only move inside fixed template code. Every inbound movement first
+checks and consumes a VAA. Thus no single signatory can move bridged value, and
+nobody has to co-sign at transfer time. That is what keeps
 both deployment and relaying permissionless.
 
 Before the root ceremony, compare the namespace of `nttCustody` with the
@@ -588,17 +483,17 @@ interface:
 - Thus the registry code of a lock/unlock deployment runs with the authority
   of the reserve owner.
 
-When `gg` owned the reserve, registry code had the authority of `gg`
-(`REDTEAM.md`, F1). A registry used it to mint each `gg`-administered
-instrument, to publish a payload from each NTT transceiver `Emitter`, and
-to change each manager whose admin is `gg`.
+If `gg` owned the reserve, registry code would have the authority of `gg`
+(`REDTEAM.md`, F1). A registry could use it to mint each `gg`-administered
+instrument. It could publish a payload from each NTT transceiver `Emitter`. It
+could change each manager whose admin is `gg`.
 
 `nttCustody` is a second party in the same guardian decentralized namespace
 as `gg`. The guardians control both parties with the same threshold. A
 rotation of the namespace owner keys applies to both parties. Each party has
 its own signing-key update in the same rotation script. A LocalNet rehearsal
-on three participants confirmed this procedure (wormhole PR #76). A rotation
-is three topology changes. Until all apply, a removed key can still sign for a
+on three participants confirmed this procedure. A rotation is three topology
+changes. Until all apply, a removed key can still sign for a
 party that is not yet updated. Rotate `nttCustody` first, then finish the
 rotation at once.
 
@@ -650,29 +545,39 @@ and `TestRedTeam:testRedTeamQuorumCustodyRegistryCannotMintBridgedInstrument`
 show the rejections.
 
 The rule above is for transfer registries only. The fee registry runs with
-the authority of `feeCustody`, not `gg`. Core 0.8.3 (`wormholelabs-xyz/wormhole`
-PR #81) moved fee custody from `gg` to `feeCustody`. The fee instrument
-admin is not `gg` and not `feeCustody` (since core 0.9.0).
+the authority of `feeCustody`, not `gg`. The fee instrument admin is not `gg`
+and not `feeCustody`.
 
 ## Deployment
 
-Anyone can stand up a deployment: bring a CIP-0056 token and pick a mode,
-lock/unlock or burn/mint. The deployer exercises `RegisterManager` on the
-disclosed `NttGovernance` root, passing along the core's `EmitterRegistry` and
-`ReplayRootRegistry` anchors (also disclosed). This one transaction:
-allocates a stable `managerId`; mints the deployment's transceiver `Emitter`
-(owned by `gg`, `gg`'s requester authority inherited from `NttGovernance`);
-claims the deployment's replay-trie root (`consumer = gg`, sub-scoped by the
-derived `namespace`); and creates the manager — with no separate approval
-step. The caller supplies only the `admin` signature; the root supplies
-`gg`'s and `nttCustody`'s, and `admin` co-controls (pays) both nested core
-onboarding fees so `gg` is never made to fund a deployment's registration. For
-lock/unlock it also creates the deployment's `LockedLedger` at balance zero,
-with the reserve starting admin-owned (see "Custody follows the admin"
-below). For burn/mint it checks the mint capability: `gg` must administer the
-instrument and co-sign the registration, the factory must be the canonical
-`CoinFactory` (see "gg is the only minter" below), and the instrument id must
-be bound to the registering admin (see "Instrument binding" below).
+Anyone can create a deployment. The deployer brings a CIP-0056 token and picks
+a mode: lock/unlock or burn/mint. The deployer exercises `RegisterManager` on
+the disclosed `NttGovernance` root. The deployer also passes the core
+`EmitterRegistry` and `ReplayRootRegistry` anchors. The deployer discloses them. This
+one transaction does these actions:
+
+- It allocates a stable `managerId`.
+- It mints the transceiver `Emitter` of the deployment. `gg` owns the
+  `Emitter`. `NttGovernance` gives the authority of `gg` as requester.
+- It claims the replay-trie root of the deployment (`consumer = gg`,
+  sub-scoped by the derived `namespace`).
+- It creates the manager. A separate approval step does not exist.
+
+The caller supplies only the `admin` signature. The root supplies the
+signatures of `gg` and `nttCustody`. `admin` co-controls (pays) both nested core
+onboarding fees. Thus `gg` never funds the registration of a deployment.
+
+For lock/unlock, the transaction also creates the `LockedLedger` of the
+deployment at balance zero. The reserve starts admin-owned (see "Custody
+follows the admin" below).
+
+For burn/mint, the transaction checks the mint capability:
+
+- `gg` must administer the instrument and co-sign the registration.
+- The factory must be the canonical `CoinFactory` (see "gg is the only minter"
+  below).
+- The instrument id must be bound to the registering admin (see "Instrument
+  binding" below).
 
 The deployer also gives `claimedRootsNodeCid` and its disclosure. To find the
 node, do these steps:
@@ -690,105 +595,112 @@ tree. `ClaimReplayRoot` records this digest. A second registration of one
 pair fails with "digest already consumed". A wrong node fails with the core
 text. If a registration changes `nextId` first, get the node again.
 
-Two key-derived identities, both bound to the REGISTERING admin — present as a
-controller at registration, and whose signature co-signs the created manager —
-so they survive later admin handoffs (see the core README's message
+Two key-derived identities are bound to the REGISTERING admin. That admin is a
+controller at registration, and its signature co-signs the created manager.
+Thus the identities survive later admin handoffs (see the core README, message
 publishing section):
 
-- transceiver address =
+- Transceiver address =
   `keccak256("wormhole:emitter:v1" ‖ gg ‖ gg ‖ emitterId)` (registrar `gg`,
-  owner `gg`). This is the
-  VAA emitter other chains register as the peer. It is derived by the
-  watcher, not stored, and must be a single shared `Emitter` per deployment,
-  since its address is the peer identity. (The preimage's owner ordinal is
-  `gg`, not the registering admin — `gg` co-signs every `Emitter` it mints.)
-- manager address =
-  `keccak256("wormhole:ntt-manager:v1" ‖ gg ‖ registeringAdmin ‖ managerId)`,
-  computed once at registration and stored in `managerAddress`. The distinct
-  domain tag keeps an emitter and a manager with the same ordinals from
-  colliding. The registering admin's signature co-signs the manager at
-  creation, so a party without that signature cannot forge an existing
-  manager's address to consume that deployment's inbound VAAs; because the address is
-  computed once and stored, not recomputed, it is unaffected by any later
-  `TransferAdmin`.
+  owner `gg`). Other chains register this VAA emitter as the peer. The watcher
+  derives it and does not store it. It must be one shared `Emitter` for each
+  deployment, because its address is the peer identity. The owner ordinal in
+  the preimage is `gg`, not the registering admin, because `gg` co-signs each
+  `Emitter` that it mints.
+- Manager address =
+  `keccak256("wormhole:ntt-manager:v1" ‖ gg ‖ registeringAdmin ‖ managerId)`.
+  Registration computes it once and stores it in `managerAddress`. The
+  distinct domain tag keeps an emitter and a manager with the same ordinals
+  from colliding. The registering admin co-signs the manager at creation. Thus
+  a party without that signature cannot forge the address of an existing
+  manager to consume the inbound VAAs of that deployment. The address is
+  stored and not recomputed. Thus a later `TransferAdmin` does not change it.
 
-Because registration is permissionless, anyone can create junk managers
-co-signed by `gg` and `nttCustody`. They are inert (their choices cannot move
-anything the creator could not already move), but they do occupy the
-signatories' participants; that is ordinary spam, bounded by synchronizer
-costs rather than by this package.
+Registration is permissionless. Anyone can create junk managers that `gg` and
+`nttCustody` co-sign. They are inert: their choices cannot move anything that
+the creator could not already move. They do occupy the participants of the
+signatories. This is ordinary spam. Synchronizer costs bound it, not this
+package.
 
 ## Wire codec (`Wormhole.Ntt.Payload`)
 
 Big-endian encoders for the three nested structures (`NativeTokenTransfer`,
 prefix `0x994E5454`; `NttManagerMessage`; `WormholeTransceiverMessage`, prefix
 `0x9945FF10`). Amounts travel as the NTT `TrimmedAmount`: an integer plus a
-scale byte, at most 8 decimals. Round-trips are covered by
-`TestNtt:testNttCodec`.
+scale byte, at most 8 decimals. `TestNtt:testNttCodec` covers round-trips.
 
-The same module also codes NTT's own governance packets — `module(32)
-"Ntt" ‖ action(1) ‖ chain(2) ‖ <action-specific>`, under the module id `"Ntt"`
-so an NTT governance VAA can never be confused with (or replayed as) a core
-one. `NttGovernanceAction` is a genuine sum type over the four actions
-guardians can sign: accept an admin handoff
-(`AcceptAdminToGovernance`, `NttManager.AcceptAdminTransferByVaa`), co-sign a
-gg-minted burn/mint registration (`RegisterBurnMintManager`,
-`NttGovernance.RegisterManagerByVaa`), vet a factory rotation
-(`RotateToCanonicalFactory`, `NttManager.SetFactoryByVaa`), and edit a
-gg-adminned deployment's peer table (`SetPeerByGovernance`,
-`NttManager.SetPeerByVaa`). Every call site dispatches on the parsed
-constructor exhaustively and aborts on the wrong one, even where two actions
-share an identical byte layout (accept-admin and rotate both do) — a
-guardian-signed VAA for one purpose must never satisfy a different choice
-just because its bytes happen to parse.
+The same module also codes the governance packets of NTT:
+`module(32) "Ntt" ‖ action(1) ‖ chain(2) ‖ <action-specific>`. The module id
+`"Ntt"` makes sure that a core governance VAA and an NTT governance VAA never
+replace each other. `NttGovernanceAction` is a sum type over the four actions
+that guardians can sign:
 
-Two further payloads are published bare (no `0x9945FF10` framing) at the core
-bridge and are consumed only by the off-chain NTT Global Accountant — no chain
-has a receive path for either: `TransceiverRegistration` (`0x18fc67c2`, 38
-bytes), published as part of every `SetPeer`, and `TransceiverInit`
-(`0x9c23bd3b`, 70 bytes), published once as part of `RegisterManager`. See
-"Accountant broadcasts" below.
+- Accept an admin handoff (`AcceptAdminToGovernance`,
+  `NttManager.AcceptAdminTransferByVaa`).
+- Co-sign a gg-minted burn/mint registration (`RegisterBurnMintManager`,
+  `NttGovernance.RegisterManagerByVaa`).
+- Vet a factory rotation (`RotateToCanonicalFactory`,
+  `NttManager.SetFactoryByVaa`).
+- Edit the peer table of a gg-adminned deployment (`SetPeerByGovernance`,
+  `NttManager.SetPeerByVaa`).
+
+Every call site dispatches on the parsed constructor exhaustively and aborts on
+the wrong one. This holds even where two actions share one byte layout
+(accept-admin and rotate do). A guardian-signed VAA for one purpose must never
+satisfy a different choice because its bytes parse.
+
+Two more payloads go to the core bridge bare (no `0x9945FF10` framing). Only the
+off-chain NTT Global Accountant consumes them. No chain has a receive path for
+either. `TransceiverRegistration` (`0x18fc67c2`, 38 bytes) is part of every
+`SetPeer`. `TransceiverInit` (`0x9c23bd3b`, 70 bytes) is part of
+`RegisterManager` and publishes once. See "Accountant broadcasts" below.
 
 ## Send (`NttManager.Transfer`)
 
-`Transfer` is controlled by `user`, the token owner, alone; no admin or
-operator involvement. It trims the amount to the wire form, moves the user's
-tokens (lock or burn, see "Custody" below), assembles the nested message, and
-publishes it through the deployment's transceiver with
-`Emitter.PublishMessage`. The guardian watcher therefore observes an ordinary
-core message; there is no NTT-specific watcher code.
+`Transfer` has the controller `user`, the token owner, alone. No admin or
+operator takes part. It does these steps:
 
-The choice is nonconsuming. Everything its body exercises runs on the
-manager's inherited signatory authority, while the CIP-0056 factory
-independently checks that the input holdings belong to `user`, so a caller can
-never lock or burn a holding it does not own. The message id is the
-transceiver's next sequence number, read from the fetched `Emitter` in the
-same transaction that publishes, so it equals the resulting VAA's sequence and
-is unique per transceiver.
+1. Trim the amount to the wire form.
+2. Move the tokens of the user (lock or burn, see "Custody" below).
+3. Assemble the nested message.
+4. Publish it through the transceiver of the deployment with
+   `Emitter.PublishMessage`.
 
-The sender pays the message fee itself. `PublishMessage` charges the
-governance-set `messageFee` to its `payer`, and `Transfer` passes
-`payer = user`. As payer, the user co-controls the nested `PublishMessage`,
-which is what lets the fee be drawn from the user's own allocation
-(`feeAllocation`; pass `None` at fee 0). An NTT send is never fee-exempt
-(`TestNtt:testNttSend`, `testNttTransferByDifferentUser`).
+The guardian watcher thus observes an ordinary core message. NTT has no
+watcher code of its own.
 
-The user is not a stakeholder of the manager, the transceiver, the
-`CoreState`, the `LockedLedger`, the custody pot holding, or the registry
-factory, so a submission attaches them as explicit disclosures. This is a
-visibility requirement, not an authorization one.
+The choice is nonconsuming. Everything that its body exercises runs on the
+inherited signatory authority of the manager. The CIP-0056 factory checks
+independently that the input holdings belong to `user`. Thus a caller cannot
+lock or burn a holding that it does not own. The message id is the next
+sequence number of the transceiver. `Transfer` reads it from the fetched
+`Emitter` in the same transaction that publishes. Thus it equals the sequence
+of the resulting VAA and is unique for each transceiver.
+
+The sender pays the message fee. `PublishMessage` charges the `messageFee`
+that governance sets to its `payer`. `Transfer` passes `payer = user`. The user
+co-controls the nested `PublishMessage` as payer. Thus the fee comes from the
+own allocation of the user (`feeAllocation`; pass `None` at fee 0). An NTT send
+always pays the fee (`TestNtt:testNttSend`, `testNttTransferByDifferentUser`).
+
+The user is not a stakeholder of these contracts: the manager, the transceiver,
+the `CoreState`, the `LockedLedger`, the custody pot holding and the registry
+factory. A submission thus attaches them as explicit disclosures. This is a
+visibility need, not an authorization need.
 
 The user names the deployment with the argument `expectedManagerAddress`.
-Right after the pause check, `Transfer` aborts with "ntt: manager address does
-not match the caller's expected manager" unless the manager's `managerAddress`
-is this value. No token moves and nothing is published before this check.
-The user's participant usually cannot read the manager, so an off-ledger
-service names the manager contract and discloses it. Registration is
-permissionless and `gg` signs every manager. Thus a manager that another
+Right after the pause check, `Transfer` aborts unless the `managerAddress` of
+the manager equals this value. The abort text is "ntt: manager address does
+not match the caller's expected manager". No token moves and nothing publishes
+before this check.
+
+The participant of the user usually cannot read the manager. Thus an
+off-ledger service names the manager contract and discloses it. Registration
+is permissionless and `gg` signs every manager. Thus a manager that another
 admin registered is also genuine, with that admin as reserve custodian. A
-client passes the manager address of its configuration, so a wrong or
-hostile service cannot send the user's tokens to another deployment. The core
-`RegisterEmitter` pins its registry in the same way, with
+client passes the manager address of its own configuration. Thus a wrong or
+hostile service cannot send the tokens of the user to another deployment. The
+core `RegisterEmitter` pins its registry in the same way, with
 `expectedGuardianGovernance` (`TestNtt:testTransferRejectsUnexpectedManager`,
 `TestRedTeam:testRedTeamTransferWireFieldBounds`).
 
@@ -800,292 +712,333 @@ hostile service cannot send the user's tokens to another deployment. The core
 
 ## Accountant broadcasts (bundled into `SetPeer` / `RegisterManager`)
 
-`TransceiverRegistration` and `TransceiverInit` are no longer published by
-dedicated choices; they publish as a bundled effect of the choices that
-already change the state each payload attests to. There is no standalone
-broadcast choice and no separate re-broadcast path.
+`TransceiverRegistration` and `TransceiverInit` publish as a bundled effect of
+the choices that change the state each payload attests to.
 
 - `SetPeer` (`controller admin, payer`, consuming) publishes
-  `TransceiverRegistration` (prefix `0x18fc67c2`, 38 bytes: `prefix(4) ‖
-peerChain(2) ‖ peerAddress(32)`) every time it runs — the first peer for a
-  chain and every replacement alike — at nonce 0. `payer` is an explicit
-  parameter, not hardcoded to `admin`: the direct admin path calls it with
-  `payer = admin` (self-funding, unchanged in effect from before `payer`
-  existed), while `SetPeerByVaa` (below) calls it with `payer = executor`, so
-  the relayer funds the governance path's fee instead of `gg`. `payer` must
-  co-control because Daml authorization does not carry a choice's controllers
-  past a nested exercise on the same contract; without it the nested
-  `PublishMessage` (`controller owner, payer`) would lose the caller's
-  authority the moment a wrapper choice like `SetPeerByVaa` calls in here. It
-  exercises the deployment's transceiver `Emitter` in the same transaction as
-  the peer-table update and returns the resulting `WormholeMessage` alongside
-  the new manager cid.
-- `RegisterManager` publishes `TransceiverInit` (prefix `0x9c23bd3b`, 70 bytes:
-  `prefix(4) ‖ managerAddress(32) ‖ mode(1) ‖ tokenAddress(32) ‖ decimals(1)`)
-  exactly once, at registration, also at nonce 0 and `admin`-paid — this
-  deployment's manager address, mode (`0` = lock/unlock, `1` = burn/mint),
-  token address, and decimals.
+  `TransceiverRegistration` at nonce 0. The prefix is `0x18fc67c2`. The payload
+  has 38 bytes: `prefix(4) ‖ peerChain(2) ‖ peerAddress(32)`. It publishes
+  each time `SetPeer` runs: for the first peer of a chain and for each
+  replacement.
+  - `payer` is an explicit parameter. The direct admin path calls it with
+    `payer = admin`. `SetPeerByVaa` (below) calls it with `payer = executor`.
+    Thus the relayer funds the fee of the governance path, not `gg`.
+  - `payer` must co-control. Daml authorization does not carry the controllers
+    of a choice past a nested exercise on the same contract. Without `payer`,
+    the nested `PublishMessage` (`controller owner, payer`) loses the
+    authority of the caller when a wrapper choice like `SetPeerByVaa` calls
+    `SetPeer`.
+  - `SetPeer` exercises the transceiver `Emitter` of the deployment in the
+    same transaction as the peer-table update. It returns the resulting
+    `WormholeMessage` with the new manager cid.
+- `RegisterManager` publishes `TransceiverInit` exactly once, at registration.
+  It uses nonce 0 and `admin` pays. The prefix is `0x9c23bd3b`. The payload has
+  70 bytes: `prefix(4) ‖ managerAddress(32) ‖ mode(1) ‖ tokenAddress(32) ‖
+decimals(1)`. It holds the manager address of the deployment, the mode
+  (`0` = lock/unlock, `1` = burn/mint), the token address and the decimals.
 
-Re-announcing a registration means re-exercising `SetPeer` with the same peer
-values (see the divergence note below); `RegisterManager`'s init broadcast has
-no re-play path at all, since registration itself runs only once per
-deployment. An accountant that needs an already-signed VAA again simply
-re-fetches it from the guardian API rather than asking the chain to re-emit
-it. Neither publish checks `paused` (pause blocks value movement, not
-administration), and neither touches the `LockedLedger`, factory, or any
-holding.
+To announce a registration again, exercise `SetPeer` with the same peer values
+(see the divergence note below). Registration runs once for each deployment.
+Thus the init broadcast of `RegisterManager` has no replay path. An accountant
+that needs a signed VAA again fetches it again from the guardian API. It does
+not ask the chain to emit it again. Neither publish checks `paused`: a pause
+blocks value movement, not administration. Neither publish touches the
+`LockedLedger`, the factory or any holding.
 
-**Divergence from EVM.** EVM's transceiver peer is immutable once set
-(`PeerAlreadySet`), specifically to keep the accountant's bookkeeping simple.
-Canton's peer stays replaceable: `SetPeer` always accepts a new value for
-`peers[chainId]` and always re-broadcasts. That divergence is not
-accounting-neutral. The accountant's peer entries are write-once per
-`(emitter, peer chain)`
-(`ntt-global-accountant/src/contract.rs` rejects a second registration with
-`"peer entry for this chain already exists"`) and `TRANSCEIVER_PEER` is read on
-every transfer observation, with a cross-registration check that bails
-`"peers are not cross-registered"` if the two sides disagree. So after a peer
-rotation W → X, the accountant keeps W forever: inbound transfers from the new
-peer X fail `MissingHubRegistration` (X was never recorded), while outbound
-transfers to X still resolve — and cross-check — against the stale W entry.
-The corridor's accounting for that chain is now permanently wrong, with no
-on-chain repair path, since `transceiverEmitterId` is immutable. This does not
-argue for reverting to write-once peers on Canton (that would neuter
-`SetPeerByVaa`, whose entire purpose is quorum-driven peer edits, and local
-routing correctness matters more than accountant bookkeeping) — the honest
-framing is that a peer rotation is a **deployment-level event**, exactly as it
-is on EVM, where the answer is "deploy a new transceiver": Canton's equivalent
-is a new deployment (new manager, new emitter), because the emitter identity
-never changes in place
-(`TestNtt:testSetPeerReplacementBroadcastsAgain` pins the local-routing half of
-this; the accountant-side consequence is operational, not tested here). Note
-also that the accountant only processes `TransceiverInit` from lock/unlock
-(hub) managers; burn/mint spokes are registered through the hub's own peer
-registrations.
+**Divergence from EVM.** The EVM transceiver peer is immutable once set
+(`PeerAlreadySet`). This keeps the bookkeeping of the accountant simple. The
+Canton peer stays replaceable: `SetPeer` always accepts a new value for
+`peers[chainId]` and always broadcasts again. This divergence changes the
+accounting:
 
-**Token address.** A CIP-0056 `InstrumentId` (`admin : Party, id : Text`) has
-no native 32-byte form, so `TransceiverInit.tokenAddress` uses
-`keccak256("wormhole:ntt-token:v1" ‖ lp(adminText) ‖ lp(id))`, the same
-length-prefixed-hash convention as the manager and transceiver address
-derivations above. It is computed once at `RegisterManager` and stored on the
-manager (`tokenAddress`), not recomputed, so it survives `TransferAdmin`
-exactly like `managerAddress`. Pinned by
-`TestNttVectors:testVectorTokenAddress`.
+- The peer entries of the accountant are write-once for each
+  `(emitter, peer chain)`. `ntt-global-accountant/src/contract.rs` rejects a
+  second registration with `"peer entry for this chain already exists"`.
+- Each transfer observation reads `TRANSCEIVER_PEER`. A cross-registration
+  check bails with `"peers are not cross-registered"` if the two sides
+  disagree.
+- After a peer rotation from W to X, the accountant keeps W forever. Inbound
+  transfers from the new peer X fail with `MissingHubRegistration`, because
+  the accountant never recorded X. Outbound transfers to X still resolve
+  against the stale W entry, and cross-check against it.
+- The accounting of the corridor for that chain is then wrong for good. No
+  on-chain repair path exists, because `transceiverEmitterId` is immutable.
 
-**Shared sequence counter.** Both payloads publish through the same
-transceiver `Emitter` as `Transfer`, so registration/init messages interleave
-with transfer messages in the same sequence space. `RegisterManager`'s
-`TransceiverInit` claims sequence 0, so a fresh deployment's emitter sequence
-is already at 1 before its first `Transfer`, and every subsequent `SetPeer`
-bumps the counter again. Any consumer must discriminate by the 4-byte payload
-prefix (`0x9945FF10` transfer, `0x18fc67c2` peer registration, `0x9c23bd3b`
-init) and must never assume a sequence number implies a transfer.
+This does not argue for write-once peers on Canton. Write-once peers would
+disable `SetPeerByVaa`, whose purpose is peer edits by the quorum. Local
+routing correctness matters more than the bookkeeping of the accountant. A
+peer rotation is a **deployment-level event**, as it is on EVM. On EVM, the
+answer is to deploy a new transceiver. The Canton equivalent is a new
+deployment (new manager, new emitter), because the emitter identity never
+changes in place. `TestNtt:testSetPeerReplacementBroadcastsAgain` pins the
+local-routing half. The accountant-side consequence is operational and no test
+covers it.
 
-**Governance-gated peer edits (`SetPeerByVaa`).** A gg-adminned deployment
-(admin handed to `guardianGovernance`, see "Custody follows the admin" below)
-can have its peer table edited by guardian quorum vote instead of a live
-`admin` action. `SetPeerByVaa` (`controller executor`, nonconsuming; NTT
-governance action 4, a 142-byte packet: `module(32) ‖ action(1)=4 ‖ chain(2)
-‖ managerAddress(32) ‖ peerEpoch(8) ‖ peerChain(2) ‖ peerManagerAddress(32) ‖
-peerTransceiverAddress(32) ‖ peerDecimals(1)`) runs the same verification
-ladder as `AcceptAdminTransferByVaa`: the disclosed `CoreState` pinned to this
-deployment's own guardian trust anchor; the VAA verified and its
-digest consumed into `gg`'s replay trie, sub-scoped by the deployment's
-`namespace` (governance and transfer VAAs share one trie, so a governance VAA
-can never be replayed as, or by, a transfer one); signed by the CURRENT
-guardian set only; and the standard emitter chain/address and target
-chain/managerAddress checks. `peerEpoch` mirrors action 1's `factoryEpoch`: it
-must equal the manager's current `peerEpoch` (bumped by every `SetPeer`), so a
-withheld or superseded peer VAA can never reinstate a since-replaced peer. It
-additionally requires `admin == guardianGovernance` before nesting a `SetPeer`
-exercise (`payer = executor`, so the relayer self-funds the broadcast fee, not
-gg) with the parsed peer values, so a governance-driven edit broadcasts
-exactly like an admin-driven one. Any `executor` (a relayer) can submit; the
-VAA is the only authority that matters.
+The accountant processes `TransceiverInit` only from lock/unlock (hub)
+managers. The peer registrations of the hub register the burn/mint spokes.
+
+**Token address.** A CIP-0056 `InstrumentId` (`admin : Party, id : Text`) has no
+native 32-byte form. Thus `TransceiverInit.tokenAddress` is
+`keccak256("wormhole:ntt-token:v1" ‖ lp(adminText) ‖ lp(id))`. It uses the
+length-prefixed-hash convention of the manager and transceiver address
+derivations above. `RegisterManager` computes it once and stores it on the
+manager (`tokenAddress`). It is not recomputed. Thus it survives `TransferAdmin`
+as `managerAddress` does. `TestNttVectors:testVectorTokenAddress` pins it.
+
+**Shared sequence counter.** Both payloads publish through the same transceiver
+`Emitter` as `Transfer`. Thus registration and init messages share the
+sequence space with transfer messages. The `TransceiverInit` of
+`RegisterManager` claims sequence 0. The emitter sequence of a fresh deployment
+is thus 1 before its first `Transfer`. Each later `SetPeer` increases the
+counter again. A consumer must discriminate by the 4-byte payload prefix
+(`0x9945FF10` transfer, `0x18fc67c2` peer registration, `0x9c23bd3b` init). A
+consumer must not assume that a sequence number implies a transfer.
+
+**Governance-gated peer edits (`SetPeerByVaa`).** The guardian quorum can edit
+the peer table of a gg-adminned deployment by vote, instead of a live `admin`
+action. The old admin hands the role to `guardianGovernance` (see "Custody follows the
+admin" below). `SetPeerByVaa` has `controller executor` and is nonconsuming.
+It takes NTT governance action 4, a 142-byte packet:
+`module(32) ‖ action(1)=4 ‖ chain(2) ‖ managerAddress(32) ‖ peerEpoch(8) ‖
+peerChain(2) ‖ peerManagerAddress(32) ‖ peerTransceiverAddress(32) ‖
+peerDecimals(1)`. It runs the same check ladder as
+`AcceptAdminTransferByVaa`:
+
+- The disclosed `CoreState` must match the own guardian trust anchor of the
+  deployment.
+- The core checks the VAA and consumes its digest into the replay trie of `gg`,
+  sub-scoped by the `namespace` of the deployment. Governance VAAs and transfer
+  VAAs share one trie. Thus a governance VAA never replays as a transfer VAA,
+  and a transfer VAA never replays as a governance VAA.
+- Only the CURRENT guardian set signs the VAA.
+- The standard emitter chain and address match.
+- The target chain and `managerAddress` match.
+
+`peerEpoch` mirrors `factoryEpoch` of action 1. It must equal the current
+`peerEpoch` of the manager. Every `SetPeer` increases it. Thus a withheld or
+superseded peer VAA never reinstates a peer that a later edit replaced.
+
+`SetPeerByVaa` also requires `admin == guardianGovernance` before it nests a
+`SetPeer` exercise with the parsed peer values. The nested exercise has
+`payer = executor`. Thus the relayer funds the broadcast fee, not `gg`. A
+governance-driven edit broadcasts exactly as an admin-driven edit does. Any
+`executor` (a relayer) can submit. The VAA is the only authority that matters.
 
 ## Receive (`NttManager.Release` / `NttManager.Mint`)
 
-Inbound delivery is permissionless: any `executor` (a relayer, the recipient,
-anyone) submits with only disclosed contracts. The executor's identity carries
-no authority; verification is the gate. Both inbound choices run the same
-checks, in order:
+Inbound delivery is permissionless. Any `executor` (a relayer, the recipient or
+anyone) submits with only disclosed contracts. The identity of the executor
+carries no authority. The checks are the gate. Both inbound choices run the
+same checks, in this order:
 
-1. Pin the disclosed `CoreState` to the deployment's committed
-   `guardianGovernance` (via `GetGuardianGovernance`). A forged `CoreState`
-   under a throwaway gg party lacks the real `gg`'s signature and fails the
-   pin (`TestNtt:testReceivePinsGuardianGovernance`).
-2. Verify the VAA's guardian signatures and consume its digest, atomically,
-   with the core `VerifyAndConsumeVAA` (`consumer = gg`, sub-scoped to the
-   deployment's derived `namespace`, so each deployment consumes a VAA at most
-   once, independently of every other deployment under the same `gg`, and the
-   scope is unaffected by an admin handoff).
-3. Check the VAA emitter is the configured peer transceiver for its source
-   chain, and that the nested message's source and recipient manager addresses
-   match the peer and this deployment.
-4. Bind the caller-supplied `recipient` to the VAA's `recipientAddress` (see
-   below), so a relayer cannot steer the payout.
+1. Pin the disclosed `CoreState` to the committed `guardianGovernance` of the
+   deployment (through `GetGuardianGovernance`). A forged `CoreState` under a
+   throwaway gg party lacks the signature of the real `gg`. It fails the pin
+   (`TestNtt:testReceivePinsGuardianGovernance`).
+2. Check the guardian signatures of the VAA and consume its digest, in one
+   step, with the core `VerifyAndConsumeVAA`. The scope is `consumer = gg`,
+   sub-scoped to the derived `namespace` of the deployment. Thus each
+   deployment consumes a VAA at most once, independently of each other
+   deployment under the same `gg`. An admin handoff does not change the scope.
+3. Check that the VAA emitter is the configured peer transceiver for its source
+   chain.
+4. Check that the source manager address of the nested message matches the peer.
+   Check that the recipient manager address matches this deployment.
+5. Bind the `recipient` that the caller supplies to the `recipientAddress` of
+   the VAA (see below). Thus a relayer cannot steer the payout.
 
-`Release` (lock/unlock) then debits the deployment's `LockedLedger`, which
-rejects any amount above the balance, and transfers custody holdings from the
-deployment's `reserveCustodian` to the recipient. `Mint` (burn/mint) mints through the recipient's standing
-`DepositPreapproval`. Any submitter can only cause the VAA-bound transfer to
-the VAA-bound recipient. The received wire amount is rescaled to the local
-token's decimals before paying out, truncating precision the token cannot
-represent, so a receive never pays out more than was sent.
+`Release` (lock/unlock) then debits the `LockedLedger` of the deployment. The
+ledger rejects any amount above the balance. `Release` transfers custody
+holdings from the `reserveCustodian` of the deployment to the recipient.
 
-**The deposit pre-approval.** A CIP-0056 holding is signed by its owner, and a
-Daml choice body carries only the exercised contract's signatories plus the
-choice's controllers, never the submission's `actAs` set. A relayer therefore
-cannot supply the recipient's signature for a mint, and the recipient may be
-offline. The recipient instead signs once, up front: it creates a
-`DepositPreapproval` (a single self-signed create, the NTT analog of Canton
-Coin's `TransferPreapproval`). `Mint` runs the mint inside that contract's
-`Deposit` choice, where the recipient's stored signature and `gg`'s
-instrument-admin authority (supplied by the manager) are both in scope. A
-missing, revoked, or mismatched pre-approval aborts the whole transaction
-before the VAA digest is consumed, so the same VAA is deliverable once the
-recipient opts in. `Deposit` is nonconsuming (one approval, unlimited
-deliveries) and only the owner can `Revoke`.
+`Mint` (burn/mint) mints through the standing `DepositPreapproval` of the
+recipient.
 
-**Party address.** A Canton `Party` id has no fixed-size form to put in
-a 32-byte wire field, so it is hashed:
-`partyAddressFor party =
-keccak256("wormhole:v1" ‖ lp(partyToText party))` (before 0.7.0 the tag was
-`wormhole:ntt-recipient:v1`). The same address is the `recipientAddress` of
-a transfer into Canton and the `sender` of the `NttManagerMessage` that
-`Transfer` publishes.
+A submitter can only cause the VAA-bound transfer to the VAA-bound recipient.
+The choice rescales the received wire amount to the decimals of the local token
+before it pays out. It truncates precision that the token cannot represent.
+Thus a receive never pays out more than the sender sent.
+
+**The deposit pre-approval.** The owner signs a CIP-0056 holding. A Daml choice
+body carries only the signatories of the exercised contract and the controllers
+of the choice. It never carries the `actAs` set of the submission. Thus a
+relayer cannot supply the signature of the recipient for a mint, and the
+recipient can be offline. The recipient signs once, up front. It creates a
+`DepositPreapproval` (one self-signed create, the NTT analog of the
+`TransferPreapproval` of Canton Coin). `Mint` runs the mint inside the
+`Deposit` choice of that contract. There, the stored signature of the
+recipient and the instrument-admin authority of `gg` (supplied by the manager)
+are in scope.
+
+A missing, revoked or mismatched pre-approval aborts the whole transaction
+before the transaction consumes the VAA digest. Thus the same VAA is
+deliverable after the recipient opts in. `Deposit` is nonconsuming (one
+approval, unlimited deliveries). Only the owner can `Revoke`.
+
+**Party address.** A Canton `Party` id has no fixed-size form for a 32-byte
+wire field. Thus the address is a hash:
+`partyAddressFor party = keccak256("wormhole:v1" ‖ lp(partyToText party))`.
+The same address is the `recipientAddress` of a transfer into Canton. It is
+also the `sender` of the `NttManagerMessage` that `Transfer` publishes.
 
 **Recipient binding.** The sender of a transfer into Canton puts
-`partyAddressFor recipient` in the VAA's `recipientAddress`. The
-inbound path recomputes the hash from the caller-supplied `recipient` and
-checks it against the VAA. The binding lives inside the guardian-signed VAA,
-so no relayer can redirect it. The deliberate tradeoff: a Party id is
-permanent, so a VAA is bound to the recipient party as it existed when the
-sender hashed it, and a recipient who needs a different party (lost key,
-custodial migration) needs a re-send. The encoding is pinned by
-`testPartyAddressForVector` (`vector-recipient::1220deadbeef` gives
-`4c3feac3d35c3b4bcd02a9b3faa309c8ed0b33163e2161908f691980319f7947`); the
-matching-recipient path is covered by the live harness in `testing/go/` (a
-static fixture cannot name a freshly allocated Party).
+`partyAddressFor recipient` in the `recipientAddress` of the VAA. The inbound
+path computes the hash again from the `recipient` that the caller supplies. It
+checks the hash against the VAA. The binding is inside the guardian-signed VAA.
+Thus no relayer can redirect it.
+
+The tradeoff is deliberate. A Party id is permanent. A VAA is bound to the
+recipient party as it existed when the sender hashed it. A recipient who needs
+a different party (lost key, custodial migration) needs a new send.
+
+`testPartyAddressForVector` pins the encoding: `vector-recipient::1220deadbeef`
+gives `4c3feac3d35c3b4bcd02a9b3faa309c8ed0b33163e2161908f691980319f7947`. The
+live harness in `testing/go/` covers the matching-recipient path. A static
+fixture cannot name a freshly allocated Party.
 
 ## Token integration and custody
 
 The manager calls the CIP-0056 factories directly: `TransferFactory` for
 lock/unlock, `BurnMintFactory` for burn/mint.
 
-**The factory is deployment config, not per-call input.** A registry's factory
-is a stateless service contract — a reified dictionary — whose choices are all
-nonconsuming, so its cid is stable and changes only when the registry itself is
-upgraded. The manager therefore commits the factory cid at registration and
-uses that committed cid for every lock, burn, unlock, and mint; `admin`
-refreshes it with `SetFactory` on the rare occasion of a registry upgrade.
+**The factory is deployment configuration, not input of each call.** The
+factory of a registry is a stateless service contract (a reified dictionary).
+All its choices are nonconsuming. Thus its cid is stable. It changes only when
+the registry itself upgrades. The manager commits the factory cid at
+registration. It uses that committed cid for every lock, burn, unlock and mint.
+`admin` refreshes it with `SetFactory` when a registry upgrade happens.
 
-This is what stops an untrusted caller from substituting a look-alike factory.
-Because holdings are interface-only, the factory is the sole actuator of any
-token movement, and a caller-supplied cid can't be authenticated on-ledger (an
-interface view is implementation-controlled and can lie, and there are no
-contract keys). If the sender chose the factory, a malicious one could report a
-lock or burn that never happened while the manager still emitted a genuine,
-value-bearing VAA — bridge inflation. Committing the factory removes caller
-choice: the trust collapses to the deployment `admin`, which every peer already
-trusts by registering it as a peer (the same trust EVM and Solana NTT place in
-a peer's configured token), and whose reach ends at its own reserve (see
-below). On a gg-adminned deployment the committed factory is the one the
-quorum vetted when it accepted the role, and rotation is automatically a
-governance action. The other residual is liveness: if the registry rotates its
-factory before the committed cid is refreshed, transfers pause (they never
-mis-settle).
+This stops an untrusted caller from substituting a look-alike factory:
+
+- Holdings are interface-only. Thus the factory is the only actuator of any
+  token movement.
+- The ledger cannot authenticate a cid that a caller supplies. An interface
+  view is implementation-controlled and can lie. Contract keys do not exist.
+- If the sender chose the factory, a malicious factory could report a lock or
+  burn that did not happen. The manager would still emit a genuine,
+  value-bearing VAA. This is bridge inflation.
+
+The committed factory removes the choice of the caller. The trust reduces to
+the deployment `admin`. Every peer already trusts it, because the peer
+registered it. EVM and Solana NTT place the same trust in the configured token
+of a peer. The reach of `admin` ends at its own reserve (see below).
+
+On a gg-adminned deployment, the committed factory is the factory that the
+quorum vetted when it accepted the role. A rotation is automatically a
+governance action. The other residual is liveness. If the registry rotates its
+factory before `admin` refreshes the committed cid, transfers pause. They never
+settle wrongly.
 
 **gg is the only minter.** A burn/mint deployment mints only instruments that
 `gg` administers, through the canonical `Token.CIP0056.CoinFactory` (vendored
 in `dars/`). Every path that commits a burn/mint factory (`RegisterManager`,
 `RegisterManagerByVaa`, `SetFactory`, `SetFactoryByVaa`) pins it to that
-template with admin `gg` (`requireCanonicalFactory`), and `gg` co-signs each
+template with admin `gg` (`requireCanonicalFactory`). `gg` co-signs each
 live-signed path. External minters are not supported. The manager publishes a
-value-bearing VAA after each burn, so it must be able to verify the burn. A
-factory from another minter is code that NTT cannot verify: it can report a
-burn that did not occur. To bridge a token that `gg` does not administer, use
+value-bearing VAA after each burn. Thus it must be able to check the burn. NTT
+cannot check the code of a factory from another minter. That factory can report
+a burn that did not occur. To bridge a token that `gg` does not administer, use
 lock/unlock.
 
 The canonical-factory pin uses the package name, not the package ID. Canton
-resolves a template by package name across upgrades, so
+resolves a template by package name across upgrades. Thus
 `requireCanonicalFactory` accepts a `CoinFactory` of each vetted
 `token-cip0056` version. An interface choice runs the code of the vetted
-version that the submitter prefers. Thus, on each participant that hosts
-`gg`, the vetting of a new `token-cip0056` version is a decision about the
-`gg` mint authority. Vet a new version only after a review of its
-`CoinFactory` and `Coin` code.
+version that the submitter prefers. Thus, on each participant that hosts `gg`,
+the vetting of a new `token-cip0056` version is a decision about the `gg` mint
+authority. Vet a new version only after a review of its `CoinFactory` and
+`Coin` code.
 
-**Custody follows the admin.** A deployment registers with its reserve owned
-by its own `admin`: fully operational and explicitly custodial — the admin
-owns the reserve outright, so users trust it the way they would a custodial
-bridge, and wallets must show who the admin is. `TransferAdmin` hands over the
-role, normally as propose-accept: the current admin leaves a
-standing `AdminTransferProposal`, and the new admin accepts at its own pace,
-naming the committed factory it vetted. The ledger balance moves to the new
-`reserveCustodian`. The rest of the pot stays with the old custodian, because
-the pot can hold the reserves of other deployments of the same custodian
-(`ConsolidateCustody`). The registry must take exactly the balance from the
-old custodian and deliver exactly the balance to the new custodian. Handing
-the role to `gg` is the guardian quorum's custody opt-in: the reserve moves to `nttCustody` — the old admin can no longer touch
-it, every inbound movement is VAA-gated, and all admin operations (peers,
-factory rotation, a further handoff) become governance actions. A demotion
-from `gg` moves the ledger balance from `nttCustody` to the new admin.
+**Custody follows the admin.** A deployment registers with its reserve owned by
+its own `admin`. It is fully operational and explicitly custodial. The admin
+owns the reserve outright. Users trust it as they trust a custodial bridge.
+Wallets must show who the admin is.
+
+`TransferAdmin` hands over the role, normally as propose-accept. The current
+admin leaves a standing `AdminTransferProposal`. The new admin accepts at its
+own pace and names the committed factory that it vetted. The ledger balance
+moves to the new `reserveCustodian`. The rest of the pot stays with the old
+custodian, because the pot can hold the reserves of other deployments of the
+same custodian (`ConsolidateCustody`). The registry must take exactly the
+balance from the old custodian. It must deliver exactly the balance to the new
+custodian.
+
+Handing the role to `gg` is the custody opt-in of the guardian quorum. The
+reserve moves to `nttCustody`. The old admin cannot touch it. Every inbound
+movement is VAA-gated. All admin operations (peers, factory rotation, a further
+handoff) become governance actions. A demotion from `gg` moves the ledger
+balance from `nttCustody` to the new admin.
+
 The handoff changes nothing on the wire:
-the manager and transceiver addresses are bound to the registering admin (not
-the current one), the replay scope is the derived `namespace` under `gg` (both
-unaffected by who currently holds `admin`), and the transceiver `Emitter`'s
-owner authority is `gg`'s own, inherited from the manager's signatories rather
-than from `admin` — so peers, in-flight VAAs, ledger accounting, and outbound
-sends are all unaffected by the handoff. The one on-ledger side effect is
-bookkeeping: the `LockedLedger` carries the current admin as an observer (pure
-visibility — the admin sees its own reserve accounting without a disclosure
-round-trip), so the handoff recreates it once to move that observership to the
-incoming admin. The same choice serves plain admin succession between ordinary
-parties, and lets `gg` hand the role back.
+
+- The manager and transceiver addresses are bound to the registering admin, not
+  the current admin.
+- The replay scope is the derived `namespace` under `gg`. Neither depends on
+  who holds `admin`.
+- The owner authority of the transceiver `Emitter` is the own authority of `gg`.
+  It comes from the signatories of the manager, not from `admin`.
+
+Thus peers, in-flight VAAs, ledger accounting and outbound sends do not change
+at a handoff.
+
+The one on-ledger side effect is bookkeeping. The `LockedLedger` carries the
+current admin as an observer. This is visibility only: the admin sees its own
+reserve accounting without a disclosure round-trip. The handoff recreates the
+ledger once to move the observer to the incoming admin. The same choice serves
+plain admin succession between ordinary parties. It also lets `gg` hand the
+role back.
 
 **Governance runs by VAA, not live signature.** The admin handoff above needs
-no live `gg` signature: any permissionless relayer submits a guardian-signed
-`AcceptAdminToGovernance` VAA against the current admin's standing
-`AdminTransferProposal` (`NttManager.AcceptAdminTransferByVaa`), and `gg`'s
-authority is inherited from the manager's own signatories rather than
-supplied live. The same pattern extends to the two other points where a
-gg-minted deployment would otherwise need `gg`'s live signature: standing up
-the deployment at all (`NttGovernance.RegisterManagerByVaa`, where the
-guardians co-sign the registration alongside the admin instead of `gg`
-appearing in the controller list) and rotating the committed factory
-(`NttManager.SetFactoryByVaa`). Both are VAA-gated the same way as the admin
-handoff — current-guardian-set-only verification, the deployment's own replay
-trie, and a factory template-pin to the canonical, gg-administered
-`CoinFactory` (a VAA cannot name a contract id, so a ByVaa path can only
-ever commit the one factory `gg` deployed at genesis) — so a gg-minted
-deployment needs no live `gg` signature at any point after the genesis
-`NttGovernance` ceremony: register, set peers, and hand admin to `gg` all flow
-through signed VAAs. Before that admin handoff runs, the deployment is still
-admin-trust — the registering admin controls `SetPeer` regardless of who
-authorized the registration — so guardians intending a fully quorum-owned
-deployment from genesis should sign the registration and handoff VAAs in the
-same ceremony.
+no live `gg` signature. Any permissionless relayer submits a guardian-signed
+`AcceptAdminToGovernance` VAA against the standing `AdminTransferProposal` of
+the current admin (`NttManager.AcceptAdminTransferByVaa`). The authority of
+`gg` comes from the signatories of the manager. It is not live.
+
+The same pattern covers the two other points where a gg-minted deployment
+needs a live `gg` signature otherwise:
+
+- Creation of the deployment (`NttGovernance.RegisterManagerByVaa`). The
+  guardians co-sign the registration with the admin. `gg` is not in the
+  controller list.
+- Rotation of the committed factory (`NttManager.SetFactoryByVaa`).
+
+Both paths have the same gates as the admin handoff:
+
+- Only the current guardian set signs the VAA.
+- The own replay trie of the deployment consumes the VAA.
+- A factory template-pin applies to the canonical, gg-administered
+  `CoinFactory`. A VAA cannot name a contract id. Thus a ByVaa path can commit
+  only the one factory that `gg` deployed at genesis.
+
+A gg-minted deployment thus needs no live `gg` signature after the genesis
+`NttGovernance` ceremony. Registration, peer edits and the admin handoff to
+`gg` all use signed VAAs.
+
+Before the admin handoff runs, the deployment is still admin-trust. The
+registering admin controls `SetPeer`, whoever authorized the registration.
+Guardians that intend a fully quorum-owned deployment from genesis must sign
+the registration VAA and the handoff VAA in the same ceremony.
 
 **Why the partition is by owner.** Isolation between deployments follows from
-ownership, not from accounting or holding topology. Reserves of distinct
-custodians cannot mix, no matter what any factory reports: a deployment that
-commits a dishonest factory can inflate only its own ledger and drain only its
-own admin-owned reserve. Only deployments whose admin role the quorum
-accepted, and whose factories it vetted, share the `nttCustody` pool.
-Ownership is also
-the one partition a registry cannot churn away: registries reorganize holdings
-out from under the bridge (Canton Coin's rounds merge, expire, and recreate
-contracts), which erases any partition built out of specific contract ids — a
-pinned pot cid, an escrow — but never changes who owns the value. Finally,
-because every choice body carries all four signatures, the manager checks
-that the deployment's own `reserveCustodian` owns each custody holding that
-it spends. Thus the ambient `nttCustody` authority in the choices of another
-deployment can never reach the `nttCustody` pool.
+ownership. It does not follow from accounting or holding topology.
 
-**The locked ledger.** Wormhole attests only that an emitter emitted bytes.
-It does not attest that value backs a transfer. Thus a deployment that trusts
-a hostile peer must not release more than it locked:
+- Reserves of different custodians cannot mix, whatever a factory reports. A
+  deployment that commits a dishonest factory can inflate only its own ledger.
+  It can drain only its own admin-owned reserve.
+- Only deployments whose admin role the quorum accepted, and whose factories
+  the quorum vetted, share the `nttCustody` pool.
+- A registry cannot change ownership. Registries reorganize holdings under the
+  bridge (the rounds of Canton Coin merge, expire and recreate contracts).
+  This erases each partition that uses specific contract ids, such as a pinned
+  pot cid or an escrow. It never changes who owns the value.
+- Every choice body carries all four signatures. Thus the manager checks that
+  the `reserveCustodian` of the deployment owns each custody holding that it
+  spends. The ambient `nttCustody` authority in the choices of another
+  deployment can never reach the `nttCustody` pool.
+
+**The locked ledger.** Wormhole attests only that an emitter emitted bytes. It
+does not attest that value backs a transfer. Thus a deployment that trusts a
+hostile peer must not release more than it locked:
 
 - The manager credits the `LockedLedger` of the deployment on each lock.
 - The manager debits the `LockedLedger` on each release.
@@ -1097,132 +1050,150 @@ from the collateral of the other deployments. Each credit is atomic with its
 deposit. Each debit is atomic with its release. Thus the sum of the balances
 never exceeds the physical holdings of `nttCustody`. The cap of each
 deployment stays satisfiable for each choice of holdings that a release
-spends. Message fees go to `feeCustody`, not to `gg` and not to
-`nttCustody`. Thus a release cannot spend fee holdings.
+spends. Message fees go to `feeCustody`, not to `gg` and not to `nttCustody`.
+Thus a release cannot spend fee holdings.
 
 **The custody pot (single-holding invariant).** Custody holdings are visible
-only to their stakeholders (the custodian and the registry admin), so an
-executor can only spend what someone discloses to it. To avoid an off-chain
-index and coin selection over custody fragments, the manager keeps each
-deployment's custody consolidated into one holding, and the ledger carries a
-pointer to it (`custodyHoldingCid`): a lock merges the fresh deposit into the
-pot with a custodian self-transfer, and a release spends the pot and records
-the single change holding as the new pot. The pointer updates in exactly the
-transactions the ledger already changes in, so a relayer's disclosure bundle
-(manager, ledger, pot) is complete and self-refreshing. The pointer is a hint,
-not a trust anchor: every holding is validated at use time as the current
-custodian's own, unlocked, of this instrument; `Release` accepts explicit
-holding cids as an override (validated the same way); and the permissionless
-`ConsolidateCustody` choice re-merges fragments and repoints the hint after a
-registry-side reorganization (registries may restructure their holdings
-without us, which is why the cid can go stale and why storing it is safe only
-as a hint). The manager also validates each holding that the registry reports
-back. Each receiver holding, release input, and release change holding must
-be the expected party's own, of this instrument, unlocked, and signed by the
+only to their stakeholders (the custodian and the registry admin). An executor
+can only spend what someone discloses to it. The manager avoids an off-chain
+index and coin selection over custody fragments. It keeps the custody of each
+deployment consolidated into one holding. The ledger carries a pointer to it
+(`custodyHoldingCid`):
+
+- A lock merges the fresh deposit into the pot with a custodian self-transfer.
+- A release spends the pot and records the single change holding as the new
+  pot.
+
+The pointer updates in exactly the transactions in which the ledger already
+changes. Thus the disclosure bundle of a relayer (manager, ledger, pot) is
+complete and refreshes itself.
+
+The pointer is a hint, not a trust anchor:
+
+- At use time, every holding must be the own holding of the current custodian,
+  unlocked, and of this instrument.
+- `Release` accepts explicit holding cids as an override. The same validation
+  applies.
+- The permissionless `ConsolidateCustody` choice merges fragments again and
+  repoints the hint after a registry-side reorganization. Registries can
+  restructure their holdings without NTT. Thus the cid can become stale. This
+  is why the cid is safe only as a hint.
+
+The manager also validates each holding that the registry reports back. Each
+receiver holding, release input and release change holding must be the
+expected party's own, of this instrument, unlocked, and signed by the
 instrument admin. The first lock deposit, which becomes the pot, gets the
 custody validation too.
 
-**Zero sender fees (lock/unlock).** A lock/unlock deployment
-needs a registry that charges the sender zero fees on a transfer.
-`Release` asserts that the custodian gives up exactly the release amount
-(`SenderOutflowEqualsAmount`). A lock admits a sender fee, because its check
-reads only the custodian's new holdings. Thus, on a registry that charges
-the sender a fee, each lock succeeds and each `Release` aborts. The locked
-value then stays in custody with no release path. Canton Coin charges zero
-sender fees in Splice 0.10.2. Release 0.4.17 removed holding fees from
-transfers (CIP-78). Release 0.5.16 set all `AmuletConfig` fees to zero
-(CIP-107). `REDTEAM.md` (N4) records the source references and a LocalNet
-release from an aged pot.
+**Zero sender fees (lock/unlock).** A lock/unlock deployment needs a registry
+that charges the sender zero fees on a transfer. `Release` asserts that the
+custodian gives up exactly the release amount (`SenderOutflowEqualsAmount`). A
+lock admits a sender fee, because its check reads only the new holdings of the
+custodian. Thus, on a registry that charges the sender a fee, each lock
+succeeds and each `Release` aborts. The locked value then stays in custody with
+no release path. Canton Coin charges zero sender fees in Splice 0.10.2. Release
+0.4.17 removed holding fees from transfers (CIP-78). Release 0.5.16 set all
+`AmuletConfig` fees to zero (CIP-107). `REDTEAM.md` (N4) records the source
+references and a LocalNet release from an aged pot.
 
 **Instrument binding (burn/mint exclusivity).** Burn/mint deployments are
-isolated by instrument: a manager only ever mints its own `instrumentId`. That
-is only meaningful if an instrument belongs to at most one deployment, and
-registration is permissionless, so exclusivity has to be enforced, not
-assumed. It cannot be enforced by lookup (no contract keys, so "nobody has
-claimed this instrument yet" is not an on-ledger-checkable fact), and a
-claimed-instruments set on the root would grow without bound. Instead the
-binding lives in the instrument's identity: `RegisterManager` requires
-`instrumentId.id == nttInstrumentIdFor admin nonce`, a hash commitment to the
-registering admin. A CIP-0056 instrument id is fixed at creation, so whoever
-creates the instrument decides, once and forever, which admin can bind a
-manager to it. This is the role EVM NTT's `setMinter` pointer plays, attached
-to the immutable instrument identity instead of a mutable token field
-(`TestNtt:testBurnMintInstrumentIsExclusiveToItsAdmin`). Two consequences: the
-admin party must be durable (the binding cannot be re-pointed; recovery from a
-lost admin party means a new instrument and a holder migration), and the
-instrument must be created with the binding already in its id, which is a
-deployment-setup requirement documented rather than enforced here.
+isolated by instrument. A manager mints only its own `instrumentId`. This is
+meaningful only if an instrument belongs to at most one deployment.
+Registration is permissionless. Thus the system must enforce exclusivity.
+Lookup cannot enforce it: contract keys do not exist, so "nobody has claimed
+this instrument yet" is not a fact that the ledger can check. A
+claimed-instruments set on the root would grow without bound.
 
-**Synchronous settlement.** Lock and release require the registry's
-`TransferFactory_Transfer` to settle in the same transaction; a `Pending` or
-`Failed` result aborts, so a two-step registry flow can never leave the bridge
-thinking value moved when it did not. Delivering to an arbitrary receiver (the
-custodian on lock, the recipient on unlock) still depends on registry-level
-receiver pre-approval (for example Amulet's own `TransferPreapproval`), which
-is outside NTT's control. One practical upside of admin custody: the lock's
-receiver is the admin itself, which can self-serve that pre-approval; a
-gg-adminned deployment needs it arranged for `nttCustody`, which is part of
-what the quorum takes on by accepting the role.
+Instead, the binding lives in the identity of the instrument. `RegisterManager`
+requires `instrumentId.id == nttInstrumentIdFor admin nonce`, a hash commitment
+to the registering admin. The creation of a CIP-0056 instrument fixes its id. Thus
+the creator of the instrument decides, once and for good, which admin can bind
+a manager to it. This is the role of the `setMinter` pointer of EVM NTT. Here
+it attaches to the immutable instrument identity, not to a mutable token field
+(`TestNtt:testBurnMintInstrumentIsExclusiveToItsAdmin`).
+
+Two consequences follow:
+
+- The admin party must be durable. Nobody can re-point the binding. Recovery
+  from a lost admin party needs a new instrument and a holder migration.
+- The creator must create the instrument with the binding already in its id.
+  This is a deployment-setup need. The code documents it and does not enforce
+  it.
+
+**Synchronous settlement.** Lock and release need the `TransferFactory_Transfer`
+of the registry to settle in the same transaction. A `Pending` or `Failed`
+result aborts. Thus a two-step registry flow never leaves the bridge with a
+false record that value moved.
+
+Delivery to an arbitrary receiver (the custodian on lock, the recipient on
+unlock) still depends on the receiver pre-approval of the registry (for example
+the `TransferPreapproval` of Amulet). This is outside the control of NTT. Admin
+custody has one practical upside: the receiver of the lock is the admin itself.
+The admin can arrange that pre-approval itself. A gg-adminned deployment needs
+the pre-approval arranged for `nttCustody`. The quorum takes this on when it
+accepts the role.
 
 ## Contention and contract churn
 
-The manager itself is consumed by its config choices (`SetPeer`, `SetFactory`,
-and the rare `TransferAdmin`), so a config edit still leaves the manager cid
-stable across ordinary `Transfer` traffic (which is nonconsuming). What
-serializes is:
+Config choices consume the manager itself (`SetPeer`, `SetFactory` and the rare
+`TransferAdmin`). A config edit leaves the manager cid stable across ordinary
+`Transfer` traffic, which is nonconsuming. These operations serialize:
 
-- Publishing, on the transceiver `Emitter` (consumed by every
-  `PublishMessage`, which returns the successor cid to its caller alongside
-  the published message). This is no longer sends-only: `SetPeer` bundles its
-  registration broadcast through the same emitter (see "Accountant
-  broadcasts"), so a peer edit now contends with `Transfer` traffic on the
-  identical contract, not a separate one. `RegisterManager`'s one-shot init
-  broadcast contends the same way, but only once, at registration, and
-  because it forwards the broadcast's returned cid, `RegisterManager` itself
-  hands back a live `Emitter` — no re-resolve needed right after registration.
-  A later `SetPeer` (or a racing `Transfer`) still churns the same contract,
-  so anyone holding an older cid re-resolves before its next publish.
-- Lock-mode value movement, on the `LockedLedger` and the custody pot holding
-  (both `Transfer` and `Release` touch them, in the same transactions).
-  Burn/mint deployments have no ledger, so their sends contend only on the
-  emitter and their mints only on the replay trie.
+- Publishing, on the transceiver `Emitter`. Every `PublishMessage` consumes the
+  `Emitter` and returns the successor cid to its caller with the published
+  message.
+  - `SetPeer` bundles its registration broadcast through the same emitter (see
+    "Accountant broadcasts"). Thus a peer edit contends with `Transfer`
+    traffic on the identical contract.
+  - The one-shot init broadcast of `RegisterManager` contends in the same way,
+    but only once, at registration. `RegisterManager` forwards the returned cid
+    of the broadcast. Thus it returns a live `Emitter`, and the caller does not
+    resolve it again after registration.
+  - A later `SetPeer` or a racing `Transfer` churns the same contract. A holder
+    of an older cid resolves it again before its next publish.
+- Lock-mode value movement, on the `LockedLedger` and the custody pot holding.
+  `Transfer` and `Release` both touch them, in the same transactions.
+  Burn/mint deployments have no ledger. Their sends contend only on the emitter.
+  Their mints contend only on the replay trie.
 - VAA consumption, on the covering replay-trie node.
 
-A submission that loses a race re-resolves the fresh cid and retries, the same
-fail-closed pattern the core publish path uses. This is a liveness cost, not a
-correctness one — but it is griefable: a dust-transfer spammer can keep the
-emitter churning fast enough that an urgent peer repoint (say, retiring a
-compromised peer) keeps losing the race, and the admin is not an `Emitter`
-stakeholder, so each retry needs a fresh off-ledger disclosure round-trip.
-The runbook for an urgent peer change is therefore **pause first, then
-`SetPeer`**: `SetPaused` (`admin`-controlled) takes no `CoreState`/`Emitter` at
-all, so it can never lose this race, and once paused `Transfer` aborts
-outright, which stops new contention on the emitter before the peer edit is
-retried.
+A submission that loses a race resolves the fresh cid and retries. The core
+publish path uses the same fail-closed pattern. This is a liveness cost, not a
+correctness cost. It is griefable. A dust-transfer spammer can keep the emitter
+churning fast enough that an urgent peer repoint (for example, to retire a
+compromised peer) keeps losing the race. The admin is not an `Emitter`
+stakeholder. Thus each retry needs a fresh off-ledger disclosure round-trip.
+
+The runbook for an urgent peer change is: **pause first, then `SetPeer`**.
+`SetPaused` (`admin`-controlled) takes no `CoreState` and no `Emitter`. Thus it
+can never lose this race. After `SetPaused`, `Transfer` aborts
+outright. This stops new contention on the emitter before the retry of the peer
+edit.
 
 ## Follow-ups
 
-- Never-opted-in recipients: a pending+claim fallback (mint a pending
-  instruction the recipient later claims) would let delivery proceed before
-  opt-in. Deliberately out of scope for now.
-- Foreign-admin lock/unlock against a real registry: the `Test.TestNtt` mock
-  factory models receiver pre-approval only as a co-signature
+- Never-opted-in recipients: a pending-and-claim fallback would let delivery
+  proceed before opt-in. The fallback mints a pending instruction that the
+  recipient claims later. It is out of scope.
+- Foreign-admin lock/unlock against a real registry: the mock factory of
+  `Test.TestNtt` models receiver pre-approval only as a co-signature
   (`preapprovedReceivers`). `Test.TestRedTeam` runs lock, release,
-  consolidation, and the custody hand-off against an issuer `CoinFactory`
-  with `TransferPreapproval`. A LocalNet run of the `nttCustody` hand-off on
-  Canton Coin is future work.
-- Driving the VAA-gated governance actions (`AcceptAdminTransferByVaa`,
-  `RegisterManagerByVaa`, `SetFactoryByVaa`) from the playground CLI
-  (`vaagen`, `ntt-playground` deploy/accept commands) — playground-only
-  tooling, tracked separately there.
-- A LocalNet integration test driving `RegisterManagerByVaa`/
-  `SetFactoryByVaa` end to end against real, freshly allocated Party ids
-  (`canton/testing/go`): the registration binding is committed to Party text,
-  so the happy path and the non-canonical-factory template-pin are reachable
-  only there, not in Daml Script (see `TestNtt:testRegisterManagerByVaaBindingMismatch`).
-- Inbound rate limits (EVM NTT parity): a governance-set cap on inbound
-  release/mint rate would bound the damage from a compromised peer beyond the
-  `LockedLedger` cap. Not required for isolation, so deferred.
-- Sharding the `LockedLedger` if lock-mode send/release contention ever
+  consolidation and the custody hand-off against an issuer `CoinFactory` with
+  `TransferPreapproval`. A LocalNet run of the `nttCustody` hand-off on Canton
+  Coin is open.
+- Drive the VAA-gated governance actions (`AcceptAdminTransferByVaa`,
+  `RegisterManagerByVaa`, `SetFactoryByVaa`) from the playground CLI (`vaagen`,
+  `ntt-playground` deploy and accept commands). This is playground-only
+  tooling.
+- A LocalNet integration test that drives `RegisterManagerByVaa` and
+  `SetFactoryByVaa` end to end against freshly allocated Party ids
+  (`canton/testing/go`). The registration binding contains Party text.
+  Thus only that test can reach the happy path and the non-canonical-factory
+  template-pin. Daml Script cannot (see
+  `TestNtt:testRegisterManagerByVaaBindingMismatch`).
+- Inbound rate limits (EVM NTT parity): a governance-set cap on the inbound
+  release and mint rate. It would bound the damage from a compromised peer
+  beyond the `LockedLedger` cap. Isolation does not need it. It is open.
+- Sharding of the `LockedLedger`, if lock-mode send and release contention
   matters in practice.
 - The permanent recipient-address binding (see "Recipient binding").
