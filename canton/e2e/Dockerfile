@@ -47,12 +47,14 @@ COPY evm/src evm/src
 COPY evm/script evm/script
 RUN cd evm && forge build
 
-# Canton NTT packages: ntt, then ntt-test (which holds Test.TiltE2E).
-COPY canton/multi-package.yaml canton/multi-package.yaml
+# Canton NTT packages: ntt, then ntt-test (which holds Test.TiltE2E and reads the ntt DAR).
+# canton/multi-package.yaml is not copied: it also lists genesis and genesis-test, which the
+# test does not use, and dpm build --all fails when a listed package is absent.
 COPY canton/dars canton/dars
 COPY canton/ntt canton/ntt
 COPY canton/test canton/test
-RUN cd canton && dpm build --all
+RUN cd canton/ntt && dpm build
+RUN cd canton/test && dpm build
 
 COPY canton/e2e/run.sh canton/e2e/run.sh
 

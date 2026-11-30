@@ -14,6 +14,7 @@ import {
   CantonAddress,
   CantonLedgerError,
   CantonLocalSigner,
+  CantonTokenProviderError,
   CantonUnsignedTransaction,
 } from "@wormhole-foundation/sdk-canton";
 import type {
@@ -259,6 +260,12 @@ export async function cantonSend(
     submitted = await submit(clients, transaction);
   } catch (err) {
     const retry = `Run the same send with --transfer-nonce ${input.transferNonce}: the command id is then the same, and the participant rejects a duplicate.`;
+    // The token provider failed before the request was sent: the result is known, nothing
+    // reached the participant.
+    if (err instanceof CantonTokenProviderError)
+      throw new Error(
+        `Canton command ${commandId} was not submitted (${err.message}). ${retry}`
+      );
     if (isDefiniteLedgerRejection(err))
       throw new Error(
         `Canton submit of command ${commandId} was rejected (${(err as Error).message}). ${retry}`
