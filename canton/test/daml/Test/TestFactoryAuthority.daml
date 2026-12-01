@@ -264,7 +264,7 @@ registerBurnMint gg admin inst factoryCid csId = do
         emitterFeeAllocation = None
         claimFeeAllocation = None
         feeAllocation = None
-  pure ([govDisc, emRegDisc, rrRegDisc, csDisc, claimedRootsNodeDisc], (\(_, mgrCid, emitterCid, _, _) -> (mgrCid, emitterCid)) <$> register)
+  pure ([govDisc, emRegDisc, rrRegDisc, csDisc, claimedRootsNodeDisc], (\(_, managerCid, emitterCid, _, _) -> (managerCid, emitterCid)) <$> register)
 
 -- | Through the real registration: an attacker cannot permissionlessly stand
 -- up a burn/mint deployment, because 'RegisterManager' requires gg to co-sign
@@ -371,7 +371,7 @@ testSetFactoryBurnMintRejectsNonCanonicalFactory = do
   cases <- nonCanonicalFactoryCases gg admin outsider
   forA_ cases \factoryCase -> do
     res <- trySubmit (actAs admin <> actAs gg <> disclose factoryCase.factoryDisc) do
-      exerciseCmd deployment.mgrCid M.SetFactory with
+      exerciseCmd deployment.managerCid M.SetFactory with
         newFactory = M.BurnMintFactoryCid factoryCase.factoryCid
     expectSubmissionRejected factoryCase.expectedRejection res
 

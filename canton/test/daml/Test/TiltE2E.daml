@@ -138,7 +138,7 @@ tiltE2eSetup input = do
         feeAllocation = None
 
   -- The EVM peer. RegisterManager returns the live post-registration transceiver.
-  (mgrCid, _) <- submit (actAs admin <> readAs gg) do
+  (managerCid, _) <- submit (actAs admin <> readAs gg) do
     exerciseCmd registeredMgrCid SetPeer with
       chainId = input.peerChainId
       peer = Peer with
@@ -155,7 +155,7 @@ tiltE2eSetup input = do
   _ <- submit recipient do
     createCmd DepositPreapproval with owner = recipient, instrumentId
 
-  Some mgr <- queryContractId gg mgrCid
+  Some mgr <- queryContractId gg managerCid
   emitter <- snd . fromSome <$> queryEmitter gg mgr.transceiverEmitterId
   pure E2eSetupOutput with
     parties = E2eParties with guardianGovernance = gg, admin, recipient
@@ -181,11 +181,11 @@ tiltE2eReceive input = do
       -- the referenced contracts, which a production relayer gets through
       -- disclosures.
       asExecutor = actAs p.recipient <> readAs gg <> readAs p.admin
-  (mgrCid, mgr) <- liveManager gg
+  (managerCid, mgr) <- liveManager gg
   csId <- liveCoreState gg
   [(preCid, _)] <- query @DepositPreapproval p.recipient
   let digest = (parseVAA vaaBytes).hash
-      mintWith nodeCid = exerciseCmd mgrCid Mint with
+      mintWith nodeCid = exerciseCmd managerCid Mint with
         executor = p.recipient
         coreStateCid = csId
         replayNodeCid = nodeCid
@@ -224,13 +224,13 @@ tiltE2eSend : E2eSendInput -> Script E2eSendOutput
 tiltE2eSend input = do
   let p = input.parties
       gg = p.guardianGovernance
-  (mgrCid, mgr) <- liveManager gg
+  (managerCid, mgr) <- liveManager gg
   csId <- liveCoreState gg
   emitterCid <- resolveEmitter gg mgr.transceiverEmitterId
   coins <- coinsOwnedBy gg p.recipient
   before <- coinBalance gg p.recipient
   msg <- submit (actAs p.recipient <> readAs gg <> readAs p.admin) do
-    exerciseCmd mgrCid Transfer with
+    exerciseCmd managerCid Transfer with
       user = p.recipient
       transceiverEmitterCid = emitterCid
       coreStateCid = csId

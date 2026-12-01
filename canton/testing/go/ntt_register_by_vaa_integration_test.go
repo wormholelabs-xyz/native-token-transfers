@@ -53,7 +53,7 @@ type registerByVaaSetup struct {
 
 // registerByVaaResult mirrors Test.TestNtt:RegisterByVaaResult's JSON shape.
 type registerByVaaResult struct {
-	MgrCid         string `json:"mgrCid"`
+	ManagerCid     string `json:"managerCid"`
 	ManagerAddress string `json:"managerAddress"`
 	FactoryEpoch   int    `json:"factoryEpoch"`
 }
@@ -160,7 +160,7 @@ func TestCantonNttRegisterByVaaIntegration(t *testing.T) {
 	require.Len(t, managerAddrBytes, 32, "nttManagerAddressFor must be 32 bytes")
 	var managerAddr32 [32]byte
 	copy(managerAddr32[:], managerAddrBytes)
-	t.Logf("step 2: registered mgrCid=%s managerAddress=%s", result.MgrCid, result.ManagerAddress)
+	t.Logf("step 2: registered managerCid=%s managerAddress=%s", result.ManagerCid, result.ManagerAddress)
 
 	// Step 3: sign a fresh action-3 VAA against the deployment's REAL
 	// managerAddress and relay it through SetFactoryByVaa.
@@ -170,8 +170,8 @@ func TestCantonNttRegisterByVaaIntegration(t *testing.T) {
 	t.Logf("step 3: signed a fresh action-3 VAA (%d bytes) against managerAddress=%s", len(rotateVAA), result.ManagerAddress)
 
 	rotateInputPayload := fmt.Sprintf(
-		`{"admin":%q,"gg":%q,"mgrCid":%q,"coreStateCid":%q,"factoryCid":%q,"vaaBytes":%q}`,
-		setup.Admin, setup.Gg, result.MgrCid, setup.CoreStateCid, setup.FactoryCid,
+		`{"admin":%q,"gg":%q,"managerCid":%q,"coreStateCid":%q,"factoryCid":%q,"vaaBytes":%q}`,
+		setup.Admin, setup.Gg, result.ManagerCid, setup.CoreStateCid, setup.FactoryCid,
 		hex.EncodeToString(rotateVAA),
 	)
 	rotateInputFile := filepath.Join(sandboxDir, "rotate-input.json")
