@@ -1,7 +1,5 @@
--- | A minimal parser-combinator monad for the wire codecs in
--- "Wormhole.Ntt.Payload". A 'Get' walks a 'HexBytes' buffer by byte offset
--- (not by hand-computed absolute positions), so a decoder built from it reads
--- as a sequence of fields in wire order.
+-- | Minimal parser monad for the wire codecs in "Wormhole.Ntt.Payload"; walks a
+-- 'HexBytes' buffer by byte offset.
 module Wormhole.Ntt.Get
   ( Get
   , runGet
@@ -17,87 +15,72 @@ module Wormhole.Ntt.Get
 
 import Wormhole.Core.Bytes
 
--- | A parser over a 'HexBytes' buffer: given the buffer and the current byte
--- offset, either fails with a message or returns a value together with the
--- offset just past what it consumed. The buffer itself is threaded unchanged
--- through every step; only the offset advances, so every primitive can report
--- a failure position without re-slicing.
+-- | Parser over a 'HexBytes' buffer: buffer and offset in, failure message or
+-- value and next offset out. Only the offset advances.
 newtype Get a = Get (HexBytes -> Int -> Either Text (a, Int))
 
 instance Functor Get where
-  fmap f (Get g) = Get $ \b o -> case g b o of
-    Left e -> Left e
-    Right (a, o') -> Right (f a, o')
+  fmap f (Get parse) = Get $ \buffer offset -> case parse buffer offset of
+    Left err -> Left err
+    Right (parsed, nextOffset) -> Right (f parsed, nextOffset)
 
 instance Applicative Get where
-  pure a = Get $ \_ o -> Right (a, o)
-  Get gf <*> Get ga = Get $ \b o -> case gf b o of
-    Left e -> Left e
-    Right (f, o') -> case ga b o' of
-      Left e -> Left e
-      Right (a, o'') -> Right (f a, o'')
+  pure parsed = Get $ \_ offset -> Right (parsed, offset)
+  Get parseFn <*> Get parseArg = Get $ \buffer offset -> case parseFn buffer offset of
+    Left err -> Left err
+    Right (f, offsetAfterFn) -> case parseArg buffer offsetAfterFn of
+      Left err -> Left err
+      Right (parsed, offsetAfterArg) -> Right (f parsed, offsetAfterArg)
 
 instance Action Get where
-  Get g >>= f = Get $ \b o -> case g b o of
-    Left e -> Left e
-    Right (a, o') -> case f a of
-      Get g' -> g' b o'
+  Get parse >>= next = Get $ \buffer offset -> case parse buffer offset of
+    Left err -> Left err
+    Right (parsed, nextOffset) -> case next parsed of
+      Get parseNext -> parseNext buffer nextOffset
 
--- | Run a parser from offset 0 and require it to consume the buffer exactly:
--- this is the single trailing-bytes check every decoder in
--- "Wormhole.Ntt.Payload" relies on instead of a hand-written length assertion
--- of its own. The buffer can come from the Ledger API, so its type rule runs again.
+-- | Run from offset 0; the parser must consume the buffer exactly. This is the
+-- single trailing-bytes check for every decoder in "Wormhole.Ntt.Payload".
+-- The buffer can come from the Ledger API, so its type rule runs again.
 runGet : Get a -> HexBytes -> Either Text a
-runGet (Get g) b
-  | not (checkHexValueIsWellFormed b) = Left "malformed buffer: not whole bytes of lowercase hex"
-  | otherwise = case g b 0 of
-      Left e -> Left e
-      Right (a, o) ->
-        let total = byteLength b
-        in if o == total
-             then Right a
-             else Left ("length: consumed " <> show o <> " of " <> show total
-               <> " bytes, " <> show (total - o) <> " left over")
+runGet (Get parse) buffer
+  | not (checkHexValueIsWellFormed buffer) = Left "malformed buffer: not whole bytes of lowercase hex"
+  | otherwise = case parse buffer 0 of
+      Left err -> Left err
+      Right (parsed, consumed) ->
+        let total = byteLength buffer
+        in if consumed == total
+             then Right parsed
+             else Left ("length: consumed " <> show consumed <> " of " <> show total
+               <> " bytes, " <> show (total - consumed) <> " left over")
 
--- | Failure is a 'Left', so a parser aborts with 'abort' and the rest of the
--- 'do' block is skipped. Mirrors how the standard library treats
--- @Either Text@, the type this parser threads: 'ActionFail' carries the
--- mechanism (and desugars failing pattern matches in 'do' notation), while
--- 'CanAbort' is the surface callers use.
+-- | Failure is a 'Left'; 'abort' skips the rest of the 'do' block.
 instance ActionFail Get where
   fail msg = Get $ \_ _ -> Left msg
 
 instance CanAbort Get where
   abort = fail
 
--- | Bytes remaining in the buffer from the current offset, without consuming
--- any of them. Lets a parser branch on how much input is left, e.g. to tell
--- an omitted trailing field from a present one.
+-- | Bytes left from the current offset; consumes nothing.
 remainingBytes : Get Int
-remainingBytes = Get $ \b o -> Right (byteLength b - o, o)
+remainingBytes = Get $ \buffer offset -> Right (byteLength buffer - offset, offset)
 
--- | Consume exactly @n@ bytes. The one bounds check every other primitive
--- here goes through.
+-- | Consume exactly @count@ bytes. Single bounds check for all primitives.
 getBytes : Int -> Get HexBytes
-getBytes n = Get $ \b o ->
-  let total = byteLength b
-  in if o + n > total
-       then Left ("getBytes: need " <> show n <> " bytes at offset " <> show o
-         <> ", only " <> show (total - o) <> " left")
-       else Right (sliceBytes o n b, o + n)
+getBytes count = Get $ \buffer offset ->
+  let total = byteLength buffer
+  in if offset + count > total
+       then Left ("getBytes: need " <> show count <> " bytes at offset " <> show offset
+         <> ", only " <> show (total - offset) <> " left")
+       else Right (sliceBytes offset count buffer, offset + count)
 
--- | A 32-byte field as its constrained type: addresses, ids and bindings,
--- the width every fixed-size field in these schemas that is not an integer uses.
+-- | A 32-byte field (address, id, binding) as its constrained type.
 getBytes32As : HexEncodedBytes a => Get a
 getBytes32As = do
   fieldBytes <- getBytes 32
   either abort pure (parseHexBytesAs fieldBytes)
 
--- | The wire integer widths, named after the schema types they read rather
--- than a byte count, so a decoder cannot ask for a width the protocol has no
--- field of. All are big-endian and unsigned on the wire; Daml's 'Int' is a
--- signed 64-bit, so a uint64 at or above 2^63 does not round-trip (see
--- 'Test.TestNttVectors.testAmountUint64Bound').
+-- | Big-endian unsigned wire integers. Daml 'Int' is signed 64-bit, so a uint64
+-- at or above 2^63 does not round-trip ('Test.TestNttVectors.testAmountUint64Bound').
 getUint8 : Get Int
 getUint8 = getUint 1
 
@@ -108,18 +91,16 @@ getUint64 : Get Int
 getUint64 = getUint 8
 
 getUint : Int -> Get Int
-getUint n = bytesToInt <$> getBytes n
+getUint byteCount = bytesToInt <$> getBytes byteCount
 
--- | A length-prefixed field: a uint16 byte length, then that many bytes.
--- Mirrors 'Wormhole.Ntt.Payload.encodeLengthPrefixed'.
+-- | uint16 byte length, then that many bytes; inverse of
+-- 'Wormhole.Ntt.Payload.encodeLengthPrefixed'.
 getLengthPrefixed : Get HexBytes
 getLengthPrefixed = do
-  len <- getUint16
-  getBytes len
+  fieldByteLength <- getUint16
+  getBytes fieldByteLength
 
--- | Consume a fixed leading tag and require it to match. Sized from @expected@
--- itself, so a schema's prefix width is stated once, where the prefix is
--- defined.
+-- | Consume a fixed leading tag and require a match; width comes from @expected@.
 assertPrefix : HexBytes -> Get ()
 assertPrefix expected = do
   actual <- getBytes (byteLength expected)

@@ -1,26 +1,21 @@
--- | Genesis of one Wormhole deployment on Canton. The operator offers every
--- genesis parameter in a 'WormholeGenesisOffer'. guardianGovernance (gg) and
--- the two custody parties accept it once with 'AcceptGenesis'. That one
--- transaction creates the 'CoreState', the 'EmitterRegistry', the
--- 'ReplayRootRegistry' and the 'NttGovernance' root. A first genesis also
--- creates the gg 'CoinFactory' and the root of the gg claimed-roots tree.
+-- | Genesis of one Wormhole deployment on Canton. The operator offers every parameter
+-- in a 'WormholeGenesisOffer'; guardianGovernance (gg) and the two custody parties
+-- accept once with 'AcceptGenesis', which creates the 'CoreState', 'EmitterRegistry',
+-- 'ReplayRootRegistry' and 'NttGovernance' root. A first genesis also creates the gg
+-- 'CoinFactory' and the root of the gg claimed-roots tree.
 --
--- SECURITY: 'AcceptGenesis' is the only code that runs with gg authority
--- outside a VAA path. It creates only the roots, and it checks each one
--- against the agreed parameters.
+-- SECURITY: 'AcceptGenesis' is the only code that runs with gg authority outside a
+-- VAA path. It creates only the roots and checks each against the agreed parameters.
 --
--- A re-genesis ('ReGenesisReplacing') names the earlier 'CoreState',
--- 'EmitterRegistry', 'ReplayRootRegistry' and 'NttGovernance'. 'AcceptGenesis'
--- checks that the parameters equal what the earlier roots imply: the
--- governance replay records, the guardian sets and the next ids. It archives
--- the earlier roots and creates the new roots in the same transaction. Thus
--- one gg has one set of active roots, each earlier governance VAA stays
--- consumed or below the eviction floor, the guardian set index stays, and
--- each new emitter and manager id is above the earlier ones. The new
--- 'NttGovernance' keeps the earlier root identity. The earlier 'CoinFactory'
--- stays active and is the 'CoinFactory' of the new roots: burn/mint managers
--- hold its cid, and one gg has one canonical factory. The gg claimed-roots tree
--- stays active, so each (consumer, namespace) pair claimed before stays claimed.
+-- A re-genesis ('ReGenesisReplacing') names the earlier roots. 'AcceptGenesis' checks
+-- that the parameters equal what they imply (governance replay records, guardian sets,
+-- next ids), archives them and creates the new roots in one transaction. So one gg has
+-- one set of active roots, earlier governance VAAs stay consumed or below the eviction
+-- floor, the guardian set index stays, and new emitter and manager ids exceed the
+-- earlier ones. The new 'NttGovernance' keeps the earlier root identity. The earlier
+-- 'CoinFactory' stays active and is the factory of the new roots: burn/mint managers
+-- hold its cid, and one gg has one canonical factory. The claimed-roots tree stays
+-- active, so each (consumer, namespace) pair claimed before stays claimed.
 module Wormhole.Genesis where
 
 import DA.List (dedup, sort)
@@ -48,7 +43,7 @@ import Wormhole.Ntt.Manager (nttGovernanceRootIdentityFor)
 maxNttManagerId : Int
 maxNttManagerId = 9007199254740991
 
--- | The roots that a re-genesis archives, and the 'CoinFactory' that it keeps.
+-- | Roots a re-genesis archives, and the 'CoinFactory' it keeps.
 data EarlierGenesisRoots = EarlierGenesisRoots with
     coreStateCid          : ContractId CoreState
     emitterRegistryCid    : ContractId EmitterRegistry
@@ -62,7 +57,7 @@ data GenesisKind
   | ReGenesisReplacing EarlierGenesisRoots
   deriving (Eq, Show)
 
--- | Every genesis parameter. Each gg owner compares it with its agreed copy.
+-- | Every genesis parameter; each gg owner compares it with its agreed copy.
 data GenesisParameters = GenesisParameters with
     guardianGovernance         : Party
     feeCustody                 : Party                   -- CoreState feeRecipient
@@ -82,7 +77,7 @@ data GenesisParameters = GenesisParameters with
     genesisKind                : GenesisKind
   deriving (Eq, Show)
 
--- | The contracts that 'AcceptGenesis' creates.
+-- | Contracts 'AcceptGenesis' creates.
 data GenesisRoots = GenesisRoots with
     coreStateCid          : ContractId CoreState
     emitterRegistryCid    : ContractId EmitterRegistry
@@ -92,8 +87,8 @@ data GenesisRoots = GenesisRoots with
     claimedRootsNodeCid   : Optional (ContractId ReplayNode)  -- the claimed-roots tree root; a first genesis only
   deriving (Eq, Show)
 
--- | The guardian set state and the root identity of the new roots: from the
--- parameters at a first genesis, from the earlier roots on a re-genesis.
+-- | Guardian set state and root identity of the new roots: from the parameters at a
+-- first genesis, from the earlier roots on a re-genesis.
 data GenesisLineage = GenesisLineage with
     guardianSets : RegenesisGuardianSets
     rootIdentity : NttGovernanceRootIdentity
@@ -111,6 +106,7 @@ checkGenesisReplayRecordsAreWellFormed parameters =
   checkGovernanceReplayRecordIsWellFormed "core" parameters.coreGovernanceReplayRecord == Right ()
     && checkGovernanceReplayRecordIsWellFormed "NTT" parameters.nttGovernanceReplayRecord == Right ()
 
+-- | Operator's offer of the genesis parameters; gg and the custody parties accept it.
 template WormholeGenesisOffer
   with
     operator   : Party
@@ -120,9 +116,8 @@ template WormholeGenesisOffer
     observer parameters.guardianGovernance, parameters.feeCustody, parameters.nttCustody
     ensure checkGenesisReplayRecordsAreWellFormed parameters
 
-    -- | Creates the roots. Authority: the actors gg, feeCustody and
-    -- nttCustody sign each root and each earlier root that a re-genesis
-    -- archives; the operator signs only this offer, which the choice archives.
+    -- | Create the roots. gg, feeCustody and nttCustody sign each root and archive each
+    -- earlier root; the operator signs only this offer, which the choice archives.
     choice AcceptGenesis : GenesisRoots
       with
         agreedParameters : GenesisParameters
@@ -144,14 +139,14 @@ template WormholeGenesisOffer
         checkGenesisRootsMatchParameters parameters lineage roots
         pure roots
 
+    -- | Operator withdraws the offer.
     choice WithdrawGenesisOffer : ()
       controller operator
       do pure ()
 
--- | Parameter checks that run before the creates, for both genesis kinds. The
--- 'CoreState', registry and 'NttGovernance' preconditions run on each create.
--- The core key precondition binds only without governance history, so the
--- guardian keys are checked here for a re-genesis too.
+-- | Parameter checks before the creates, both genesis kinds. 'CoreState', registry
+-- and 'NttGovernance' preconditions run on each create. The core key precondition
+-- binds only without governance history, so guardian keys are checked here too.
 checkGenesisParametersAreWellFormed : GenesisParameters -> Either Text ()
 checkGenesisParametersAreWellFormed parameters = do
   checkGuardianSetMembersAreWellFormed
@@ -194,8 +189,8 @@ firstGenesisLineageOf parameters genesisTime = GenesisLineage with
     guardianSets = (expectedFirstCoreStateOf parameters).guardianSets
   rootIdentity = nttGovernanceRootIdentityFor parameters.guardianGovernance genesisTime
 
--- | The guardian set state that a re-genesis carries. The parameters name the
--- current set of the earlier root, and each of its guardians has a key.
+-- | Re-genesis guardian set state: the parameters name the earlier root's current
+-- set, and each of its guardians has a key.
 checkGenesisGuardianSetMatchesEarlierRoots : GenesisParameters -> RegenesisGuardianSets -> Either Text ()
 checkGenesisGuardianSetMatchesEarlierRoots parameters regenesisSets = do
   assertMsg "genesis: guardian set index differs from the earlier CoreState"
@@ -208,8 +203,8 @@ checkGenesisGuardianSetMatchesEarlierRoots parameters regenesisSets = do
   assertMsg "genesis: genesis guardians differ from the earlier current guardian set"
     (map guardianSetMemberOfGenesisGuardian parameters.genesisGuardianSet.guardians == currentSet.members)
 
--- | Fetches the earlier roots, checks that the parameters equal what they
--- imply, then archives them. Returns the lineage of the new roots.
+-- | Fetch the earlier roots, check the parameters equal what they imply, archive
+-- them. Returns the lineage of the new roots.
 archiveEarlierRootsMatchingParameters : GenesisParameters -> EarlierGenesisRoots -> Update GenesisLineage
 archiveEarlierRootsMatchingParameters parameters earlierRoots = do
   let gg = parameters.guardianGovernance
@@ -277,7 +272,7 @@ requireEarlierCoinFactoryOf guardianGovernance earlierCoinFactoryCid = do
   assertMsg "genesis: earlier CoinFactory has another admin" (earlierCoinFactory.admin == guardianGovernance)
   pure earlierCoinFactoryCid
 
--- | Creates the core and NTT roots; @coinFactoryCid@ is the gg factory of the roots.
+-- | Create the core and NTT roots; @coinFactoryCid@ is the gg factory of the roots.
 createGenesisRoots : GenesisParameters -> GenesisLineage -> ContractId CoinFactory -> Update GenesisRoots
 createGenesisRoots parameters lineage coinFactoryCid = do
   coreStateCid <- create (expectedCoreStateOf parameters lineage)
@@ -295,7 +290,7 @@ checkSignatoriesAre templateName expectedSignatories actualSignatories =
   assertMsg ("genesis: " <> templateName <> " signatories differ from the parameters")
     (sort (dedup actualSignatories) == sort expectedSignatories)
 
--- | Fetches each created root and checks each field and each signatory list.
+-- | Fetch each created root; check each field and signatory list.
 checkGenesisRootsMatchParameters : GenesisParameters -> GenesisLineage -> GenesisRoots -> Update ()
 checkGenesisRootsMatchParameters parameters lineage roots = do
   let gg = parameters.guardianGovernance

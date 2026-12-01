@@ -1,7 +1,7 @@
 import { CORE_PACKAGE_ID } from "@wormhole-foundation/sdk-canton";
 import type { NttAnchorPolicy, NttFlow } from "../src/index.js";
 import {
-  NTT_PACKAGE_ID_0_7_0,
+  NTT_PACKAGE_ID,
   NttAnchorError,
   flowCoreState,
   parseFlowResponse,
@@ -17,7 +17,7 @@ function policyOf(deployment: "burning" | "locking"): NttAnchorPolicy {
     guardianGovernance: SETUP.guardianGovernance,
     managerAddress: SETUP[deployment].managerAddress,
     reserveCustodian: SETUP[deployment].reserveCustodian,
-    nttPackageIds: [NTT_PACKAGE_ID_0_7_0],
+    nttPackageIds: [NTT_PACKAGE_ID],
     corePackageIds: [CORE_PACKAGE_ID],
     instrument: {
       admin: SETUP[deployment].instrumentAdmin,
@@ -112,7 +112,7 @@ describe("layer 1: pinned package ids", () => {
         ...policyOf("burning"),
         nttPackageIds: ["ab".repeat(32)],
       })
-    ).toThrow(/layer 1: NttManager .* has package 6e79a59d.*; pinned: abab/);
+    ).toThrow(/layer 1: NttManager .* has package 58d6e183.*; pinned: abab/);
   });
 
   it("refuses a core contract of another core package", () => {

@@ -1287,7 +1287,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       proposal.contract,
       NTT_CHOICES.AcceptAdminTransfer,
       acceptAdminTransferArgument({
-        mgrCid: roleContractId(flow, FLOW_ROLES.NttManager),
+        managerCid: roleContractId(flow, FLOW_ROLES.NttManager),
         ...(ledgerCid !== undefined ? { ledgerCid } : {}),
         vettedFactory: manager.factory,
       }),

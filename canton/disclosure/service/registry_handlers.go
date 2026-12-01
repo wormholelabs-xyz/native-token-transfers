@@ -22,15 +22,15 @@ const (
 	registryParamPageToken = "pageToken"
 )
 
-func (s *server) mountRegistryRoutes() {
-	s.mux.HandleFunc("GET /registry/metadata/v1/info", s.handleRegistryInfo)
-	s.mux.HandleFunc("GET /registry/metadata/v1/instruments", s.handleListInstruments)
-	s.mux.HandleFunc("GET /registry/metadata/v1/instruments/{instrumentId}", s.handleGetInstrument)
-	s.mux.HandleFunc("POST /registry/transfer-instruction/v1/transfer-factory", s.handleTransferFactory)
-	s.mux.HandleFunc("POST /registry/transfer-instruction/v1/{transferInstructionId}/choice-contexts/{choice}", s.handleTransferInstructionChoiceContext)
-	s.mux.HandleFunc("POST /registry/allocation-instruction/v1/allocation-factory", s.handleAllocationFactory)
-	s.mux.HandleFunc("POST /registry/allocations/v1/{allocationId}/choice-contexts/{choice}", s.handleAllocationChoiceContext)
-	s.mux.HandleFunc("/registry/", s.handleRegistryUnknownPath)
+func (srv *server) mountRegistryRoutes() {
+	srv.mux.HandleFunc("GET /registry/metadata/v1/info", srv.handleRegistryInfo)
+	srv.mux.HandleFunc("GET /registry/metadata/v1/instruments", srv.handleListInstruments)
+	srv.mux.HandleFunc("GET /registry/metadata/v1/instruments/{instrumentId}", srv.handleGetInstrument)
+	srv.mux.HandleFunc("POST /registry/transfer-instruction/v1/transfer-factory", srv.handleTransferFactory)
+	srv.mux.HandleFunc("POST /registry/transfer-instruction/v1/{transferInstructionId}/choice-contexts/{choice}", srv.handleTransferInstructionChoiceContext)
+	srv.mux.HandleFunc("POST /registry/allocation-instruction/v1/allocation-factory", srv.handleAllocationFactory)
+	srv.mux.HandleFunc("POST /registry/allocations/v1/{allocationId}/choice-contexts/{choice}", srv.handleAllocationChoiceContext)
+	srv.mux.HandleFunc("/registry/", srv.handleRegistryUnknownPath)
 }
 
 // ---------------------------------------------------------------------------
@@ -42,7 +42,7 @@ func (s *server) mountRegistryRoutes() {
 // id; the detail goes to the log only.
 //
 // SECURITY: err can hold upstream bodies, URLs, IP addresses, and file paths. Only the log sees a 5xx err.
-func (s *server) writeRegistryError(w http.ResponseWriter, r *http.Request, err error) {
+func (srv *server) writeRegistryError(w http.ResponseWriter, r *http.Request, err error) {
 	requestID := newRequestID()
 	w.Header().Set("X-Request-Id", requestID)
 	var flowErr *flowError
@@ -54,7 +54,7 @@ func (s *server) writeRegistryError(w http.ResponseWriter, r *http.Request, err 
 	if flowErr != nil && flowErr.status >= 500 && flowErr.status <= 599 {
 		status = flowErr.status
 	}
-	s.logger.Printf("disclosure-service: request %s %q: status %d: %q", requestID, r.URL.Path, status, err.Error())
+	srv.logger.Printf("disclosure-service: request %s %q: status %d: %q", requestID, r.URL.Path, status, err.Error())
 	writeJSON(w, status, registryErrorResponse{Error: registryPublicErrorText(status, err, requestID)})
 }
 
@@ -66,8 +66,8 @@ func registryPublicErrorText(status int, err error, requestID string) string {
 	return fmt.Sprintf("disclosure-service: %s; request id %s", publicMessageFor(status, err), requestID)
 }
 
-func (s *server) handleRegistryUnknownPath(w http.ResponseWriter, r *http.Request) {
-	s.writeRegistryError(w, r, newFlowError(http.StatusNotFound, "no registry endpoint %q %q", truncateForError(r.Method), truncateForError(r.URL.Path)))
+func (srv *server) handleRegistryUnknownPath(w http.ResponseWriter, r *http.Request) {
+	srv.writeRegistryError(w, r, newFlowError(http.StatusNotFound, "no registry endpoint %q %q", truncateForError(r.Method), truncateForError(r.URL.Path)))
 }
 
 // ---------------------------------------------------------------------------
@@ -358,20 +358,20 @@ func parseRequestInstrumentID(fieldPrefix string, rawInstrument *requestInstrume
 
 // beginRegistryRequest runs the checks of every registry route: the registry API is on, and the
 // query holds only allowedQueryNames. It writes the error reply when a check fails.
-func (s *server) beginRegistryRequest(w http.ResponseWriter, r *http.Request, allowedQueryNames ...string) (*registryConfig, bool) {
-	if s.registry == nil {
-		s.writeRegistryError(w, r, newFlowError(http.StatusNotFound, "the registry API is off: start the service with --registry-instruments-file"))
+func (srv *server) beginRegistryRequest(w http.ResponseWriter, r *http.Request, allowedQueryNames ...string) (*registryConfig, bool) {
+	if srv.registry == nil {
+		srv.writeRegistryError(w, r, newFlowError(http.StatusNotFound, "the registry API is off: start the service with --registry-instruments-file"))
 		return nil, false
 	}
 	if _, err := checkRegistryQuery(r.URL.RawQuery, allowedQueryNames...); err != nil {
-		s.writeRegistryError(w, r, err)
+		srv.writeRegistryError(w, r, err)
 		return nil, false
 	}
-	return s.registry, true
+	return srv.registry, true
 }
 
-func (s *server) registryLedgerEnd(ctx context.Context) (int64, error) {
-	offset, err := s.acs.LedgerEnd(ctx)
+func (srv *server) registryLedgerEnd(ctx context.Context) (int64, error) {
+	offset, err := srv.acs.LedgerEnd(ctx)
 	if err != nil {
 		return 0, newFlowError(upstreamErrorStatus(err), "ledger-end: %v", err)
 	}
@@ -441,9 +441,9 @@ func checkRegistryChoiceContext(choiceContext registryChoiceContext) error {
 }
 
 // writeRegistryChoiceContext checks choiceContext before the status line, then encodes response.
-func (s *server) writeRegistryChoiceContext(w http.ResponseWriter, r *http.Request, choiceContext registryChoiceContext, response any) {
+func (srv *server) writeRegistryChoiceContext(w http.ResponseWriter, r *http.Request, choiceContext registryChoiceContext, response any) {
 	if err := checkRegistryChoiceContext(choiceContext); err != nil {
-		s.writeRegistryError(w, r, err)
+		srv.writeRegistryError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, response)
@@ -488,8 +488,8 @@ func writeInstrumentsPage(w http.ResponseWriter, instruments []registryInstrumen
 // token-metadata-v1
 // ---------------------------------------------------------------------------
 
-func (s *server) handleRegistryInfo(w http.ResponseWriter, r *http.Request) {
-	registry, ok := s.beginRegistryRequest(w, r)
+func (srv *server) handleRegistryInfo(w http.ResponseWriter, r *http.Request) {
+	registry, ok := srv.beginRegistryRequest(w, r)
 	if !ok {
 		return
 	}
@@ -525,16 +525,16 @@ func instrumentMetadata(instrument registryInstrument, display registryInstrumen
 }
 
 // listedInstruments returns the registry instruments that have display config, in id order.
-func (s *server) listedInstruments(ctx context.Context, registry *registryConfig) ([]registryInstrumentResponse, error) {
-	offset, err := s.registryLedgerEnd(ctx)
+func (srv *server) listedInstruments(ctx context.Context, registry *registryConfig) ([]registryInstrumentResponse, error) {
+	offset, err := srv.registryLedgerEnd(ctx)
 	if err != nil {
 		return nil, err
 	}
-	instruments, err := s.fetchRegistryInstruments(ctx, registry, offset)
+	instruments, err := srv.fetchRegistryInstruments(ctx, registry, offset)
 	if err != nil {
 		return nil, err
 	}
-	supplies, err := s.fetchTotalSuppliesWithinBounds(ctx, registry, offset)
+	supplies, err := srv.fetchTotalSuppliesWithinBounds(ctx, registry, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -542,7 +542,7 @@ func (s *server) listedInstruments(ctx context.Context, registry *registryConfig
 	for _, instrument := range instruments {
 		display, configured := registry.displayByInstrumentID[instrument.id]
 		if !configured {
-			registry.logUnconfiguredOnce(s.logger, instrument.id)
+			registry.logUnconfiguredOnce(srv.logger, instrument.id)
 			continue
 		}
 		listed = append(listed, instrumentMetadata(instrument, display, supplies))
@@ -552,19 +552,19 @@ func (s *server) listedInstruments(ctx context.Context, registry *registryConfig
 
 // handleListInstruments pages by id. pageToken encodes the last id of the previous page; the next
 // page starts at the first id greater than it. Ids stay in order when the set changes.
-func (s *server) handleListInstruments(w http.ResponseWriter, r *http.Request) {
-	registry, ok := s.beginRegistryRequest(w, r, registryParamPageSize, registryParamPageToken)
+func (srv *server) handleListInstruments(w http.ResponseWriter, r *http.Request) {
+	registry, ok := srv.beginRegistryRequest(w, r, registryParamPageSize, registryParamPageToken)
 	if !ok {
 		return
 	}
 	request, err := parseListInstrumentsRequest(r.URL.RawQuery)
 	if err != nil {
-		s.writeRegistryError(w, r, err)
+		srv.writeRegistryError(w, r, err)
 		return
 	}
-	listed, err := s.listedInstruments(r.Context(), registry)
+	listed, err := srv.listedInstruments(r.Context(), registry)
 	if err != nil {
-		s.writeRegistryError(w, r, err)
+		srv.writeRegistryError(w, r, err)
 		return
 	}
 	start := 0
@@ -579,34 +579,34 @@ func (s *server) handleListInstruments(w http.ResponseWriter, r *http.Request) {
 	writeInstrumentsPage(w, listed[start:end], nextPageToken)
 }
 
-func (s *server) handleGetInstrument(w http.ResponseWriter, r *http.Request) {
-	registry, ok := s.beginRegistryRequest(w, r)
+func (srv *server) handleGetInstrument(w http.ResponseWriter, r *http.Request) {
+	registry, ok := srv.beginRegistryRequest(w, r)
 	if !ok {
 		return
 	}
 	instrumentID := r.PathValue("instrumentId")
 	if err := checkRegistryIdentifier("instrumentId", instrumentID); err != nil {
-		s.writeRegistryError(w, r, newFlowError(http.StatusNotFound, "no instrument %q in this registry", truncateForError(instrumentID)))
+		srv.writeRegistryError(w, r, newFlowError(http.StatusNotFound, "no instrument %q in this registry", truncateForError(instrumentID)))
 		return
 	}
 	display, configured := registry.displayByInstrumentID[instrumentID]
 	if !configured {
-		s.writeRegistryError(w, r, newFlowError(http.StatusNotFound, "no instrument %q in this registry", truncateForError(instrumentID)))
+		srv.writeRegistryError(w, r, newFlowError(http.StatusNotFound, "no instrument %q in this registry", truncateForError(instrumentID)))
 		return
 	}
-	offset, err := s.registryLedgerEnd(r.Context())
+	offset, err := srv.registryLedgerEnd(r.Context())
 	if err != nil {
-		s.writeRegistryError(w, r, err)
+		srv.writeRegistryError(w, r, err)
 		return
 	}
-	instrument, err := s.findRegistryInstrument(r.Context(), registry, instrumentID, offset)
+	instrument, err := srv.findRegistryInstrument(r.Context(), registry, instrumentID, offset)
 	if err != nil {
-		s.writeRegistryError(w, r, err)
+		srv.writeRegistryError(w, r, err)
 		return
 	}
-	supplies, err := s.fetchTotalSuppliesWithinBounds(r.Context(), registry, offset)
+	supplies, err := srv.fetchTotalSuppliesWithinBounds(r.Context(), registry, offset)
 	if err != nil {
-		s.writeRegistryError(w, r, err)
+		srv.writeRegistryError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, instrumentMetadata(instrument, display, supplies))
@@ -616,28 +616,28 @@ func (s *server) handleGetInstrument(w http.ResponseWriter, r *http.Request) {
 // transfer-instruction-v1
 // ---------------------------------------------------------------------------
 
-func (s *server) handleTransferFactory(w http.ResponseWriter, r *http.Request) {
-	registry, ok := s.beginRegistryRequest(w, r)
+func (srv *server) handleTransferFactory(w http.ResponseWriter, r *http.Request) {
+	registry, ok := srv.beginRegistryRequest(w, r)
 	if !ok {
 		return
 	}
 	var arguments transferFactoryChoiceArguments
 	request, err := parseFactoryRequest(w, r, &arguments)
 	if err != nil {
-		s.writeRegistryError(w, r, err)
+		srv.writeRegistryError(w, r, err)
 		return
 	}
 	transfer, err := checkTransferFactoryChoiceArguments(arguments)
 	if err != nil {
-		s.writeRegistryError(w, r, err)
+		srv.writeRegistryError(w, r, err)
 		return
 	}
-	response, err := s.assembleTransferFactory(r.Context(), registry, transfer, request.ExcludeDebugFields)
+	response, err := srv.assembleTransferFactory(r.Context(), registry, transfer, request.ExcludeDebugFields)
 	if err != nil {
-		s.writeRegistryError(w, r, err)
+		srv.writeRegistryError(w, r, err)
 		return
 	}
-	s.writeRegistryChoiceContext(w, r, response.ChoiceContext, response)
+	srv.writeRegistryChoiceContext(w, r, response.ChoiceContext, response)
 }
 
 // assembleTransferFactory mirrors TransferFactory_Transfer (CoinFactory.daml:56-77) and
@@ -646,19 +646,19 @@ func (s *server) handleTransferFactory(w http.ResponseWriter, r *http.Request) {
 // SECURITY: offer is the fallback when no usable preapproval is known. With no preapproval value,
 // lookupTransferPreapprovalCid gives None (CoinTransfer.daml:20-24), and the factory creates a
 // CoinTransferInstruction for the receiver (CoinTransfer.daml:168, CoinFactory.daml:69-77).
-func (s *server) assembleTransferFactory(ctx context.Context, registry *registryConfig, transfer requestedTransfer, excludeDebugFields bool) (*transferFactoryWithChoiceContext, error) {
+func (srv *server) assembleTransferFactory(ctx context.Context, registry *registryConfig, transfer requestedTransfer, excludeDebugFields bool) (*transferFactoryWithChoiceContext, error) {
 	if err := checkInstrumentOfRegistry(transfer.expectedAdmin, transfer.instrument, registry.adminParty); err != nil {
 		return nil, err
 	}
-	offset, err := s.registryLedgerEnd(ctx)
+	offset, err := srv.registryLedgerEnd(ctx)
 	if err != nil {
 		return nil, err
 	}
-	instrument, err := s.findRegistryInstrument(ctx, registry, transfer.instrument.Id, offset)
+	instrument, err := srv.findRegistryInstrument(ctx, registry, transfer.instrument.Id, offset)
 	if err != nil {
 		return nil, err
 	}
-	factory, err := s.fetchCanonicalFactory(ctx, registry, instrument)
+	factory, err := srv.fetchCanonicalFactory(ctx, registry, instrument)
 	if err != nil {
 		return nil, err
 	}
@@ -670,12 +670,12 @@ func (s *server) assembleTransferFactory(ctx context.Context, registry *registry
 		response.TransferKind = transferKindSelf
 		return response, nil
 	}
-	preapproval, found, err := s.fetchReceiverPreapproval(ctx, registry, transfer.receiver, transfer.instrument, offset)
+	preapproval, found, err := srv.fetchReceiverPreapproval(ctx, registry, transfer.receiver, transfer.instrument, offset)
 	if err != nil {
 		if !isPreapprovalReadBoundError(err) {
 			return nil, err
 		}
-		s.logger.Printf("disclosure-service: registry: transferKind offer: the TransferPreapproval read stopped at a bound: %q", err.Error())
+		srv.logger.Printf("disclosure-service: registry: transferKind offer: the TransferPreapproval read stopped at a bound: %q", err.Error())
 		response.TransferKind = transferKindOffer
 		return response, nil
 	}
@@ -684,7 +684,7 @@ func (s *server) assembleTransferFactory(ctx context.Context, registry *registry
 		return response, nil
 	}
 	if preapproval.entry.SynchronizerID != factory.entry.SynchronizerID {
-		s.logger.Printf("disclosure-service: registry: transferKind offer: TransferPreapproval %s is on synchronizer %q, the CoinFactory on %q", preapproval.entry.ContractID, preapproval.entry.SynchronizerID, factory.entry.SynchronizerID)
+		srv.logger.Printf("disclosure-service: registry: transferKind offer: TransferPreapproval %s is on synchronizer %q, the CoinFactory on %q", preapproval.entry.ContractID, preapproval.entry.SynchronizerID, factory.entry.SynchronizerID)
 		response.TransferKind = transferKindOffer
 		return response, nil
 	}
@@ -697,38 +697,38 @@ func (s *server) assembleTransferFactory(ctx context.Context, registry *registry
 // handleTransferInstructionChoiceContext serves accept, reject and withdraw for a
 // CoinTransferInstruction. The choice bodies (CoinTransfer.daml:77-88) only create Coins, and
 // each controller is a stakeholder: the context is empty.
-func (s *server) handleTransferInstructionChoiceContext(w http.ResponseWriter, r *http.Request) {
-	registry, ok := s.beginRegistryRequest(w, r)
+func (srv *server) handleTransferInstructionChoiceContext(w http.ResponseWriter, r *http.Request) {
+	registry, ok := srv.beginRegistryRequest(w, r)
 	if !ok {
 		return
 	}
 	choice := r.PathValue("choice")
 	if choice != "accept" && choice != "reject" && choice != "withdraw" {
-		s.writeRegistryError(w, r, newFlowError(http.StatusNotFound, "unknown transfer instruction choice %q", truncateForError(choice)))
+		srv.writeRegistryError(w, r, newFlowError(http.StatusNotFound, "unknown transfer instruction choice %q", truncateForError(choice)))
 		return
 	}
 	instructionID, err := parseContractIDText("transferInstructionId", r.PathValue("transferInstructionId"))
 	if err != nil {
-		s.writeRegistryError(w, r, err)
+		srv.writeRegistryError(w, r, err)
 		return
 	}
 	var request getChoiceContextRequest
 	if err := decodeRegistryRequestObject(w, r, &request); err != nil {
-		s.writeRegistryError(w, r, err)
+		srv.writeRegistryError(w, r, err)
 		return
 	}
-	instruction, err := fetchRegistryContractByID[daCoinTransferInstruction](r.Context(), s, registry, tailCoinTransferInstruction, instructionID)
+	instruction, err := fetchRegistryContractByID[daCoinTransferInstruction](r.Context(), srv, registry, tailCoinTransferInstruction, instructionID)
 	if err != nil {
-		s.writeRegistryError(w, r, err)
+		srv.writeRegistryError(w, r, err)
 		return
 	}
 	if instruction.value.InstrumentId.Admin != registry.adminParty {
-		s.logger.Printf("disclosure-service: registry: 404 for CoinTransferInstruction %q: instrument admin %q", string(instructionID), string(instruction.value.InstrumentId.Admin))
-		s.writeRegistryError(w, r, registryContractNotFound(tailCoinTransferInstruction))
+		srv.logger.Printf("disclosure-service: registry: 404 for CoinTransferInstruction %q: instrument admin %q", string(instructionID), string(instruction.value.InstrumentId.Admin))
+		srv.writeRegistryError(w, r, registryContractNotFound(tailCoinTransferInstruction))
 		return
 	}
 	choiceContext := emptyChoiceContext()
-	s.writeRegistryChoiceContext(w, r, choiceContext, choiceContext)
+	srv.writeRegistryChoiceContext(w, r, choiceContext, choiceContext)
 }
 
 // ---------------------------------------------------------------------------
@@ -737,79 +737,79 @@ func (s *server) handleTransferInstructionChoiceContext(w http.ResponseWriter, r
 
 // handleAllocationFactory mirrors AllocationFactory_Allocate (CoinFactory.daml:87-104): the
 // disclosure set is the CoinFactory, and the context data is empty.
-func (s *server) handleAllocationFactory(w http.ResponseWriter, r *http.Request) {
-	registry, ok := s.beginRegistryRequest(w, r)
+func (srv *server) handleAllocationFactory(w http.ResponseWriter, r *http.Request) {
+	registry, ok := srv.beginRegistryRequest(w, r)
 	if !ok {
 		return
 	}
 	var arguments allocationFactoryChoiceArguments
 	request, err := parseFactoryRequest(w, r, &arguments)
 	if err != nil {
-		s.writeRegistryError(w, r, err)
+		srv.writeRegistryError(w, r, err)
 		return
 	}
 	expectedAdmin, requestedInstrument, err := checkAllocationFactoryChoiceArguments(arguments)
 	if err != nil {
-		s.writeRegistryError(w, r, err)
+		srv.writeRegistryError(w, r, err)
 		return
 	}
 	if err := checkInstrumentOfRegistry(expectedAdmin, requestedInstrument, registry.adminParty); err != nil {
-		s.writeRegistryError(w, r, err)
+		srv.writeRegistryError(w, r, err)
 		return
 	}
-	offset, err := s.registryLedgerEnd(r.Context())
+	offset, err := srv.registryLedgerEnd(r.Context())
 	if err != nil {
-		s.writeRegistryError(w, r, err)
+		srv.writeRegistryError(w, r, err)
 		return
 	}
-	instrument, err := s.findRegistryInstrument(r.Context(), registry, requestedInstrument.Id, offset)
+	instrument, err := srv.findRegistryInstrument(r.Context(), registry, requestedInstrument.Id, offset)
 	if err != nil {
-		s.writeRegistryError(w, r, err)
+		srv.writeRegistryError(w, r, err)
 		return
 	}
-	factory, err := s.fetchCanonicalFactory(r.Context(), registry, instrument)
+	factory, err := srv.fetchCanonicalFactory(r.Context(), registry, instrument)
 	if err != nil {
-		s.writeRegistryError(w, r, err)
+		srv.writeRegistryError(w, r, err)
 		return
 	}
 	response := allocationFactoryWithChoiceContext{FactoryID: factory.entry.ContractID, ChoiceContext: emptyChoiceContext()}
 	response.ChoiceContext.DisclosedContracts = append(response.ChoiceContext.DisclosedContracts, registryDisclosure(factory.entry, request.ExcludeDebugFields))
-	s.writeRegistryChoiceContext(w, r, response.ChoiceContext, response)
+	srv.writeRegistryChoiceContext(w, r, response.ChoiceContext, response)
 }
 
 // handleAllocationChoiceContext serves execute-transfer, withdraw and cancel for a CoinAllocation.
 // The choice bodies (CoinAllocation.daml:22-36) only create Coins, and each controller is a
 // stakeholder: the context is empty.
-func (s *server) handleAllocationChoiceContext(w http.ResponseWriter, r *http.Request) {
-	registry, ok := s.beginRegistryRequest(w, r)
+func (srv *server) handleAllocationChoiceContext(w http.ResponseWriter, r *http.Request) {
+	registry, ok := srv.beginRegistryRequest(w, r)
 	if !ok {
 		return
 	}
 	choice := r.PathValue("choice")
 	if choice != "execute-transfer" && choice != "withdraw" && choice != "cancel" {
-		s.writeRegistryError(w, r, newFlowError(http.StatusNotFound, "unknown allocation choice %q", truncateForError(choice)))
+		srv.writeRegistryError(w, r, newFlowError(http.StatusNotFound, "unknown allocation choice %q", truncateForError(choice)))
 		return
 	}
 	allocationID, err := parseContractIDText("allocationId", r.PathValue("allocationId"))
 	if err != nil {
-		s.writeRegistryError(w, r, err)
+		srv.writeRegistryError(w, r, err)
 		return
 	}
 	var request getChoiceContextRequest
 	if err := decodeRegistryRequestObject(w, r, &request); err != nil {
-		s.writeRegistryError(w, r, err)
+		srv.writeRegistryError(w, r, err)
 		return
 	}
-	allocation, err := fetchRegistryContractByID[daCoinAllocation](r.Context(), s, registry, tailCoinAllocation, allocationID)
+	allocation, err := fetchRegistryContractByID[daCoinAllocation](r.Context(), srv, registry, tailCoinAllocation, allocationID)
 	if err != nil {
-		s.writeRegistryError(w, r, err)
+		srv.writeRegistryError(w, r, err)
 		return
 	}
 	if allocation.value.Allocation.TransferLeg.InstrumentId.Admin != registry.adminParty {
-		s.logger.Printf("disclosure-service: registry: 404 for CoinAllocation %q: instrument admin %q", string(allocationID), string(allocation.value.Allocation.TransferLeg.InstrumentId.Admin))
-		s.writeRegistryError(w, r, registryContractNotFound(tailCoinAllocation))
+		srv.logger.Printf("disclosure-service: registry: 404 for CoinAllocation %q: instrument admin %q", string(allocationID), string(allocation.value.Allocation.TransferLeg.InstrumentId.Admin))
+		srv.writeRegistryError(w, r, registryContractNotFound(tailCoinAllocation))
 		return
 	}
 	choiceContext := emptyChoiceContext()
-	s.writeRegistryChoiceContext(w, r, choiceContext, choiceContext)
+	srv.writeRegistryChoiceContext(w, r, choiceContext, choiceContext)
 }

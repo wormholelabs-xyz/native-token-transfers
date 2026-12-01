@@ -721,7 +721,7 @@ export function adminTransferProposalArgument(
 }
 
 export interface AcceptAdminTransferArgumentInput {
-  mgrCid: string;
+  managerCid: string;
   /** The deployment's LockedLedger; lock/unlock only */
   ledgerCid?: string;
   /** The committed factory the new admin vetted; it must equal the manager's */
@@ -733,7 +733,7 @@ export function acceptAdminTransferArgument(
   input: AcceptAdminTransferArgumentInput
 ): DamlJson {
   return {
-    mgrCid: encodeContractId(input.mgrCid),
+    managerCid: encodeContractId(input.managerCid),
     ledgerCid:
       input.ledgerCid === undefined ? null : encodeContractId(input.ledgerCid),
     vettedFactory: {

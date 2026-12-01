@@ -331,10 +331,10 @@ testNttCodec = do
         transceiverPayload = mempty
   decodeWormholeTransceiverMessage (encodeWormholeTransceiverMessage wm) === wm
 
-  let t = trimAmount 1234567890123456789 18
+  let t = trimToWireDecimals 1234567890123456789 18
   t.decimals === 8
   t.amount === 123456789
-  untrimAmount t 18 === 1234567890000000000
+  untrimToDecimals t 18 === 1234567890000000000
 
   -- Inbound conversion: exact at matching decimals, truncating below them.
   untrimToDecimal (TrimmedAmount with decimals = 8, amount = 1000000) 8 === 0.01
@@ -2243,7 +2243,7 @@ testTransferAdminProposeAccept = do
   submit alice do exerciseCmd retracted RetractAdminTransfer
   submitMustFail gg do
     exerciseCmd retracted AcceptAdminTransfer with
-      mgrCid = d.mgrCid
+      managerCid = d.mgrCid
       ledgerCid = Some lcid
       vettedFactory = d.factory
       extraArgs = emptyExtraArgs
@@ -2254,7 +2254,7 @@ testTransferAdminProposeAccept = do
       admin = alice, newAdmin = gg, managerAddress = mgr.managerAddress
   (mgrCid, _) <- submit gg do
     exerciseCmd propCid AcceptAdminTransfer with
-      mgrCid = d.mgrCid
+      managerCid = d.mgrCid
       ledgerCid = Some lcid
       vettedFactory = d.factory
       extraArgs = emptyExtraArgs
@@ -2270,7 +2270,7 @@ testTransferAdminProposeAccept = do
       admin = alice, newAdmin = gg, managerAddress = mgr.managerAddress
   res <- trySubmit gg do
     exerciseCmd stale AcceptAdminTransfer with
-      mgrCid
+      managerCid = mgrCid
       ledgerCid = None
       vettedFactory = d.factory
       extraArgs = emptyExtraArgs

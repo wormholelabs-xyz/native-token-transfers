@@ -315,8 +315,8 @@ Submit `Transfer` with each value below. Each transfer locks the value and publi
 
 `Transfer` asserts these conditions before it moves value:
 
-1. `isUint8 consistencyLevel`
-2. `isUint32 nonce`
+1. `checkFitsUint8 consistencyLevel`
+2. `checkFitsUint32 nonce`
 3. `checkHexValueIsWellFormed recipientAddress`. `recipientAddress` is a `UniversalAddress`: exactly 64 lowercase hex characters.
 4. `not (isZeroAddress recipientAddress)`
 

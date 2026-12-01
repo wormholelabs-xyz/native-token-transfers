@@ -24,8 +24,8 @@ var registryTemplateByTail = map[string]string{
 //
 // SECURITY: gg is a stakeholder of each registry template (NttManager, CoinFactory, Coin,
 // CoinTransferInstruction, CoinAllocation as signatory; TransferPreapproval as observer).
-func (s *server) registryReaderParties(registry *registryConfig) []partyID {
-	guardianGovernance := s.opts.readerParties.guardianGovernance
+func (srv *server) registryReaderParties(registry *registryConfig) []partyID {
+	guardianGovernance := srv.opts.readerParties.guardianGovernance
 	if guardianGovernance == "" {
 		panic("disclosure-service: the registry API runs without a guardianGovernance party")
 	}
@@ -44,9 +44,9 @@ func registryQualifiedTemplate(tail string) string {
 }
 
 // registryQuery reads tail as the registry admin, filtered by fieldMatches before maxMatches.
-func (s *server) registryQuery(registry *registryConfig, tail string, offset int64, maxMatches int, fieldMatches ...createArgumentFieldMatch) activeContractsQuery {
+func (srv *server) registryQuery(registry *registryConfig, tail string, offset int64, maxMatches int, fieldMatches ...createArgumentFieldMatch) activeContractsQuery {
 	return activeContractsQuery{
-		readerParties:  s.registryReaderParties(registry),
+		readerParties:  srv.registryReaderParties(registry),
 		template:       registryQualifiedTemplate(tail),
 		activeAtOffset: offset,
 		fieldMatches:   fieldMatches,
@@ -73,9 +73,9 @@ type registryInstrument struct {
 
 // fetchRegistryInstruments lists the registry instruments, sorted by id. The query is the same
 // for each request at one offset, so the cache serves repeats.
-func (s *server) fetchRegistryInstruments(ctx context.Context, registry *registryConfig, offset int64) ([]registryInstrument, error) {
-	query := s.registryQuery(registry, tailNttManager, offset, s.maxContracts, registryInstrumentFieldMatches(registry)...)
-	managers, err := fetchDecodedQuery[daNttManager](ctx, s, query)
+func (srv *server) fetchRegistryInstruments(ctx context.Context, registry *registryConfig, offset int64) ([]registryInstrument, error) {
+	query := srv.registryQuery(registry, tailNttManager, offset, srv.maxContracts, registryInstrumentFieldMatches(registry)...)
+	managers, err := fetchDecodedQuery[daNttManager](ctx, srv, query)
 	if err != nil {
 		return nil, err
 	}
@@ -126,8 +126,8 @@ func (s *server) fetchRegistryInstruments(ctx context.Context, registry *registr
 }
 
 // findRegistryInstrument selects instrumentID from the registry instruments.
-func (s *server) findRegistryInstrument(ctx context.Context, registry *registryConfig, instrumentID string, offset int64) (registryInstrument, error) {
-	instruments, err := s.fetchRegistryInstruments(ctx, registry, offset)
+func (srv *server) findRegistryInstrument(ctx context.Context, registry *registryConfig, instrumentID string, offset int64) (registryInstrument, error) {
+	instruments, err := srv.fetchRegistryInstruments(ctx, registry, offset)
 	if err != nil {
 		return registryInstrument{}, err
 	}
@@ -141,10 +141,10 @@ func (s *server) findRegistryInstrument(ctx context.Context, registry *registryC
 
 // fetchTotalSupplies sums the active Coin amounts of the registry admin's instruments by id. The
 // read keeps only the sums and its read time.
-func (s *server) fetchTotalSupplies(ctx context.Context, registry *registryConfig, offset int64) (amountTotalsRead, error) {
+func (srv *server) fetchTotalSupplies(ctx context.Context, registry *registryConfig, offset int64) (amountTotalsRead, error) {
 	query := amountTotalsQuery{
 		contracts: activeContractsQuery{
-			readerParties:  s.registryReaderParties(registry),
+			readerParties:  srv.registryReaderParties(registry),
 			template:       registryQualifiedTemplate(tailCoin),
 			activeAtOffset: offset,
 			fieldMatches:   []createArgumentFieldMatch{partyFieldMatch(registry.adminParty, "instrumentId", "admin")},
@@ -153,7 +153,7 @@ func (s *server) fetchTotalSupplies(ctx context.Context, registry *registryConfi
 		amountFieldPath: []string{"amount"},
 		maxGroups:       maxRegistryInstruments,
 	}
-	totals, err := s.acs.ActiveContractAmountTotals(ctx, query)
+	totals, err := srv.acs.ActiveContractAmountTotals(ctx, query)
 	if err != nil {
 		return amountTotalsRead{}, &flowError{status: upstreamErrorStatus(err), msg: fmt.Sprintf("disclosure-service: Coin totals: %v", err), cause: err}
 	}
@@ -190,15 +190,15 @@ func isPreapprovalReadBoundError(err error) bool {
 
 // fetchTotalSuppliesWithinBounds is fetchTotalSupplies. A read that stops at a bound gives
 // unavailable totals and one log line. Any other error fails the request.
-func (s *server) fetchTotalSuppliesWithinBounds(ctx context.Context, registry *registryConfig, offset int64) (registrySupplyTotals, error) {
-	read, err := s.fetchTotalSupplies(ctx, registry, offset)
+func (srv *server) fetchTotalSuppliesWithinBounds(ctx context.Context, registry *registryConfig, offset int64) (registrySupplyTotals, error) {
+	read, err := srv.fetchTotalSupplies(ctx, registry, offset)
 	if err == nil {
 		return registrySupplyTotals{read: read, available: true}, nil
 	}
 	if !isCoinTotalsReadBoundError(err) {
 		return registrySupplyTotals{}, err
 	}
-	s.logger.Printf("disclosure-service: registry: totalSupply omitted: the Coin read stopped at a bound: %q", err.Error())
+	srv.logger.Printf("disclosure-service: registry: totalSupply omitted: the Coin read stopped at a bound: %q", err.Error())
 	return registrySupplyTotals{available: false}, nil
 }
 
@@ -211,8 +211,8 @@ func registryContractNotFound(tail string) error {
 // fetchRegistryContractByID reads contractID as the registry admin. A contract the admin cannot
 // see, an archived contract, and a contract of another package or template are each a 404 with
 // one text.
-func fetchRegistryContractByID[T any](ctx context.Context, s *server, registry *registryConfig, tail string, wantContractID contractID) (decodedEntry[T], error) {
-	entry, found, err := s.acs.ActiveContractByID(ctx, s.registryReaderParties(registry), wantContractID)
+func fetchRegistryContractByID[T any](ctx context.Context, srv *server, registry *registryConfig, tail string, wantContractID contractID) (decodedEntry[T], error) {
+	entry, found, err := srv.acs.ActiveContractByID(ctx, srv.registryReaderParties(registry), wantContractID)
 	if err != nil {
 		return decodedEntry[T]{}, &flowError{status: upstreamErrorStatus(err), msg: fmt.Sprintf("disclosure-service: read %s %s: %v", tail, wantContractID, err), cause: err}
 	}
@@ -220,7 +220,7 @@ func fetchRegistryContractByID[T any](ctx context.Context, s *server, registry *
 		return decodedEntry[T]{}, registryContractNotFound(tail)
 	}
 	if err := checkUpstreamTemplate(registryQualifiedTemplate(tail), entry.PackageName, entry.TemplateID); err != nil {
-		s.logger.Printf("disclosure-service: registry: 404 for %s %q: %q", templateTail(tail), string(wantContractID), err.Error())
+		srv.logger.Printf("disclosure-service: registry: 404 for %s %q: %q", templateTail(tail), string(wantContractID), err.Error())
 		return decodedEntry[T]{}, registryContractNotFound(tail)
 	}
 	if contractID(entry.ContractID) != wantContractID {
@@ -235,8 +235,8 @@ func fetchRegistryContractByID[T any](ctx context.Context, s *server, registry *
 
 // fetchCanonicalFactory reads the CoinFactory that the instrument's NttManager commits, by
 // contract id, and checks that the registry admin administers it.
-func (s *server) fetchCanonicalFactory(ctx context.Context, registry *registryConfig, instrument registryInstrument) (decodedEntry[daCoinFactory], error) {
-	factory, err := fetchRegistryContractByID[daCoinFactory](ctx, s, registry, tailCoinFactory, instrument.factoryCid)
+func (srv *server) fetchCanonicalFactory(ctx context.Context, registry *registryConfig, instrument registryInstrument) (decodedEntry[daCoinFactory], error) {
+	factory, err := fetchRegistryContractByID[daCoinFactory](ctx, srv, registry, tailCoinFactory, instrument.factoryCid)
 	if err != nil {
 		var flowErr *flowError
 		if errors.As(err, &flowErr) && flowErr.status == http.StatusNotFound {
@@ -253,9 +253,9 @@ func (s *server) fetchCanonicalFactory(ctx context.Context, registry *registryCo
 
 // fetchReceiverPreapproval reads the receiver's TransferPreapproval for instrument. found is
 // false when there is none.
-func (s *server) fetchReceiverPreapproval(ctx context.Context, registry *registryConfig, receiver partyID, instrument daInstrumentId, offset int64) (decodedEntry[daPreapproval], bool, error) {
-	query := s.registryQuery(registry, tailTransferPreapproval, offset, maxMatchingContractsPerQuery, preapprovalFieldMatches(receiver, instrument)...)
-	preapprovals, err := fetchDecodedQuery[daPreapproval](ctx, s, query)
+func (srv *server) fetchReceiverPreapproval(ctx context.Context, registry *registryConfig, receiver partyID, instrument daInstrumentId, offset int64) (decodedEntry[daPreapproval], bool, error) {
+	query := srv.registryQuery(registry, tailTransferPreapproval, offset, maxMatchingContractsPerQuery, preapprovalFieldMatches(receiver, instrument)...)
+	preapprovals, err := fetchDecodedQuery[daPreapproval](ctx, srv, query)
 	if err != nil {
 		return decodedEntry[daPreapproval]{}, false, err
 	}
