@@ -24,7 +24,7 @@ import Wormhole.Ntt.Ledger
 import Wormhole.Ntt.Manager
 import Wormhole.Ntt.Payload (NttGovernanceAction (..))
 import Test.TestCore (claimedRootsNodeCovering)
-import Test.TestNtt (b32, burnMintInstrumentOf, cantonChainId, claimedRootsNodeForRegistration, coreRegistries, resolveEmitter, testNttGovernanceRootIdentity)
+import Test.TestNtt (bytes32FromTail, burnMintInstrumentOf, cantonChainId, claimedRootsNodeForRegistration, coreRegistries, resolveEmitter, testNttGovernanceRootIdentity)
 import Test.TestRedTeam
 import Test.TestReplay (coveringNode)
 
@@ -218,7 +218,7 @@ testFormerOperatorHasNoNttPower = do
             trySubmit (asFormerOperator <> actAs admin) do
               createCmd lockManager with managerId = 99, peers = Map.empty
         , FormerOperatorCase "create LockedLedger naming the real gg" $ discardResult $ trySubmit asFormerOperator do
-            createCmd ledger with managerAddress = b32 "fe", balance = 1000.0
+            createCmd ledger with managerAddress = bytes32FromTail "fe", balance = 1000.0
         , FormerOperatorCase "archive the NttGovernance root" $ discardResult $
             trySubmit (asFormerOperator <> disclose governanceDisclosure) do archiveCmd governanceCid
         , FormerOperatorCase "archive the NttManager" $ discardResult $

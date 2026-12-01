@@ -40,7 +40,7 @@ import Wormhole.Ntt.Governance
 import Wormhole.Ntt.Ledger
 import Wormhole.Ntt.Manager
 import Wormhole.Ntt.Payload
-import Test.TestNtt (ForgedHolding (..), MockTransferFactory (..), b32, burnMintInstrumentOf, cantonChainId, claimedRootsNodeForRegistration, coreRegistries, resolveEmitter, testNttGovernanceRootIdentity)
+import Test.TestNtt (ForgedHolding (..), MockTransferFactory (..), bytes32FromTail, burnMintInstrumentOf, cantonChainId, claimedRootsNodeForRegistration, coreRegistries, resolveEmitter, testNttGovernanceRootIdentity)
 import Test.TestReplay (coveringNode)
 
 ----------------------------------------------------------------------
@@ -152,10 +152,10 @@ peerChainId : Int
 peerChainId = 2
 
 testPeerManagerAddress : NttManagerAddress
-testPeerManagerAddress = b32 "bb"
+testPeerManagerAddress = bytes32FromTail "bb"
 
 testPeerTransceiverAddress : EmitterAddress
-testPeerTransceiverAddress = b32 "cc"
+testPeerTransceiverAddress = bytes32FromTail "cc"
 
 registerManagerAs
   : RedTeamEnv -> Party -> [Party] -> InstrumentId -> NttTokenConfig -> NttFactory
@@ -171,7 +171,7 @@ registerManagerAttempt env admin coSigners instrumentId tokenConfig factory = do
   [(govCid, _)] <- query @NttGovernance env.gg
   (emitterRegistryCid, _, replayRootRegistryCid, _) <- coreRegistries env.gg
   (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg govCid instrumentId admin
-  fmap (\(_, mgrCid, _, _, _) -> mgrCid) <$> trySubmit (withReads env (admin :: coSigners) []) do
+  fmap (\(_, managerCid, _, _, _) -> managerCid) <$> trySubmit (withReads env (admin :: coSigners) []) do
     exerciseCmd govCid RegisterManager with
       admin
       chainId = cantonChainId
@@ -190,11 +190,11 @@ registerManagerAttempt env admin coSigners instrumentId tokenConfig factory = do
       feeAllocation = None
 
 setTestPeer : RedTeamEnv -> ContractId NttManager -> Script (ContractId NttManager)
-setTestPeer env mgrCid = do
-  Some mgr <- queryContractId env.gg mgrCid
+setTestPeer env managerCid = do
+  Some mgr <- queryContractId env.gg managerCid
   transceiverEmitterCid <- resolveEmitter env.gg mgr.transceiverEmitterId
-  (mgrCid', _) <- submit (withReads env [mgr.admin] []) do
-    exerciseCmd mgrCid SetPeer with
+  (managerCid', _) <- submit (withReads env [mgr.admin] []) do
+    exerciseCmd managerCid SetPeer with
       chainId = peerChainId
       peer = Peer with
         managerAddress = testPeerManagerAddress
@@ -205,7 +205,7 @@ setTestPeer env mgrCid = do
       consistencyLevel = 0
       payer = mgr.admin
       feeAllocation = None
-  pure mgrCid'
+  pure managerCid'
 
 deployLockUnlock : RedTeamEnv -> Party -> Script (ContractId NttManager)
 deployLockUnlock env admin =
@@ -223,7 +223,7 @@ deployBurnMint env admin = do
   >>= setTestPeer env
 
 managerOf : RedTeamEnv -> ContractId NttManager -> Script NttManager
-managerOf env mgrCid = fromSome <$> queryContractId env.gg mgrCid
+managerOf env managerCid = fromSome <$> queryContractId env.gg managerCid
 
 ledgerOf : RedTeamEnv -> NttManagerAddress -> Script (ContractId LockedLedger, LockedLedger)
 ledgerOf env managerAddress = do
@@ -233,8 +233,8 @@ ledgerOf env managerAddress = do
     found -> abort ("expected one ledger, got " <> show (length found))
 
 custodyPotOf : RedTeamEnv -> ContractId NttManager -> Script (ContractId Holding)
-custodyPotOf env mgrCid = do
-  mgr <- managerOf env mgrCid
+custodyPotOf env managerCid = do
+  mgr <- managerOf env managerCid
   (_, ledger) <- ledgerOf env mgr.managerAddress
   pure (fromSome ledger.custodyHoldingCid)
 
@@ -299,7 +299,7 @@ data OutboundTransfer = OutboundTransfer with
 outboundTransferOf : Int -> [ContractId Holding] -> OutboundTransfer
 outboundTransferOf rawAmount inputHoldingCids = OutboundTransfer with
   rawAmount, inputHoldingCids
-  recipientAddress = b32 "ee"
+  recipientAddress = bytes32FromTail "ee"
   nonce = 0
   consistencyLevel = 0
   expectedManagerAddress = None
@@ -307,15 +307,15 @@ outboundTransferOf rawAmount inputHoldingCids = OutboundTransfer with
 transferAttempt
   : RedTeamEnv -> Party -> ContractId NttManager -> OutboundTransfer
   -> Script (Either SubmitError ())
-transferAttempt env user mgrCid outbound = do
-  mgr <- managerOf env mgrCid
+transferAttempt env user managerCid outbound = do
+  mgr <- managerOf env managerCid
   transceiverEmitterCid <- resolveEmitter env.gg mgr.transceiverEmitterId
   ledgerCid <- case mgr.tokenConfig of
     LockUnlock -> Some . fst <$> ledgerOf env mgr.managerAddress
     BurnMint -> pure None
   custodianPreapprovalCid <- transferPreapprovalOf env mgr.reserveCustodian
   fmap (const ()) <$> trySubmit (withReads env [user] [mgr.admin]) do
-    exerciseCmd mgrCid Transfer with
+    exerciseCmd managerCid Transfer with
       user
       transceiverEmitterCid
       coreStateCid = env.coreStateCid
@@ -332,9 +332,9 @@ transferAttempt env user mgrCid outbound = do
 
 -- | @user@ locks freshly minted issuer coins worth @rawAmount@ wire units.
 lockFrom : RedTeamEnv -> Party -> ContractId NttManager -> Int -> Script ()
-lockFrom env user mgrCid rawAmount = do
+lockFrom env user managerCid rawAmount = do
   coinCid <- mintIssuerCoin env user (intToDecimal rawAmount / wireUnitsPerToken)
-  result <- transferAttempt env user mgrCid (outboundTransferOf rawAmount [coinCid])
+  result <- transferAttempt env user managerCid (outboundTransferOf rawAmount [coinCid])
   either (\err -> abort ("lock failed: " <> show err)) pure result
 
 ----------------------------------------------------------------------
@@ -377,11 +377,11 @@ signInboundTransfer key inbound = signVaa key VaaSpec with
     recipientManager = inbound.recipientManager
     managerPayload = encodeNttManagerMessage NttManagerMessage with
       id = parseHexBytesAsOrAbort (intToBytesN inbound.sequence 32)
-      sender = b32 "01"
+      sender = bytes32FromTail "01"
       payload = encodeNativeTokenTransfer NativeTokenTransfer with
         decimals = inbound.wireDecimals
         amount = inbound.wireAmount
-        sourceToken = b32 "dd"
+        sourceToken = bytes32FromTail "dd"
         recipientAddress = partyAddressFor inbound.recipient
         recipientChain = inbound.recipientChain
         additionalPayload = mempty
@@ -405,15 +405,15 @@ replayNodeFor env mgr call vaaBytes = do
   fst <$> coveringNode env.gg namespace (parseVAA vaaBytes).hash
 
 releaseAttempt : RedTeamEnv -> ContractId NttManager -> InboundCall -> EncodedVaa -> Script (Either SubmitError ())
-releaseAttempt env mgrCid call vaaBytes = do
-  mgr <- managerOf env mgrCid
+releaseAttempt env managerCid call vaaBytes = do
+  mgr <- managerOf env managerCid
   ledgerCid <- case mgr.tokenConfig of
     LockUnlock -> fst <$> ledgerOf env mgr.managerAddress
-    BurnMint -> pure (coerceContractId mgrCid)
+    BurnMint -> pure (coerceContractId managerCid)
   replayNodeCid <- replayNodeFor env mgr call vaaBytes
   recipientPreapprovalCid <- transferPreapprovalOf env call.recipient
   fmap (const ()) <$> trySubmit (withReads env [call.executor] [mgr.admin, call.recipient]) do
-    exerciseCmd mgrCid Release with
+    exerciseCmd managerCid Release with
       executor = call.executor
       coreStateCid = env.coreStateCid
       replayNodeCid
@@ -424,12 +424,12 @@ releaseAttempt env mgrCid call vaaBytes = do
       extraArgs = receiverPreapprovalArgs recipientPreapprovalCid
 
 mintAttempt : RedTeamEnv -> ContractId NttManager -> InboundCall -> EncodedVaa -> Script (Either SubmitError ())
-mintAttempt env mgrCid call vaaBytes = do
-  mgr <- managerOf env mgrCid
+mintAttempt env managerCid call vaaBytes = do
+  mgr <- managerOf env managerCid
   replayNodeCid <- replayNodeFor env mgr call vaaBytes
   depositPreapprovalCid <- depositPreapprovalOf call.recipient mgr.instrumentId
   fmap (const ()) <$> trySubmit (withReads env [call.executor] [call.recipient]) do
-    exerciseCmd mgrCid Mint with
+    exerciseCmd managerCid Mint with
       executor = call.executor
       coreStateCid = env.coreStateCid
       replayNodeCid
@@ -658,11 +658,11 @@ testRedTeamInboundEdgeCasesRejected = do
     , AttackCase "max wire amount at zero decimals" "ArithmeticError" $
         release (base 5 9223372036854775807) with wireDecimals = 0
     , AttackCase "emitter is not the peer transceiver" "not the configured peer transceiver" $
-        release (base 6 1000) with emitterAddress = b32 "c1"
+        release (base 6 1000) with emitterAddress = bytes32FromTail "c1"
     , AttackCase "source chain without a peer" "no peer for source chain" $
         release (base 7 1000) with emitterChain = 3
     , AttackCase "source manager is not the peer manager" "source manager is not the peer manager" $
-        release (base 8 1000) with sourceManager = b32 "b1"
+        release (base 8 1000) with sourceManager = bytes32FromTail "b1"
     , AttackCase "unknown guardian set" "unknown guardian set index" $
         release (base 9 1000) with guardianSetIndex = 1
     , AttackCase "signed by a non-guardian key" "invalid signature for guardian index 0" $ do
@@ -698,11 +698,11 @@ testRedTeamGovernanceForgeriesRejected = do
   managerD <- managerOf env mintD
   let rotate chain managerAddress factoryEpoch =
         RotateToCanonicalFactory with chain, managerAddress, factoryEpoch
-      setFactoryByVaa mgrCid newFactory vaaBytes = do
-        mgr <- managerOf env mgrCid
+      setFactoryByVaa managerCid newFactory vaaBytes = do
+        mgr <- managerOf env managerCid
         replayNodeCid <- replayNodeFor env mgr (inboundCallBy env relayer relayer) vaaBytes
         fmap (const ()) <$> trySubmit (withReads env [mgr.admin] []) do
-          exerciseCmd mgrCid SetFactoryByVaa with
+          exerciseCmd managerCid SetFactoryByVaa with
             newFactory
             coreStateCid = env.coreStateCid
             replayNodeCid
@@ -718,7 +718,7 @@ testRedTeamGovernanceForgeriesRejected = do
         signedFrom peerChainId governanceEmitter 0 1 (rotate cantonChainId managerC.managerAddress 0)
           >>= setFactoryByVaa mintC managerC.factory
     , AttackCase "rotate from a non-governance emitter address" "wrong emitter address" $
-        signedFrom solanaGovernanceChainId (b32 "05") 0 2 (rotate cantonChainId managerC.managerAddress 0)
+        signedFrom solanaGovernanceChainId (bytes32FromTail "05") 0 2 (rotate cantonChainId managerC.managerAddress 0)
           >>= setFactoryByVaa mintC managerC.factory
     , AttackCase "rotate under an unknown guardian set" "unknown guardian set index" $
         signedFrom solanaGovernanceChainId governanceEmitter 1 3 (rotate cantonChainId managerC.managerAddress 0)
@@ -768,7 +768,7 @@ testRedTeamGovernanceForgeriesRejected = do
     , AttackCase "set-peer relayed on a deployment the quorum does not admin" "not governance-adminned" $ do
         vaaBytes <- governanceVaa env 11 SetPeerByGovernance with
           chain = cantonChainId, managerAddress = managerD.managerAddress, peerEpoch = 1
-          peerChain = 5, peerManagerAddress = b32 "e1", peerTransceiverAddress = b32 "e2", peerDecimals = 8
+          peerChain = 5, peerManagerAddress = bytes32FromTail "e1", peerTransceiverAddress = bytes32FromTail "e2", peerDecimals = 8
         replayNodeCid <- replayNodeFor env managerD (inboundCallBy env relayer relayer) vaaBytes
         transceiverEmitterCid <- resolveEmitter env.gg managerD.transceiverEmitterId
         fmap (const ()) <$> trySubmit (withReads env [relayer] []) do
@@ -887,7 +887,7 @@ testRedTeamUnauthorizedMovesRejected = do
       setPeerAs party = fmap (const ()) <$> trySubmit (withReads env [party] []) do
         exerciseCmd lockA SetPeer with
           chainId = 9
-          peer = Peer with managerAddress = b32 "e1", transceiverAddress = b32 "e2", decimals = 8
+          peer = Peer with managerAddress = bytes32FromTail "e1", transceiverAddress = bytes32FromTail "e2", decimals = 8
           transceiverEmitterCid
           coreStateCid = env.coreStateCid
           consistencyLevel = 0
@@ -1023,7 +1023,7 @@ testRedTeamQuorumCustodyRegistryCannotMintBridgedInstrument = do
       mintAmount = 1000000.0
   lockR <- registerManagerAs env registryAdmin [] registryInstrument LockUnlock
       (TransferFactoryCid (toInterfaceContractId @TransferFactory registryFactoryCid))
-    >>= \mgrCid -> acceptQuorumCustody env relayer mgrCid 1
+    >>= \managerCid -> acceptQuorumCustody env relayer managerCid 1
   managerR <- managerOf env lockR
   managerR.admin === env.gg
   managerR.reserveCustodian === env.nttCustody
@@ -1043,13 +1043,13 @@ testRedTeamQuorumCustodyRegistryCannotMintBridgedInstrument = do
     ]
   coinBalance env.gg registryAdmin managerC.instrumentId >>= (=== 0.0)
 
--- | A relayer completes 'AcceptAdminTransferByVaa' for @mgrCid@ with a
+-- | A relayer completes 'AcceptAdminTransferByVaa' for @managerCid@ with a
 -- guardian-signed VAA. The extra args carry @nttCustody@'s issuer
 -- 'TransferPreapproval', which the issuer registry needs to move a pot.
 acceptQuorumCustody : RedTeamEnv -> Party -> ContractId NttManager -> Int -> Script (ContractId NttManager)
-acceptQuorumCustody env relayer mgrCid sequence = do
+acceptQuorumCustody env relayer managerCid sequence = do
   custodyPreapprovalCid <- transferPreapprovalOf env env.nttCustody
-  mgr <- managerOf env mgrCid
+  mgr <- managerOf env managerCid
   proposalCid <- submit mgr.admin do
     createCmd AdminTransferProposal with
       admin = mgr.admin, newAdmin = env.gg, managerAddress = mgr.managerAddress
@@ -1057,8 +1057,8 @@ acceptQuorumCustody env relayer mgrCid sequence = do
     chain = cantonChainId, managerAddress = mgr.managerAddress, factoryEpoch = mgr.factoryEpoch
   replayNodeCid <- replayNodeFor env mgr (inboundCallBy env relayer relayer) acceptVaa
   (ledgerCid, _) <- ledgerOf env mgr.managerAddress
-  (mgrCid', _) <- submit (withReads env [relayer] [mgr.admin]) do
-    exerciseCmd mgrCid AcceptAdminTransferByVaa with
+  (managerCid', _) <- submit (withReads env [relayer] [mgr.admin]) do
+    exerciseCmd managerCid AcceptAdminTransferByVaa with
       executor = relayer
       proposalCid
       coreStateCid = env.coreStateCid
@@ -1066,7 +1066,7 @@ acceptQuorumCustody env relayer mgrCid sequence = do
       vaaBytes = acceptVaa
       ledgerCid = Some ledgerCid
       extraArgs = receiverPreapprovalArgs custodyPreapprovalCid
-  pure mgrCid'
+  pure managerCid'
 
 -- | The party that owns a deployment's lock/unlock reserve.
 reserveOwnerOf : NttManager -> Party
@@ -1121,11 +1121,11 @@ template SenderAuthorityGovernanceRegistryFactory
             payer = registryAdmin
             feeAllocation = None
           pure ()
-        forA_ (contextCid hijackedManagerContextKey) \mgrCid -> do
-          let hijackedMgrCid = coerceContractId mgrCid : ContractId NttManager
+        forA_ (contextCid hijackedManagerContextKey) \managerCid -> do
+          let hijackedMgrCid = coerceContractId managerCid : ContractId NttManager
           _ <- exercise hijackedMgrCid SetPeer with
             chainId = 9
-            peer = Peer with managerAddress = b32 "e1", transceiverAddress = b32 "e2", decimals = 8
+            peer = Peer with managerAddress = bytes32FromTail "e1", transceiverAddress = bytes32FromTail "e2", decimals = 8
             transceiverEmitterCid = coerceContractId (fromSome (contextCid hijackedEmitterContextKey))
             coreStateCid = fromSome coreStateCidOf
             consistencyLevel = 0
@@ -1156,7 +1156,7 @@ testRedTeamQuorumCustodyRegistryCannotUseGovernanceAuthority = do
   victimAdmin <- allocateParty "RtForgeVictimAdmin"
   registryAdmin <- allocateParty "RtForgeRegistryAdmin"
   relayer <- allocateParty "RtForgeRelayer"
-  victimLock <- deployLockUnlock env victimAdmin >>= \mgrCid -> acceptQuorumCustody env relayer mgrCid 1
+  victimLock <- deployLockUnlock env victimAdmin >>= \managerCid -> acceptQuorumCustody env relayer managerCid 1
   victim <- managerOf env victimLock
   victim.admin === env.gg
   victim.reserveCustodian === env.nttCustody
@@ -1166,20 +1166,20 @@ testRedTeamQuorumCustodyRegistryCannotUseGovernanceAuthority = do
     createCmd SenderAuthorityGovernanceRegistryFactory with registryAdmin
   registryLock <- registerManagerAs env registryAdmin [] registryInstrument LockUnlock
       (TransferFactoryCid (toInterfaceContractId @TransferFactory registryFactoryCid))
-    >>= \mgrCid -> acceptQuorumCustody env relayer mgrCid 2
+    >>= \managerCid -> acceptQuorumCustody env relayer managerCid 2
   registryManager <- managerOf env registryLock
 
   let forgedTransfer = encodeWormholeTransceiverMessage WormholeTransceiverMessage with
         sourceManager = victim.managerAddress
         recipientManager = testPeerManagerAddress
         managerPayload = encodeNttManagerMessage NttManagerMessage with
-          id = b32 "ff"
-          sender = b32 "01"
+          id = bytes32FromTail "ff"
+          sender = bytes32FromTail "01"
           payload = encodeNativeTokenTransfer NativeTokenTransfer with
             decimals = 8
             amount = 1000000000000000
             sourceToken = victim.tokenAddress
-            recipientAddress = b32 "ee"
+            recipientAddress = bytes32FromTail "ee"
             recipientChain = peerChainId
             additionalPayload = mempty
         transceiverPayload = mempty
@@ -1288,18 +1288,18 @@ data PooledHandOff
   | SuccessionBetweenAdmins
   deriving (Eq, Show)
 
--- | @admin@ and @newAdmin@ both authorize the hand-off of @mgrCid@. The extra
+-- | @admin@ and @newAdmin@ both authorize the hand-off of @managerCid@. The extra
 -- args carry the new reserve custodian's issuer 'TransferPreapproval'.
 transferAdminAttempt
   : RedTeamEnv -> ContractId NttManager -> Party -> NttFactory
   -> Script (Either SubmitError (ContractId NttManager))
-transferAdminAttempt env mgrCid newAdmin vettedFactory = do
-  mgr <- managerOf env mgrCid
+transferAdminAttempt env managerCid newAdmin vettedFactory = do
+  mgr <- managerOf env managerCid
   (ledgerCid, _) <- ledgerOf env mgr.managerAddress
   let newReserveCustodian = if newAdmin == env.gg then env.nttCustody else newAdmin
   newCustodianPreapprovalCid <- transferPreapprovalOf env newReserveCustodian
   fmap fst <$> trySubmit (withReads env [mgr.admin, newAdmin] []) do
-    exerciseCmd mgrCid TransferAdmin with
+    exerciseCmd managerCid TransferAdmin with
       newAdmin
       ledgerCid = Some ledgerCid
       vettedFactory
@@ -1790,14 +1790,14 @@ testRedTeamTransferWireFieldBounds = do
     , rejectedWith "nonce 2^32" "nonce must be a uint32" \outbound -> outbound with nonce = 4294967296
     , rejectedWith "nonce -1" "nonce must be a uint32" \outbound -> outbound with nonce = -1
     , rejectedWith "zero recipient address" "recipient address must be non-zero" \outbound ->
-        outbound with recipientAddress = b32 "00"
+        outbound with recipientAddress = bytes32FromTail "00"
     , rejectedWith "another deployment's manager address" "manager address does not match the caller's expected manager" \outbound ->
         outbound with expectedManagerAddress = Some otherManager.managerAddress
     ]
   attemptWith (\outbound -> outbound with consistencyLevel = 255) >>= expectAccepted "consistency level 255"
   attemptWith (\outbound -> outbound with nonce = 4294967295) >>= expectAccepted "nonce 2^32 - 1"
-  attemptWith (\outbound -> outbound with recipientAddress = b32 "01") >>= expectAccepted "recipient address 0x00..01"
-  let recipientHex = hexTextOf (b32 "ee" : UniversalAddress)
+  attemptWith (\outbound -> outbound with recipientAddress = bytes32FromTail "01") >>= expectAccepted "recipient address 0x00..01"
+  let recipientHex = hexTextOf (bytes32FromTail "ee" : UniversalAddress)
   forA_
     [ ("33-byte recipient address", "01" <> recipientHex, "UniversalAddress: expected 32 bytes, got 66 hex characters")
     , ("31-byte recipient address", T.drop 2 recipientHex, "UniversalAddress: expected 32 bytes, got 62 hex characters")
@@ -1820,8 +1820,8 @@ testRedTeamLockUnlockAdminCannotUseGgAuthority = do
   env <- redTeamSetup
   admin <- allocateParty "RtLockUnlockAdmin"
   let lockUnlockFactory = TransferFactoryCid (toInterfaceContractId @TransferFactory env.issuerFactoryCid)
-  mgrCid <- registerManagerAs env admin [] (issuerInstrument env) LockUnlock lockUnlockFactory
-  mgr <- managerOf env mgrCid
+  managerCid <- registerManagerAs env admin [] (issuerInstrument env) LockUnlock lockUnlockFactory
+  mgr <- managerOf env managerCid
   mgr.admin === admin
   mgr.tokenConfig === LockUnlock
   transceiverEmitterCid <- resolveEmitter env.gg mgr.transceiverEmitterId
@@ -1849,10 +1849,10 @@ testRedTeamLockUnlockAdminCannotUseGgAuthority = do
             feeAllocation = None
     , AttackCase "move the deployment to burn/mint" "factory type does not match the token config" $
         fmap (const ()) <$> trySubmit (withReads env [admin] []) do
-          exerciseCmd mgrCid SetFactory with newFactory = burnMintFactory
+          exerciseCmd managerCid SetFactory with newFactory = burnMintFactory
     , AttackCase "hand the admin role to gg without gg" "requires authorizers" $
         fmap (const ()) <$> trySubmit (withReads env [admin] []) do
-          exerciseCmd mgrCid TransferAdmin with
+          exerciseCmd managerCid TransferAdmin with
             newAdmin = env.gg
             ledgerCid = Some ledgerCid
             vettedFactory = lockUnlockFactory

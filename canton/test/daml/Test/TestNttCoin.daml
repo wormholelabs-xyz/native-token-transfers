@@ -17,7 +17,7 @@ import Token.CIP0056.CoinFactory
 import Wormhole.Core.Fees (emptyExtraArgs)
 import Wormhole.Ntt.Deposit (DepositPreapproval(..), Deposit(..))
 import Wormhole.Ntt.Manager
-import Test.TestNtt (nttSetup, nttCoinFactorySetup, b32, resolveEmitter, mintCoin)
+import Test.TestNtt (nttSetup, nttCoinFactorySetup, bytes32FromTail, resolveEmitter, mintCoin)
 import Test.TestFactoryAuthority (registerBurnMint)
 
 -- | The interface-typed handle tests exercise choices on.
@@ -65,20 +65,20 @@ testNttCoinEndToEndRoundTrip = do
   let instrumentId = InstrumentId with admin = gg, id = nttInstrumentIdFor alice 0
 
   (discsReg, register) <- registerBurnMint gg alice instrumentId (asBurnMintFactory factoryCid) csId
-  (mgrCid, emitterCid) <- submit (actAs alice <> actAs gg <> mconcat (map disclose discsReg)) register
-  Some mgr <- queryContractId gg mgrCid
+  (managerCid, emitterCid) <- submit (actAs alice <> actAs gg <> mconcat (map disclose discsReg)) register
+  Some mgr <- queryContractId gg managerCid
   csDisc0 <- fromSome <$> queryDisclosure gg csId
   emitterDisc0 <- fromSome <$> queryDisclosure gg emitterCid
-  (mgrCid', _) <- submit (actAs alice <> disclose csDisc0 <> disclose emitterDisc0) do
-    exerciseCmd mgrCid SetPeer with
+  (managerCid', _) <- submit (actAs alice <> disclose csDisc0 <> disclose emitterDisc0) do
+    exerciseCmd managerCid SetPeer with
       chainId = 2
-      peer = Peer with managerAddress = b32 "bb", transceiverAddress = b32 "cc", decimals = 8
+      peer = Peer with managerAddress = bytes32FromTail "bb", transceiverAddress = bytes32FromTail "cc", decimals = 8
       transceiverEmitterCid = emitterCid
       coreStateCid = csId
       consistencyLevel = 0
       payer = alice
       feeAllocation = None
-  Some mgr' <- queryContractId gg mgrCid'
+  Some mgr' <- queryContractId gg managerCid'
   emitterCid <- resolveEmitter gg mgr'.transceiverEmitterId   -- SetPeer's own broadcast churned it
 
   coinCid <- mintCoin (asBurnMintFactory factoryCid) gg instrumentId alice 0.01
@@ -87,13 +87,13 @@ testNttCoinEndToEndRoundTrip = do
   emitterDisc <- fromSome <$> queryDisclosure gg emitterCid
   factoryDisc <- fromSome <$> queryDisclosure gg factoryCid
   _ <- submit (actAs alice <> disclose csDisc <> disclose emitterDisc <> disclose factoryDisc) do
-    exerciseCmd mgrCid' Transfer with
+    exerciseCmd managerCid' Transfer with
       user = alice
       transceiverEmitterCid = emitterCid
       coreStateCid = csId
       ledgerCid = None
       recipientChain = 2
-      recipientAddress = b32 "ee"
+      recipientAddress = bytes32FromTail "ee"
       rawAmount = 1000000
       nonce = 0
       consistencyLevel = 0

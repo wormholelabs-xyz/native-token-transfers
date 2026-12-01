@@ -1,28 +1,25 @@
--- | Canton side of the Canton <-> Ethereum NTT end-to-end test that runs on
--- Tilt (`Tiltfile.canton-evm`, driven by `canton/e2e/run.sh`).
+-- | Canton side of the Canton <-> Ethereum NTT end-to-end test that runs on Tilt
+-- (`Tiltfile.canton-evm`, driven by `canton/e2e/run.sh`).
 --
--- Unlike the rest of this package, these scripts run against a live ledger
--- that a real guardian watches, and they consume VAAs that guardian signed.
--- Each entry point takes a JSON input and returns a JSON output, so the shell
--- driver passes party ids and addresses between steps instead of contract ids:
--- every step re-resolves the live contracts it needs, as the run's
--- @guardianGovernance@ (gg), which signs every contract the steps look up.
+-- These scripts run against a live ledger that a real guardian watches, and
+-- consume VAAs that guardian signed. Each entry point takes a JSON input and
+-- returns a JSON output, so the shell driver passes party ids and addresses
+-- between steps instead of contract ids: every step re-resolves the live
+-- contracts it needs as the run's @guardianGovernance@ (gg), which signs every
+-- contract the steps look up.
 --
--- Byte values cross the JSON boundary as plain lowercase hex 'Text' (no @0x@),
--- not as the core's typed byte values ('NttManagerAddress', 'EmitterAddress',
--- ...), whose JSON form is a record. The scripts convert at the boundary with
--- 'parseHexTextOrAbort' and 'hexTextOf', as 'Test.TestNtt.integrationNttReceiveMatch'
--- does.
+-- Byte values cross the JSON boundary as lowercase hex 'Text' (no @0x@), not as
+-- the core's typed byte values, whose JSON form is a record. The scripts convert
+-- with 'parseHexTextOrAbort' and 'hexTextOf', as
+-- 'Test.TestNtt.integrationNttReceiveMatch' does.
 --
--- The deployment is burn/mint (the canonical gg-administered 'CoinFactory'),
--- with 8 token decimals. Every party carries a per-run label, so a rerun
--- against the same sandbox (or a sandbox the core bootstrap already populated)
--- never collides on a party hint. That label is why the setup below creates
--- the core and the NTT root itself instead of calling 'Test.TestCore.setup'
--- and 'Test.TestNtt.createNttGovernanceRoot', which use fixed party hints.
+-- The deployment is burn/mint (canonical gg-administered 'CoinFactory') with 8
+-- token decimals. Every party carries a per-run label, so a rerun against the
+-- same sandbox never collides on a party hint. That is why the setup creates the
+-- core and the NTT root itself instead of calling 'Test.TestCore.setup' and
+-- 'Test.TestNtt.createNttGovernanceRoot', which use fixed party hints.
 --
--- None of these are run by `dpm test` (they take arguments); they are only
--- compiled.
+-- The scripts take arguments, so `dpm test` only compiles them.
 module Test.TiltE2E where
 
 import Daml.Script hiding (AnyContractId)
@@ -141,7 +138,7 @@ tiltE2eSetup input = do
         feeAllocation = None
 
   -- The EVM peer. RegisterManager returns the live post-registration transceiver.
-  (mgrCid, _) <- submit (actAs admin <> readAs gg) do
+  (managerCid, _) <- submit (actAs admin <> readAs gg) do
     exerciseCmd registeredMgrCid SetPeer with
       chainId = input.peerChainId
       peer = Peer with
@@ -158,7 +155,7 @@ tiltE2eSetup input = do
   _ <- submit recipient do
     createCmd DepositPreapproval with owner = recipient, instrumentId
 
-  Some mgr <- queryContractId gg mgrCid
+  Some mgr <- queryContractId gg managerCid
   emitter <- snd . fromSome <$> queryEmitter gg mgr.transceiverEmitterId
   pure E2eSetupOutput with
     parties = E2eParties with guardianGovernance = gg, admin, recipient
@@ -184,11 +181,11 @@ tiltE2eReceive input = do
       -- the referenced contracts, which a production relayer gets through
       -- disclosures.
       asExecutor = actAs p.recipient <> readAs gg <> readAs p.admin
-  (mgrCid, mgr) <- liveManager gg
+  (managerCid, mgr) <- liveManager gg
   csId <- liveCoreState gg
   [(preCid, _)] <- query @DepositPreapproval p.recipient
   let digest = (parseVAA vaaBytes).hash
-      mintWith nodeCid = exerciseCmd mgrCid Mint with
+      mintWith nodeCid = exerciseCmd managerCid Mint with
         executor = p.recipient
         coreStateCid = csId
         replayNodeCid = nodeCid
@@ -227,13 +224,13 @@ tiltE2eSend : E2eSendInput -> Script E2eSendOutput
 tiltE2eSend input = do
   let p = input.parties
       gg = p.guardianGovernance
-  (mgrCid, mgr) <- liveManager gg
+  (managerCid, mgr) <- liveManager gg
   csId <- liveCoreState gg
   emitterCid <- resolveEmitter gg mgr.transceiverEmitterId
   coins <- coinsOwnedBy gg p.recipient
   before <- coinBalance gg p.recipient
   msg <- submit (actAs p.recipient <> readAs gg <> readAs p.admin) do
-    exerciseCmd mgrCid Transfer with
+    exerciseCmd managerCid Transfer with
       user = p.recipient
       transceiverEmitterCid = emitterCid
       coreStateCid = csId

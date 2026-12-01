@@ -212,8 +212,7 @@ testImpersonationBlocked = do
   Some m <- queryContractId mallory malloryEm
   assert (m.emitterAddress /= a.emitterAddress)
 
--- | A payload above the 750 bytes of whitepaper 0004 publishes (EVM parity,
--- core 0.8.3 and later).
+-- | A payload above the 750 bytes of whitepaper 0004 publishes (EVM parity).
 testPublishAcceptsPayloadAbove750Bytes : Script ()
 testPublishAcceptsPayloadAbove750Bytes = do
   (gg, csId) <- setup
