@@ -153,7 +153,7 @@ function statusRpc(connection: Connection): SolanaStatusRpc {
         failed: status.err !== null,
       };
     },
-    getBlockHeight: () => connection.getBlockHeight("confirmed"),
+    getFinalizedBlockHeight: () => connection.getBlockHeight("finalized"),
   };
 }
 

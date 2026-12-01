@@ -54,7 +54,7 @@ export interface SolanaStatusRpc {
   getSignatureConfirmationStatus(
     signature: string
   ): Promise<{ confirmationStatus: string; failed: boolean } | undefined>;
-  getBlockHeight(): Promise<number>;
+  getFinalizedBlockHeight(): Promise<number>;
 }
 
 export interface SolanaConfirmationBounds {
@@ -95,7 +95,8 @@ async function readSolanaPollOutcome(
   const status = await rpc.getSignatureConfirmationStatus(signature);
   if (status?.failed) return "failedOnChain";
   if (isConfirmedStatus(status)) return "confirmed";
-  if ((await rpc.getBlockHeight()) <= lastValidBlockHeight) return "pending";
+  if ((await rpc.getFinalizedBlockHeight()) <= lastValidBlockHeight)
+    return "pending";
   // The status and height reads can reach different nodes: read the status again.
   const recheckedStatus = await rpc.getSignatureConfirmationStatus(signature);
   if (recheckedStatus?.failed) return "failedOnChain";
