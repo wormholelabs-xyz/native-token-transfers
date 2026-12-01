@@ -142,6 +142,7 @@ setFactoryByVaaAttempt env managerCid newFactory vaaBytes = do
   replayNodeCid <- replayNodeFor env mgr (inboundCallBy env mgr.admin mgr.admin) vaaBytes
   fmap (const ()) <$> trySubmit (withReads env [mgr.admin] []) do
     exerciseCmd managerCid SetFactoryByVaa with
+      executor = mgr.admin
       newFactory
       coreStateCid = env.coreStateCid
       replayNodeCid

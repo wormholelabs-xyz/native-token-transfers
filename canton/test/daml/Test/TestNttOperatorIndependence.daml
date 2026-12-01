@@ -22,7 +22,7 @@ import Wormhole.Core.VAA (parseVAA)
 import Wormhole.Ntt.Governance
 import Wormhole.Ntt.Ledger
 import Wormhole.Ntt.Manager
-import Wormhole.Ntt.Payload (NttGovernanceAction (..))
+import Wormhole.Ntt.Payload (NttGovernanceAction (..), RegistrationInitialAdmin (..))
 import Test.TestCore (claimedRootsNodeCovering)
 import Test.TestNtt (bytes32FromTail, burnMintInstrumentOf, cantonChainId, claimedRootsNodeForRegistration, coreRegistries, resolveEmitter, testNttGovernanceRootIdentity)
 import Test.TestRedTeam
@@ -51,6 +51,7 @@ registerManagerByVaaAttempt env admin vaaSequence = do
     chain = cantonChainId
     registrationBinding = nttRegistrationBindingFor testNttGovernanceRootIdentity env.gg admin 0
     tokenDecimals = 8
+    initialAdmin = RegisteringAdminIsInitialAdmin
   (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg governanceCid (burnMintInstrumentOf env.gg admin 0) admin
   fmap (\(_, managerCid, _, _, _) -> managerCid) <$> trySubmit (withReads env [admin] []) do
     exerciseCmd governanceCid RegisterManagerByVaa with

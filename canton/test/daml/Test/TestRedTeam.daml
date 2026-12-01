@@ -711,8 +711,9 @@ testRedTeamGovernanceForgeriesRejected = do
       setFactoryByVaa managerCid newFactory vaaBytes = do
         mgr <- managerOf env managerCid
         replayNodeCid <- replayNodeFor env mgr (inboundCallBy env relayer relayer) vaaBytes
-        fmap (const ()) <$> trySubmit (withReads env [mgr.admin] []) do
+        fmap (const ()) <$> trySubmit (withReads env [relayer] [mgr.admin]) do
           exerciseCmd managerCid SetFactoryByVaa with
+            executor = relayer
             newFactory
             coreStateCid = env.coreStateCid
             replayNodeCid
@@ -799,6 +800,7 @@ testRedTeamGovernanceForgeriesRejected = do
           chain = cantonChainId
           registrationBinding = nttRegistrationBindingFor testNttGovernanceRootIdentity env.gg adminE 0
           tokenDecimals = 8
+          initialAdmin = RegisteringAdminIsInitialAdmin
         (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg govCid (burnMintInstrumentOf env.gg adminE 0) adminE
         fmap (const ()) <$> trySubmit (withReads env [adminE] []) do
           exerciseCmd govCid RegisterManagerByVaa with

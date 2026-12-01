@@ -3749,19 +3749,19 @@ integrationAcceptAdminByVaa input = do
 ----------------------------------------------------------------------
 
 registerHappyVAA : EncodedVaa
-registerHappyVAA = parseHexTextOrAbort "01000000000100a67474776130521854fa617c73ef5960cc49ba787dd9b7306945fec0c6563c8917cf1e7eb31cafa39609ee63f6036539c48c77ba973ebb7c5ec2c79bf9911ff1006553f100000000000001000000000000000000000000000000000000000000000000000000000000000400000000000000650000000000000000000000000000000000000000000000000000000000004e747402004800000000000000000000000000000000000000000000000000000000000000aa08"
+registerHappyVAA = parseHexTextOrAbort "010000000001000cb179c895f30f7c2cdfb05a5d0f206340493b1a224e8273f5b9b7fb90cb01666fac81722618014348e4005d8e63046da4e74ed8ce0c5ea138958fb1dc99926b006553f100000000000001000000000000000000000000000000000000000000000000000000000000000400000000000000650000000000000000000000000000000000000000000000000000000000004e747402004800000000000000000000000000000000000000000000000000000000000000aa0800"
 
 registerWrongEmitterChainVAA : EncodedVaa
-registerWrongEmitterChainVAA = parseHexTextOrAbort "01000000000100b96c02e6b0b016f779a3f6070fc1ad24f196e3e0b3bd16b1d07d4c024c5457462ee65b528221b1820b0b2b1255166194510d98591b393ed17a97d062d328bfd8006553f100000000000002000000000000000000000000000000000000000000000000000000000000000400000000000000660000000000000000000000000000000000000000000000000000000000004e747402004800000000000000000000000000000000000000000000000000000000000000aa08"
+registerWrongEmitterChainVAA = parseHexTextOrAbort "01000000000100f8403d9f13e176be144ded105debf4dfe4ab2ec5d9e1a36e95eaaac2485955d1320a18798e6c2f1c2e821d4ce62f6c50755d911f575759ad4b44cff1b753ca6e016553f100000000000002000000000000000000000000000000000000000000000000000000000000000400000000000000660000000000000000000000000000000000000000000000000000000000004e747402004800000000000000000000000000000000000000000000000000000000000000aa0800"
 
 registerWrongEmitterAddressVAA : EncodedVaa
-registerWrongEmitterAddressVAA = parseHexTextOrAbort "010000000001005826de69e735575d94655fe4a01a68ce3695a2e4efafd3fa83becb310297859020b846bf0b73d41a6c9ba5eb603b42a63ff79723bff27fe451b2f20a40803091016553f100000000000001000000000000000000000000000000000000000000000000000000000000000500000000000000670000000000000000000000000000000000000000000000000000000000004e747402004800000000000000000000000000000000000000000000000000000000000000aa08"
+registerWrongEmitterAddressVAA = parseHexTextOrAbort "010000000001003e03dd09e0e08f1d010d7972418859e406c11c3c0e2407b950d0f0cec08ea12a2e7bb4a4c32dfd049942be7a4bd72ccaf989e878e5dbb56faaa4afa3934ddd09006553f100000000000001000000000000000000000000000000000000000000000000000000000000000500000000000000670000000000000000000000000000000000000000000000000000000000004e747402004800000000000000000000000000000000000000000000000000000000000000aa0800"
 
 registerChainZeroVAA : EncodedVaa
-registerChainZeroVAA = parseHexTextOrAbort "0100000000010063363e0d4398a2d72dbf429c4bf3d5d54ff08032ed20759839450ca8439f3e6050b59f703895cff0c92907763d7eaaebf833f4a7afe64addbc904e5d4ab2d1c6006553f100000000000001000000000000000000000000000000000000000000000000000000000000000400000000000000680000000000000000000000000000000000000000000000000000000000004e747402000000000000000000000000000000000000000000000000000000000000000000aa08"
+registerChainZeroVAA = parseHexTextOrAbort "010000000001005b471adf6a758a4de87e1c7caca4793dcad28a95747f93437a191a7a25929ea201f90c54234f65928ed5be410d0cd34eb2bfc6aef38414218bb84e77cc8f39bb016553f100000000000001000000000000000000000000000000000000000000000000000000000000000400000000000000680000000000000000000000000000000000000000000000000000000000004e747402000000000000000000000000000000000000000000000000000000000000000000aa0800"
 
 registerDecimalsOutOfRangeVAA : EncodedVaa
-registerDecimalsOutOfRangeVAA = parseHexTextOrAbort "01000000000100d83ef9c4c90ebdc32d319d4884c34be30817b5cabe225b9e4dc2e10dbd6abdab0b26085fe9b1db23fd0763b9a113a9971c4fd4587bb5a56bb7da1ee8472ce14b016553f100000000000001000000000000000000000000000000000000000000000000000000000000000400000000000000690000000000000000000000000000000000000000000000000000000000004e747402004800000000000000000000000000000000000000000000000000000000000000aa0b"
+registerDecimalsOutOfRangeVAA = parseHexTextOrAbort "010000000001005f4f030f68c36f988ca85b0695b4cc26f87f873be898c0e18050463d75be93d608fba25364c63a1521eab0610ae47619cb5f8b2e01777a8d721121625e269fd2006553f100000000000001000000000000000000000000000000000000000000000000000000000000000400000000000000690000000000000000000000000000000000000000000000000000000000004e747402004800000000000000000000000000000000000000000000000000000000000000aa0b00"
 
 rotateHappyVAA : EncodedVaa
 rotateHappyVAA = parseHexTextOrAbort "0100000000010088d597b295742eac595a92f786ca1e54aeab7d4f46b4eb6b0027e93a8e3a532e4afa355bd84afb6af7b7a413288697d88783c239f51b5a66c389fd62fb4ca810016553f100000000000001000000000000000000000000000000000000000000000000000000000000000400000000000000c90000000000000000000000000000000000000000000000000000000000004e747403004800000000000000000000000000000000000000000000000000000000000000aa0000000000000000"
@@ -3782,9 +3782,14 @@ testNttGovernanceRegisterCodec = do
         chain = 72
         registrationBinding = bytes32FromTail "aa"
         tokenDecimals = 8
+        initialAdmin = RegisteringAdminIsInitialAdmin
   parseNttGovernance (encodeNttGovernance action) === action
   encodeNttGovernance action
-    === parseHexValue "00000000000000000000000000000000000000000000000000000000004e747402004800000000000000000000000000000000000000000000000000000000000000aa08"
+    === parseHexValue "00000000000000000000000000000000000000000000000000000000004e747402004800000000000000000000000000000000000000000000000000000000000000aa0800"
+  let ggAdminned = action with initialAdmin = GuardianGovernanceIsInitialAdmin
+  parseNttGovernance (encodeNttGovernance ggAdminned) === ggAdminned
+  encodeNttGovernance ggAdminned
+    === parseHexValue "00000000000000000000000000000000000000000000000000000000004e747402004800000000000000000000000000000000000000000000000000000000000000aa0801"
 
 testNttGovernanceRotateCodec : Script ()
 testNttGovernanceRotateCodec = do
@@ -4051,7 +4056,7 @@ testVaaPathsRejectRogueCoreState = do
         , RogueCoreStateCase "SetFactoryByVaa" \rogueGuardianGovernance rogueCoreStateCid -> do
             (nodeCid, _) <- coveringDisclosure gg gg rotateManager.namespace (parseVAA rotateHappyVAA).hash
             fmap (const ()) <$> trySubmit (actAs admin <> readAs gg <> readAs rogueGuardianGovernance) do
-              rotateByVaaCmd rotateManagerCid realFactory rogueCoreStateCid nodeCid rotateHappyVAA
+              rotateByVaaCmd admin rotateManagerCid realFactory rogueCoreStateCid nodeCid rotateHappyVAA
         , RogueCoreStateCase "RegisterManagerByVaa" \rogueGuardianGovernance rogueCoreStateCid ->
             fmap (const ()) <$> trySubmit (actAs admin <> readAs gg <> readAs rogueGuardianGovernance) do
               registerManagerByVaaCmd admin registerFixture rogueCoreStateCid 0 realFactory registerHappyVAA
@@ -4085,10 +4090,11 @@ testVaaPathsRejectRogueCoreState = do
 
 -- | The 'SetFactoryByVaa' exercise command against a fixed manager.
 rotateByVaaCmd
-  : ContractId NttManager -> NttFactory -> ContractId CoreState -> ContractId ReplayNode -> EncodedVaa
+  : Party -> ContractId NttManager -> NttFactory -> ContractId CoreState -> ContractId ReplayNode -> EncodedVaa
   -> Commands (ContractId NttManager)
-rotateByVaaCmd managerCid newFactory csId nodeCid vaaBytes =
+rotateByVaaCmd executor managerCid newFactory csId nodeCid vaaBytes =
   exerciseCmd managerCid SetFactoryByVaa with
+    executor
     newFactory
     coreStateCid = csId
     replayNodeCid = nodeCid
@@ -4111,14 +4117,14 @@ testSetFactoryByVaaHappyPath = do
   (nodeCid, dNode) <- coveringDisclosure gg gg mgr.namespace (parseVAA rotateHappyVAA).hash
 
   managerCid' <- submitWithDiscs admin [csDisc, factoryDisc, dNode] do
-    rotateByVaaCmd managerCid newFactory csId nodeCid rotateHappyVAA
+    rotateByVaaCmd admin managerCid newFactory csId nodeCid rotateHappyVAA
   Some mgr' <- queryContractId gg managerCid'
   mgr'.factory === newFactory
   mgr'.configEpoch === 1
 
   (freshNode, dFreshNode) <- coveringDisclosure gg gg mgr'.namespace (parseVAA rotateHappyVAA).hash
   res <- trySubmitWithDiscs admin [csDisc, factoryDisc, dFreshNode] do
-    rotateByVaaCmd managerCid' newFactory csId freshNode rotateHappyVAA
+    rotateByVaaCmd admin managerCid' newFactory csId freshNode rotateHappyVAA
   expectAbort "digest already consumed" res
 
 -- | A rotation VAA signed for a different epoch than the deployment currently
@@ -4135,7 +4141,7 @@ testSetFactoryByVaaWrongEpoch = do
   csDisc <- fromSome <$> queryDisclosure gg csId
   (nodeCid, dNode) <- coveringDisclosure gg gg mgr.namespace (parseVAA rotateWrongEpochVAA).hash
   res <- trySubmitWithDiscs admin [csDisc, dNode] do
-    rotateByVaaCmd managerCid newFactory csId nodeCid rotateWrongEpochVAA
+    rotateByVaaCmd admin managerCid newFactory csId nodeCid rotateWrongEpochVAA
   expectAbort "wrong config epoch" res
 
 -- | A VAA cannot name a contract id: 'newFactory' must template-pin to the
@@ -4153,7 +4159,7 @@ testSetFactoryByVaaRejectsNonCanonicalFactory = do
   factoryDisc <- fromSome <$> queryDisclosure gg mockFc
   (nodeCid, dNode) <- coveringDisclosure gg gg mgr.namespace (parseVAA rotateHappyVAA).hash
   res <- trySubmitWithDiscs admin [csDisc, factoryDisc, dNode] do
-    rotateByVaaCmd managerCid newFactory csId nodeCid rotateHappyVAA
+    rotateByVaaCmd admin managerCid newFactory csId nodeCid rotateHappyVAA
   expectAbort "factory is not the canonical CoinFactory" res
 
 -- | 'SetFactoryByVaa' is restricted to gg-minted burn/mint deployments: a
@@ -4168,7 +4174,7 @@ testSetFactoryByVaaRejectsLockUnlock = do
   realFactoryCid <- nttCoinFactorySetup gg
   let newFactory = BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory realFactoryCid)
   res <- trySubmit (actAs admin <> disclose csDisc) do
-    rotateByVaaCmd managerCid newFactory csId (coerceContractId managerCid) rotateHappyVAA
+    rotateByVaaCmd admin managerCid newFactory csId (coerceContractId managerCid) rotateHappyVAA
   expectAbort "only for gg-minted burn/mint deployments" res
 
 -- | An action-1 (accept-admin) or action-4 (set-peer) VAA aborts on the
@@ -4184,12 +4190,12 @@ testSetFactoryByVaaRejectsWrongConstructor = do
   csDisc <- fromSome <$> queryDisclosure gg csId
   (nodeCid, dNode) <- coveringDisclosure gg gg mgr.namespace (parseVAA acceptAdminHappyVAA).hash
   res <- trySubmitWithDiscs admin [csDisc, dNode] do
-    rotateByVaaCmd managerCid newFactory csId nodeCid acceptAdminHappyVAA
+    rotateByVaaCmd admin managerCid newFactory csId nodeCid acceptAdminHappyVAA
   expectAbort "not a rotate-to-canonical-factory action" res
 
   (nodeCid2, dNode2) <- coveringDisclosure gg gg mgr.namespace (parseVAA setPeerHappyVAA).hash
   res2 <- trySubmitWithDiscs admin [csDisc, dNode2] do
-    rotateByVaaCmd managerCid newFactory csId nodeCid2 setPeerHappyVAA
+    rotateByVaaCmd admin managerCid newFactory csId nodeCid2 setPeerHappyVAA
   expectAbort "not a rotate-to-canonical-factory action" res2
 
 ----------------------------------------------------------------------
@@ -4323,6 +4329,7 @@ integrationSetFactoryByVaa input = do
   (nodeCid, _) <- coveringDisclosure input.gg input.gg mgr.namespace (parseVAA (parseHexTextOrAbort input.vaaBytes)).hash
   managerCid' <- submit actors do
     exerciseCmd input.managerCid SetFactoryByVaa with
+      executor = input.admin
       newFactory
       coreStateCid = input.coreStateCid
       replayNodeCid = nodeCid
@@ -4337,6 +4344,7 @@ integrationSetFactoryByVaa input = do
   (freshNode, _) <- coveringDisclosure input.gg input.gg mgr'.namespace (parseVAA (parseHexTextOrAbort input.vaaBytes)).hash
   res <- trySubmit actors do
     exerciseCmd managerCid' SetFactoryByVaa with
+      executor = input.admin
       newFactory
       coreStateCid = input.coreStateCid
       replayNodeCid = freshNode

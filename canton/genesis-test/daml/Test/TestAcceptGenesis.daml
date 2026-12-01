@@ -30,7 +30,7 @@ import Wormhole.Genesis
 import Wormhole.Ntt.Bytes (NttGovernanceRootIdentity)
 import Wormhole.Ntt.Governance
 import Wormhole.Ntt.Manager
-import Wormhole.Ntt.Payload (NttGovernanceAction (..), encodeNttGovernance)
+import Wormhole.Ntt.Payload (NttGovernanceAction (..), RegistrationInitialAdmin (..), encodeNttGovernance)
 
 ----------------------------------------------------------------------
 -- In-script guardian signing
@@ -618,6 +618,7 @@ registerPayloadFor rootIdentity gg admin instrumentNonce = encodeNttGovernance R
   chain = cantonChainIdForTests
   registrationBinding = nttRegistrationBindingFor rootIdentity gg admin instrumentNonce
   tokenDecimals = 8
+  initialAdmin = RegisteringAdminIsInitialAdmin
 
 registerVaaFor : GuardianKey -> Party -> Party -> NttGovernanceRootIdentity -> Int -> Script EncodedVaa
 registerVaaFor key gg admin rootIdentity sequence = signGovernanceVaa key sequence (registerPayloadFor rootIdentity gg admin 0)
