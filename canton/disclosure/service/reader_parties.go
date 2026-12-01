@@ -69,14 +69,14 @@ func init() {
 }
 
 // readersFor returns the reader parties of tail.
-func (s *server) readersFor(tail string) []partyID {
+func (srv *server) readersFor(tail string) []partyID {
 	roles, known := readerRolesByTail[tail]
 	if !known {
 		panic("disclosure-service: no reader role for " + tail)
 	}
 	parties := make([]partyID, 0, len(roles))
 	for _, role := range roles {
-		party := s.opts.readerParties.partyFor(role)
+		party := srv.opts.readerParties.partyFor(role)
 		if party == "" {
 			panic(fmt.Sprintf("disclosure-service: reader role %d of %s has no party", role, tail))
 		}

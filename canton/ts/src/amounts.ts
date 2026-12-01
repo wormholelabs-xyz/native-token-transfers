@@ -1,5 +1,5 @@
 // NTT amount trimming, as NttManager.Transfer does it (Wormhole.Ntt.Amount trimAmountTo,
-// untrimAmount), so a transfer with dust is refused before anything is submitted.
+// untrimToDecimals), so a transfer with dust is refused before anything is submitted.
 import { NTT_WIRE_DECIMALS_MAX } from "./constants.js";
 
 /** A wire amount: `amount` units at `decimals` places (at most 8) */
@@ -35,7 +35,7 @@ export function trimAmount(
   };
 }
 
-/** A wire amount rescaled to `toDecimals`, truncating (Amount.daml untrimAmount) */
+/** A wire amount rescaled to `toDecimals`, truncating (Amount.daml untrimToDecimals) */
 export function untrimAmount(
   trimmed: CantonTrimmedAmount,
   toDecimals: number

@@ -82,10 +82,10 @@ the upgrades of a package in order.
 
 Version 0.7.1 builds against core 0.12.4 (`c927dd91...`, SDK 3.7.3) and has
 the package id
-`c2f950e35a46be9c3a6731cf98a1fc499ad08b812a62529f0a952b90cb4de55f`.
+`58d6e1831b727aa0fa9b8c833f93526d3c9f13a826fbc86f63ca5f323708c5ea`.
 `wormhole-genesis` 0.3.1 builds against `ntt` 0.7.1 and core 0.12.4. It has
 the package id
-`ed5c75b23177c6889ef782d582984d0e9daff63cf25ea74b38448a22a90df1b7`.
+`48c33d2e4c2d6395e87352ded4681fda8d4e63def2e209378933ccc87b7d1709`.
 `ntt/daml.yaml` has no
 `upgrades:` field. Use participants that have no earlier `ntt` package.
 

@@ -104,11 +104,25 @@ template NttGovernance
       -- form). Lock/unlock has no minter: @admin@ only.
       controller admin :: (if tokenConfig == BurnMint then [guardianGovernance] else [])
       do
-        (managerCid, emitterCid, ledgerCid, transceiverInitMessage) <- registerManagerBody
-          guardianGovernance nttCustody nextId admin chainId
-          emitterRegistryCid replayRootRegistryCid claimedRootsNodeCid
-          instrumentId instrumentNonce tokenConfig tokenDecimals factory
-          coreStateCid consistencyLevel emitterFeeAllocation claimFeeAllocation feeAllocation
+        (managerCid, emitterCid, ledgerCid, transceiverInitMessage) <- registerManagerBody ManagerRegistration with
+          guardianGovernance
+          nttCustody
+          managerId = nextId
+          admin
+          chainId
+          emitterRegistryCid
+          replayRootRegistryCid
+          claimedRootsNodeCid
+          instrumentId
+          instrumentNonce
+          tokenConfig
+          tokenDecimals
+          factory
+          coreStateCid
+          consistencyLevel
+          emitterFeeAllocation
+          claimFeeAllocation
+          feeAllocation
         successorRootCid <- create this with nextId = nextId + 1
         pure (successorRootCid, managerCid, emitterCid, ledgerCid, transceiverInitMessage)
 
@@ -185,11 +199,25 @@ template NttGovernance
               id = nttInstrumentIdFor admin instrumentNonce
 
         -- 9. Run the shared registration body; recreate the root once.
-        (managerCid, emitterCid, ledgerCid, transceiverInitMessage) <- registerManagerBody
-          guardianGovernance nttCustody nextId admin chainId
-          emitterRegistryCid replayRootRegistryCid claimedRootsNodeCid
-          instrumentId instrumentNonce BurnMint tokenDecimals factory
-          coreStateCid consistencyLevel emitterFeeAllocation claimFeeAllocation feeAllocation
+        (managerCid, emitterCid, ledgerCid, transceiverInitMessage) <- registerManagerBody ManagerRegistration with
+          guardianGovernance
+          nttCustody
+          managerId = nextId
+          admin
+          chainId
+          emitterRegistryCid
+          replayRootRegistryCid
+          claimedRootsNodeCid
+          instrumentId
+          instrumentNonce
+          tokenConfig = BurnMint
+          tokenDecimals
+          factory
+          coreStateCid
+          consistencyLevel
+          emitterFeeAllocation
+          claimFeeAllocation
+          feeAllocation
         let replayRecord = recordGovernanceDigest
               evictedGovernanceMaxTimestampSeconds consumedGovernance vaa.hash vaa.timestamp
         assertMsg "ntt governance: VAA digest not recorded"
@@ -208,35 +236,35 @@ nttGovernanceReplayRecordOf root = GovernanceReplayRecord with
   consumedGovernance = root.consumedGovernance
   evictedGovernanceMaxTimestampSeconds = root.evictedGovernanceMaxTimestampSeconds
 
+-- | Inputs of 'registerManagerBody'. @managerId@ is the root's @nextId@.
+data ManagerRegistration = ManagerRegistration with
+    guardianGovernance    : Party
+    nttCustody            : Party
+    managerId             : Int
+    admin                 : Party  -- the registering admin
+    chainId               : Int
+    emitterRegistryCid    : ContractId EmitterRegistry
+    replayRootRegistryCid : ContractId ReplayRootRegistry
+    claimedRootsNodeCid   : ContractId ReplayNode
+    instrumentId          : InstrumentId
+    instrumentNonce       : Int
+    tokenConfig           : NttTokenConfig
+    tokenDecimals         : Int
+    factory               : NttFactory
+    coreStateCid          : ContractId CoreState  -- also funds the TransceiverInit broadcast
+    consistencyLevel      : Int                   -- the TransceiverInit broadcast
+    emitterFeeAllocation  : Optional (ContractId Allocation, ExtraArgs)
+    claimFeeAllocation    : Optional (ContractId Allocation, ExtraArgs)
+    feeAllocation         : Optional (ContractId Allocation, ExtraArgs)  -- the TransceiverInit message fee
+
 -- | Registration body shared by 'RegisterManager' and 'RegisterManagerByVaa':
 -- mints the transceiver 'Emitter', claims the replay-trie root, creates the
 -- 'NttManager' (and 'LockedLedger' for lock/unlock), publishes the deployment
 -- identity for the accountant. Callers create the successor 'NttGovernance' root.
 registerManagerBody
-  : Party                          -- guardianGovernance
-  -> Party                          -- nttCustody
-  -> Int                            -- nextId (this deployment's managerId)
-  -> Party                          -- admin (the registering admin)
-  -> Int                            -- chainId
-  -> ContractId EmitterRegistry
-  -> ContractId ReplayRootRegistry
-  -> ContractId ReplayNode          -- claimedRootsNodeCid
-  -> InstrumentId
-  -> Int                            -- instrumentNonce
-  -> NttTokenConfig
-  -> Int                            -- tokenDecimals
-  -> NttFactory
-  -> ContractId CoreState           -- also funds the TransceiverInit broadcast
-  -> Int                            -- consistencyLevel (the TransceiverInit broadcast)
-  -> Optional (ContractId Allocation, ExtraArgs)  -- emitterFeeAllocation
-  -> Optional (ContractId Allocation, ExtraArgs)  -- claimFeeAllocation
-  -> Optional (ContractId Allocation, ExtraArgs)  -- feeAllocation (TransceiverInit message fee)
+  : ManagerRegistration
   -> Update (ContractId NttManager, ContractId Emitter, Optional (ContractId LockedLedger), WormholeMessage)
-registerManagerBody
-  guardianGovernance nttCustody nextId admin chainId
-  emitterRegistryCid replayRootRegistryCid claimedRootsNodeCid
-  instrumentId instrumentNonce tokenConfig tokenDecimals factory
-  coreStateCid consistencyLevel emitterFeeAllocation claimFeeAllocation feeAllocation = do
+registerManagerBody ManagerRegistration{..} = do
     -- 'untrimToDecimal' is exact only up to Daml Decimal's 10 fractional digits.
     assertMsg "ntt: tokenDecimals must be between 0 and 10"
       (tokenDecimals >= 0 && tokenDecimals <= 10)
@@ -244,7 +272,7 @@ registerManagerBody
       (chainId > 0 && chainId <= 65535)
     -- Uint8 on the wire; the watcher drops out-of-range messages and this
     -- one-shot init cannot be re-broadcast.
-    assertMsg "ntt: consistency level must be a uint8" (isUint8 consistencyLevel)
+    assertMsg "ntt: consistency level must be a uint8" (checkFitsUint8 consistencyLevel)
     assertMsg "ntt: factory type does not match the token config"
       (factoryMatchesConfig tokenConfig factory)
     case tokenConfig of
@@ -270,8 +298,8 @@ registerManagerBody
     assertMsg "ntt: transceiver emitter is not owned by guardianGovernance"
       (emitter.owner == guardianGovernance)
 
-    let managerAddress = nttManagerAddressFor guardianGovernance admin nextId
-        namespace = nttNamespaceFor instrumentId admin nextId
+    let managerAddress = nttManagerAddressFor guardianGovernance admin managerId
+        namespace = nttNamespaceFor instrumentId admin managerId
 
     -- Replay-trie root scoped under gg by namespace; the core consumes the
     -- (gg, namespace) claim digest, so a second root fails.
@@ -302,7 +330,7 @@ registerManagerBody
       nttCustody
       reserveCustodian
       chainId
-      managerId = nextId
+      managerId
       managerAddress
       transceiverEmitterId = emitter.emitterId
       instrumentId

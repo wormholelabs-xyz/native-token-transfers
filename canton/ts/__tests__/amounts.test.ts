@@ -10,7 +10,7 @@ import {
 import { encoding } from "@wormhole-foundation/sdk-base";
 import { deserialize } from "@wormhole-foundation/sdk-definitions";
 
-describe("trimming (Amount.daml trimAmountTo, untrimAmount)", () => {
+describe("trimming (Amount.daml trimAmountTo, untrimToDecimals)", () => {
   it.each([
     // raw, from, to, trimmed amount, trimmed decimals
     [123_456_789_012n, 10, 18, 1_234_567_890n, 8],

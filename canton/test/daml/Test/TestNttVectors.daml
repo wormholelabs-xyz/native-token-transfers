@@ -215,7 +215,7 @@ testVectorExactLengthNativeTokenTransferNoPayload =
 -- TrimmedAmount numeric vectors, ported from
 -- solana/modules/ntt-messages/src/trimmed_amount.rs and the identical Sui
 -- suite. The reference `trim` takes (amount, fromDecimals, toDecimals) and
--- trims to min(8, fromDecimals, toDecimals). Canton's `trimAmount` takes only
+-- trims to min(8, fromDecimals, toDecimals). Canton's `trimToWireDecimals` takes only
 -- (amount, fromDecimals) and trims to min(8, fromDecimals): it has no
 -- destination-decimals input because a Canton deployment stores no per-peer
 -- decimals. These tests pin where the two agree and where they diverge.
@@ -226,34 +226,34 @@ testTrimVectorsMatching : Script ()
 testTrimVectorsMatching = do
   -- reference trim(1e17, from=18, to=13) -> {amount 1e7, decimals 8};
   -- min(8,18,13) == min(8,18) == 8, so Canton agrees.
-  let t1 = trimAmount 100000000000000000 18
+  let t1 = trimToWireDecimals 100000000000000000 18
   t1 === TrimmedAmount with decimals = 8, amount = 10000000
 
   -- reference trim(1e17, from=7, to=11) -> unchanged at decimals 7 (NOOP);
   -- min(8,7,11) == min(8,7) == 7.
-  let t2 = trimAmount 100000000000000000 7
+  let t2 = trimToWireDecimals 100000000000000000 7
   t2 === TrimmedAmount with decimals = 7, amount = 100000000000000000
 
   -- reference trim(5e18,18,8).untrim(18) == 5e18 (EVM testTrimmingRoundTrip,
   -- scaled down from 50e18: the reference uses a uint256/u64 amount, but 50e18
   -- exceeds Daml's signed 64-bit Int max (~9.2e18) and cannot be written here
   -- at all -- see testAmountUint64Bound for that divergence).
-  let t3 = trimAmount 5000000000000000000 18
-  untrimAmount t3 18 === 5000000000000000000
+  let t3 = trimToWireDecimals 5000000000000000000 18
+  untrimToDecimals t3 18 === 5000000000000000000
 
   -- reference {amount 1, decimals 6}.untrim(13) == 1e7.
-  untrimAmount (TrimmedAmount with decimals = 6, amount = 1) 13 === 10000000
+  untrimToDecimals (TrimmedAmount with decimals = 6, amount = 1) 13 === 10000000
 
   -- reference trim(100555555555555555,18,9).untrim(18) == 100555550000000000;
   -- min(8,18,9) == 8, matches Canton.
-  let t5 = trimAmount 100555555555555555 18
-  untrimAmount t5 18 === 100555550000000000
+  let t5 = trimToWireDecimals 100555555555555555 18
+  untrimToDecimals t5 18 === 100555550000000000
 
 -- | The destination-decimals cases. The reference trims to
 -- min(8, fromDecimals, toDecimals) so no precision is put on the wire that the
 -- peer cannot represent, and rejects any leftover dust at send time. The
 -- manager now uses 'trimAmountTo' for exactly this, so it matches the reference
--- here. (The bare two-argument 'trimAmount' still trims by source decimals
+-- here. (The bare two-argument 'trimToWireDecimals' still trims by source decimals
 -- only and is retained for the codec-level round-trip vectors; the manager does
 -- not use it on the send path.)
 testTrimToPeerDecimals : Script ()
@@ -262,23 +262,23 @@ testTrimToPeerDecimals = do
   trimAmountTo 158434 6 3 === TrimmedAmount with decimals = 3, amount = 158
   -- The bare source-only helper keeps all 6 decimals (why the manager must not
   -- use it against a lower-decimals peer).
-  trimAmount 158434 6 === TrimmedAmount with decimals = 6, amount = 158434
+  trimToWireDecimals 158434 6 === TrimmedAmount with decimals = 6, amount = 158434
 
   -- reference trim(100555555555555555, from=18, to=1).untrim(18)
   --   == 100000000000000000 (trimmed to 1 decimal).
   let t = trimAmountTo 100555555555555555 18 1
-  untrimAmount t 18 === 100000000000000000
+  untrimToDecimals t 18 === 100000000000000000
 
   -- A round amount for a 3-decimal peer survives with no dust: 158000 units at
   -- 6 decimals (= 0.158) trims to {158, dec 3} and round-trips exactly, so the
   -- manager's dust check (untrim == raw) passes.
   let onWire = trimAmountTo 158000 6 3
   onWire === TrimmedAmount with decimals = 3, amount = 158
-  untrimAmount onWire 6 === 158000
+  untrimToDecimals onWire 6 === 158000
 
   -- 158434 does NOT round-trip to a 3-decimal peer (untrim gives 158000, not
   -- 158434), which is exactly the dust the manager's Transfer now rejects.
-  assert (untrimAmount (trimAmountTo 158434 6 3) 6 /= 158434)
+  assert (untrimToDecimals (trimAmountTo 158434 6 3) 6 /= 158434)
 
 -- | The wire amount field is a uint64 (0 .. 2^64-1). Daml's Int is signed
 -- 64-bit, so its max is 2^63-1 (about 9.2e18). Amounts in [2^63, 2^64) are
@@ -293,7 +293,7 @@ testAmountUint64Bound = do
   -- The largest amount Canton can carry; one more would not typecheck as an
   -- Int literal and larger values decoded off the wire overflow at runtime.
   let maxInt = 9223372036854775807
-  (trimAmount maxInt 0).amount === maxInt
+  (trimToWireDecimals maxInt 0).amount === maxInt
   pure ()
 
 ----------------------------------------------------------------------

@@ -133,10 +133,10 @@ const (
 )
 
 // isCORSGETRoute reports whether a GET to r's path reaches one of corsGETPatterns.
-func (s *server) isCORSGETRoute(r *http.Request) bool {
+func (srv *server) isCORSGETRoute(r *http.Request) bool {
 	probe := r.WithContext(r.Context())
 	probe.Method = http.MethodGet
-	_, pattern := s.mux.Handler(probe)
+	_, pattern := srv.mux.Handler(probe)
 	return corsGETPatterns[pattern]
 }
 
@@ -153,10 +153,10 @@ func writeCORSPreflight(w http.ResponseWriter) {
 
 // ServeHTTP sheds a request past maxConcurrentInboundRequests with a 503 and bounds each request
 // by inboundRequestDeadline. The per-client rate limit belongs to the edge proxy.
-func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (srv *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if s.isCORSGETRoute(r) {
+	if srv.isCORSGETRoute(r) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Expose-Headers", corsExposedHeaders)
 		if r.Method == http.MethodOptions {
@@ -165,19 +165,19 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if pathsOutsideInboundCap[r.URL.Path] {
-		s.mux.ServeHTTP(w, r)
+		srv.mux.ServeHTTP(w, r)
 		return
 	}
 	select {
-	case s.inboundSlots <- struct{}{}:
+	case srv.inboundSlots <- struct{}{}:
 	default:
-		s.writePublicError(w, r, http.StatusServiceUnavailable, errInboundBusy)
+		srv.writePublicError(w, r, http.StatusServiceUnavailable, errInboundBusy)
 		return
 	}
-	defer func() { <-s.inboundSlots }()
-	ctx, cancel := context.WithTimeout(r.Context(), s.inboundRequestDeadline)
+	defer func() { <-srv.inboundSlots }()
+	ctx, cancel := context.WithTimeout(r.Context(), srv.inboundRequestDeadline)
 	defer cancel()
-	s.mux.ServeHTTP(w, r.WithContext(ctx))
+	srv.mux.ServeHTTP(w, r.WithContext(ctx))
 }
 
 // probeResponse is the public body of /v1/healthz and /v1/readyz.
@@ -187,7 +187,7 @@ type probeResponse struct {
 
 // handleHealthz is liveness: 200 for each GET, at a constant cost, also while the inbound cap is
 // full. The reader parties go to the startup log only.
-func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+func (srv *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "disclosure-service: method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -197,17 +197,17 @@ func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 
 // handleReadyz is 200 only when the readiness probe's last ledger-end call succeeded; else 503
 // with the fixed public body.
-func (s *server) handleReadyz(w http.ResponseWriter, r *http.Request) {
+func (srv *server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "disclosure-service: method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	checkErr, ranUpstreamCheck := s.readiness.checkLedgerEnd(r.Context())
+	checkErr, ranUpstreamCheck := srv.readiness.checkLedgerEnd(r.Context())
 	if checkErr != nil {
 		readyzErr := fmt.Errorf("readyz: ledger-end: %w", checkErr)
 		// One log line for each upstream check bounds the log rate during an upstream failure.
 		if ranUpstreamCheck {
-			s.writePublicError(w, r, http.StatusServiceUnavailable, readyzErr)
+			srv.writePublicError(w, r, http.StatusServiceUnavailable, readyzErr)
 		} else {
 			writeUnloggedPublicError(w, http.StatusServiceUnavailable, readyzErr)
 		}
@@ -244,18 +244,18 @@ var registryIndexEndpoints = []map[string]any{
 	{"method": "POST", "path": "/registry/allocations/v1/{allocationId}/choice-contexts/{execute-transfer|withdraw|cancel}", "about": "CIP-0056 allocation-v1: choice context for an allocation"},
 }
 
-func (s *server) handleIndex(w http.ResponseWriter, r *http.Request) {
+func (srv *server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "disclosure-service: method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.apiIndex())
+	writeJSON(w, http.StatusOK, srv.apiIndex())
 }
 
 // apiIndex is /v1's payload: every endpoint this server answers and its parameters.
-func (s *server) apiIndex() map[string]any {
+func (srv *server) apiIndex() map[string]any {
 	endpoints := append([]map[string]any{}, flowIndexEndpoints...)
-	if s.registry != nil {
+	if srv.registry != nil {
 		endpoints = append(endpoints, registryIndexEndpoints...)
 	}
 	return map[string]any{

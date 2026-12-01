@@ -99,9 +99,9 @@ func truncateForError(clientValue string) string {
 //
 // SECURITY: err can hold upstream bodies, URLs, IP addresses, and file paths. Only the log sees it.
 // The path and err are quoted: a client value cannot start a new log line.
-func (s *server) writePublicError(w http.ResponseWriter, r *http.Request, status int, err error) {
+func (srv *server) writePublicError(w http.ResponseWriter, r *http.Request, status int, err error) {
 	requestID := writeUnloggedPublicError(w, status, err)
-	s.logger.Printf("disclosure-service: request %s %q: status %d: %q", requestID, r.URL.Path, status, err.Error())
+	srv.logger.Printf("disclosure-service: request %s %q: status %d: %q", requestID, r.URL.Path, status, err.Error())
 }
 
 // writeUnloggedPublicError writes the fixed 5xx body and returns its request id.
@@ -116,18 +116,18 @@ func writeUnloggedPublicError(w http.ResponseWriter, status int, err error) (req
 }
 
 // writeFlowError writes a 4xx flowError with its own message; every other error is a fixed 5xx.
-func (s *server) writeFlowError(w http.ResponseWriter, r *http.Request, err error) {
+func (srv *server) writeFlowError(w http.ResponseWriter, r *http.Request, err error) {
 	var flowErr *flowError
 	if !errors.As(err, &flowErr) {
-		s.writePublicError(w, r, http.StatusInternalServerError, err)
+		srv.writePublicError(w, r, http.StatusInternalServerError, err)
 		return
 	}
 	if flowErr.status >= 500 {
-		s.writePublicError(w, r, flowErr.status, err)
+		srv.writePublicError(w, r, flowErr.status, err)
 		return
 	}
 	if flowErr.status < 400 {
-		s.writePublicError(w, r, http.StatusInternalServerError, fmt.Errorf("flowError with non-error status %d: %w", flowErr.status, err))
+		srv.writePublicError(w, r, http.StatusInternalServerError, fmt.Errorf("flowError with non-error status %d: %w", flowErr.status, err))
 		return
 	}
 	requestID := newRequestID()

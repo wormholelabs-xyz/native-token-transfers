@@ -197,11 +197,11 @@ checkVaaIsCurrentSetGovernance coreState vaa = do
   assertMsg "ntt governance: wrong emitter address"
     (vaa.emitterAddress == coreState.governanceContract)
 
-isUint8 : Int -> Bool
-isUint8 wireField = wireField >= 0 && wireField <= 255
+checkFitsUint8 : Int -> Bool
+checkFitsUint8 wireField = wireField >= 0 && wireField <= 255
 
-isUint32 : Int -> Bool
-isUint32 wireField = wireField >= 0 && wireField <= 4294967295
+checkFitsUint32 : Int -> Bool
+checkFitsUint32 wireField = wireField >= 0 && wireField <= 4294967295
 
 -- | Domain-separation tag for NTT manager addresses.
 nttManagerAddressTag : Text
@@ -488,7 +488,7 @@ template NttManager
         assertMsg "ntt: peer transceiver address must be non-zero"
           (not (isZeroAddress peer.transceiverAddress))
         -- Uint8 on the wire; the watcher drops out-of-range messages.
-        assertMsg "ntt: consistency level must be a uint8" (isUint8 consistencyLevel)
+        assertMsg "ntt: consistency level must be a uint8" (checkFitsUint8 consistencyLevel)
         successorManagerCid <- create this with peers = Map.insert chainId peer peers, peerEpoch = peerEpoch + 1
         transceiver <- fetch transceiverEmitterCid
         assertMsg "ntt: transceiver emitter is not this deployment's"
@@ -671,7 +671,7 @@ template NttManager
           _ -> abort "ntt governance: not an accept-admin action"
 
         exercise proposalCid AcceptAdminTransfer with
-          mgrCid = self
+          managerCid = self
           ledgerCid
           vettedFactory = factory
           extraArgs
@@ -804,8 +804,8 @@ template NttManager
         assertMsg "ntt: manager address does not match the caller's expected manager"
           (expectedManagerAddress == managerAddress)
         -- Uint8 and uint32 on the wire; the watcher drops out-of-range messages.
-        assertMsg "ntt: consistency level must be a uint8" (isUint8 consistencyLevel)
-        assertMsg "ntt: nonce must be a uint32" (isUint32 nonce)
+        assertMsg "ntt: consistency level must be a uint8" (checkFitsUint8 consistencyLevel)
+        assertMsg "ntt: nonce must be a uint32" (checkFitsUint32 nonce)
         assertMsg "ntt: recipient address is not a well-formed UniversalAddress"
           (checkHexValueIsWellFormed recipientAddress)
         assertMsg "ntt: recipient address must be non-zero"
@@ -818,7 +818,7 @@ template NttManager
         -- Dust check: the trimmed amount must rescale to exactly @rawAmount@, so
         -- the amount locked or burned equals what the peer releases or mints.
         assertMsg "ntt: transfer amount has dust the peer cannot represent"
-          (untrimAmount trimmed tokenDecimals == rawAmount)
+          (untrimToDecimals trimmed tokenDecimals == rawAmount)
         transceiver <- fetch transceiverEmitterCid
         assertMsg "ntt: transceiver emitter is not this deployment's"
           (transceiver.owner == guardianGovernance
@@ -1070,18 +1070,18 @@ template AdminTransferProposal
     -- acceptor names the committed factory it vetted.
     choice AcceptAdminTransfer : (ContractId NttManager, Optional (ContractId LockedLedger))
       with
-        mgrCid        : ContractId NttManager
+        managerCid    : ContractId NttManager
         ledgerCid     : Optional (ContractId LockedLedger)  -- required for lock/unlock
         vettedFactory : NttFactory
         extraArgs     : ExtraArgs
       controller newAdmin
       do
-        manager <- fetch mgrCid
+        manager <- fetch managerCid
         assertMsg "ntt: proposal is not for this deployment"
           (manager.managerAddress == managerAddress)
         assertMsg "ntt: proposal is not by the deployment's current admin"
           (manager.admin == admin)
-        exercise mgrCid TransferAdmin with newAdmin, ledgerCid, vettedFactory, extraArgs
+        exercise managerCid TransferAdmin with newAdmin, ledgerCid, vettedFactory, extraArgs
 
     -- | Proposer withdraws the offer.
     choice RetractAdminTransfer : ()

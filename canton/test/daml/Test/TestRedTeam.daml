@@ -918,7 +918,7 @@ testRedTeamUnauthorizedMovesRejected = do
           createCmd AdminTransferProposal with admin = mallory, newAdmin = mallory, managerAddress = managerA.managerAddress
         fmap (const ()) <$> trySubmit (withReads env [mallory] []) do
           exerciseCmd proposalCid AcceptAdminTransfer with
-            mgrCid = lockA
+            managerCid = lockA
             ledgerCid = Some ledgerA
             vettedFactory = managerA.factory
             extraArgs = emptyExtraArgs

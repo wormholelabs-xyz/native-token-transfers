@@ -296,13 +296,13 @@ func (digest vaaDigestHex) replayTrieKeyHex() string         { return digest.vaa
 func (digest claimedRootDigestHex) replayTrieKeyHex() string { return digest.claimedRootDigestHexText }
 
 // flowQuery builds a query for tail at offset, capped at maxMatchingContractsPerQuery.
-func (s *server) flowQuery(tail string, offset int64, fieldMatches ...createArgumentFieldMatch) (activeContractsQuery, error) {
+func (srv *server) flowQuery(tail string, offset int64, fieldMatches ...createArgumentFieldMatch) (activeContractsQuery, error) {
 	template, ok := flowTemplateByTail[tail]
 	if !ok {
 		return activeContractsQuery{}, newFlowError(http.StatusInternalServerError, "template %q is not a flow template", tail)
 	}
 	return activeContractsQuery{
-		readerParties:  s.readersFor(tail),
+		readerParties:  srv.readersFor(tail),
 		template:       template,
 		activeAtOffset: offset,
 		fieldMatches:   fieldMatches,
@@ -311,16 +311,16 @@ func (s *server) flowQuery(tail string, offset int64, fieldMatches ...createArgu
 }
 
 // fetchDecoded runs flowQuery(tail, offset, fieldMatches...) and decodes each createArgument into T.
-func fetchDecoded[T any](ctx context.Context, s *server, tail string, offset int64, fieldMatches ...createArgumentFieldMatch) ([]decodedEntry[T], error) {
-	query, err := s.flowQuery(tail, offset, fieldMatches...)
+func fetchDecoded[T any](ctx context.Context, srv *server, tail string, offset int64, fieldMatches ...createArgumentFieldMatch) ([]decodedEntry[T], error) {
+	query, err := srv.flowQuery(tail, offset, fieldMatches...)
 	if err != nil {
 		return nil, err
 	}
-	return fetchDecodedQuery[T](ctx, s, query)
+	return fetchDecodedQuery[T](ctx, srv, query)
 }
 
-func fetchDecodedQuery[T any](ctx context.Context, s *server, query activeContractsQuery) ([]decodedEntry[T], error) {
-	entries, err := s.fetchEntries(ctx, query)
+func fetchDecodedQuery[T any](ctx context.Context, srv *server, query activeContractsQuery) ([]decodedEntry[T], error) {
+	entries, err := srv.fetchEntries(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -336,8 +336,8 @@ func fetchDecodedQuery[T any](ctx context.Context, s *server, query activeContra
 }
 
 // fetchEntries runs query and checks each returned template id.
-func (s *server) fetchEntries(ctx context.Context, query activeContractsQuery) ([]acsEntry, error) {
-	entries, err := s.acs.ActiveContracts(ctx, query)
+func (srv *server) fetchEntries(ctx context.Context, query activeContractsQuery) ([]acsEntry, error) {
+	entries, err := srv.acs.ActiveContracts(ctx, query)
 	if err != nil {
 		return nil, &flowError{status: upstreamErrorStatus(err), msg: fmt.Sprintf("disclosure-service: query %s: %v", query.template, err), cause: err}
 	}
@@ -363,24 +363,24 @@ func reserveCustodianFor(guardianGovernance, nttCustody, admin partyID) partyID 
 
 // checkReserveCustodianFollowsAdmin mirrors the NttManager template's ensure clause. A payload
 // with no nttCustody predates ntt 0.4.0.
-func checkReserveCustodianFollowsAdmin(mgr daNttManager) error {
-	if mgr.NttCustody == "" {
-		return newFlowError(http.StatusInternalServerError, "NttManager %s has no nttCustody: ntt 0.4.0 or later is required", mgr.ManagerAddress)
+func checkReserveCustodianFollowsAdmin(manager daNttManager) error {
+	if manager.NttCustody == "" {
+		return newFlowError(http.StatusInternalServerError, "NttManager %s has no nttCustody: ntt 0.4.0 or later is required", manager.ManagerAddress)
 	}
-	if mgr.ReserveCustodian == "" {
-		return newFlowError(http.StatusInternalServerError, "NttManager %s has no reserveCustodian: ntt 0.4.0 or later is required", mgr.ManagerAddress)
+	if manager.ReserveCustodian == "" {
+		return newFlowError(http.StatusInternalServerError, "NttManager %s has no reserveCustodian: ntt 0.4.0 or later is required", manager.ManagerAddress)
 	}
-	if want := reserveCustodianFor(mgr.GuardianGovernance, mgr.NttCustody, mgr.Admin); mgr.ReserveCustodian != want {
-		return newFlowError(http.StatusInternalServerError, "NttManager %s reserveCustodian is %s, expected %s", mgr.ManagerAddress, mgr.ReserveCustodian, want)
+	if want := reserveCustodianFor(manager.GuardianGovernance, manager.NttCustody, manager.Admin); manager.ReserveCustodian != want {
+		return newFlowError(http.StatusInternalServerError, "NttManager %s reserveCustodian is %s, expected %s", manager.ManagerAddress, manager.ReserveCustodian, want)
 	}
-	if mgr.ReserveCustodian == mgr.GuardianGovernance {
-		return newFlowError(http.StatusInternalServerError, "NttManager %s reserveCustodian is guardianGovernance", mgr.ManagerAddress)
+	if manager.ReserveCustodian == manager.GuardianGovernance {
+		return newFlowError(http.StatusInternalServerError, "NttManager %s reserveCustodian is guardianGovernance", manager.ManagerAddress)
 	}
-	if mgr.Admin == mgr.NttCustody {
-		return newFlowError(http.StatusInternalServerError, "NttManager %s admin is nttCustody", mgr.ManagerAddress)
+	if manager.Admin == manager.NttCustody {
+		return newFlowError(http.StatusInternalServerError, "NttManager %s admin is nttCustody", manager.ManagerAddress)
 	}
-	if mgr.NttCustody == mgr.GuardianGovernance {
-		return newFlowError(http.StatusInternalServerError, "NttManager %s nttCustody is guardianGovernance", mgr.ManagerAddress)
+	if manager.NttCustody == manager.GuardianGovernance {
+		return newFlowError(http.StatusInternalServerError, "NttManager %s nttCustody is guardianGovernance", manager.ManagerAddress)
 	}
 	return nil
 }
@@ -407,18 +407,18 @@ func findManager(entries []decodedEntry[daNttManager], manager managerAddressHex
 // findGuardianAnchor selects the entry whose guardianGovernance equals gg. When gg is empty
 // (the register flow's optional param), it instead requires the fetched set to hold exactly one
 // entry; an ambiguous set without gg is a 409, because the client resolves it by supplying gg.
-func findGuardianAnchor[T guardianAnchored](entries []decodedEntry[T], gg partyID, label string) (decodedEntry[T], error) {
-	if gg != "" {
+func findGuardianAnchor[T guardianAnchored](entries []decodedEntry[T], guardianGovernance partyID, label string) (decodedEntry[T], error) {
+	if guardianGovernance != "" {
 		match, matchCount := matchOne(entries, func(entry decodedEntry[T]) bool {
-			return entry.value.guardianGovernanceParty() == gg
+			return entry.value.guardianGovernanceParty() == guardianGovernance
 		})
 		switch {
 		case matchCount == 1:
 			return match, nil
 		case matchCount == 0:
-			return decodedEntry[T]{}, newFlowError(http.StatusNotFound, "no %s for gg %s", label, gg)
+			return decodedEntry[T]{}, newFlowError(http.StatusNotFound, "no %s for gg %s", label, guardianGovernance)
 		default:
-			return decodedEntry[T]{}, newFlowError(http.StatusInternalServerError, "found %d %s for gg %s, expected exactly 1", matchCount, label, gg)
+			return decodedEntry[T]{}, newFlowError(http.StatusInternalServerError, "found %d %s for gg %s, expected exactly 1", matchCount, label, guardianGovernance)
 		}
 	}
 	match, matchCount := matchOne(entries, func(decodedEntry[T]) bool { return true })
@@ -433,7 +433,7 @@ func findGuardianAnchor[T guardianAnchored](entries []decodedEntry[T], gg partyI
 }
 
 // checkReplayNodeCovers requires node to be the node of the (consumer, namespace) trie of gg whose prefix covers key.
-func checkReplayNodeCovers(node daReplayNode, consumer, gg partyID, namespace string, key replayTrieKey) error {
+func checkReplayNodeCovers(node daReplayNode, consumer, guardianGovernance partyID, namespace string, key replayTrieKey) error {
 	keyHex := key.replayTrieKeyHex()
 	if len(keyHex) != 64 {
 		panic(fmt.Sprintf("disclosure-service: replay trie key has %d characters, expected 64", len(keyHex)))
@@ -441,8 +441,8 @@ func checkReplayNodeCovers(node daReplayNode, consumer, gg partyID, namespace st
 	if node.Consumer != consumer {
 		return fmt.Errorf("ReplayNode consumer is %s, expected %s", node.Consumer, consumer)
 	}
-	if node.GuardianGovernance != gg {
-		return fmt.Errorf("ReplayNode guardianGovernance is %s, expected %s", node.GuardianGovernance, gg)
+	if node.GuardianGovernance != guardianGovernance {
+		return fmt.Errorf("ReplayNode guardianGovernance is %s, expected %s", node.GuardianGovernance, guardianGovernance)
 	}
 	if node.Namespace != namespace {
 		return fmt.Errorf("ReplayNode namespace is %q, expected %q", node.Namespace, namespace)
@@ -454,12 +454,12 @@ func checkReplayNodeCovers(node daReplayNode, consumer, gg partyID, namespace st
 }
 
 // checkGuardianAnchorIs requires the guardianGovernance of a core singleton to be gg.
-func checkGuardianAnchorIs(anchor daGuardianAnchor, gg partyID) error {
-	if gg == "" {
+func checkGuardianAnchorIs(anchor daGuardianAnchor, guardianGovernance partyID) error {
+	if guardianGovernance == "" {
 		panic("disclosure-service: core singleton check without a guardianGovernance party")
 	}
-	if anchor.GuardianGovernance != gg {
-		return fmt.Errorf("guardianGovernance is %s, expected %s", anchor.GuardianGovernance, gg)
+	if anchor.GuardianGovernance != guardianGovernance {
+		return fmt.Errorf("guardianGovernance is %s, expected %s", anchor.GuardianGovernance, guardianGovernance)
 	}
 	return nil
 }
@@ -484,16 +484,16 @@ func findTransceiverEmitter(entries []decodedEntry[daEmitter], emitterID json.Nu
 }
 
 // checkCoinFactoryAdminIsGuardianGovernance mirrors requireCanonicalFactory's admin check.
-func checkCoinFactoryAdminIsGuardianGovernance(factory decodedEntry[daCoinFactory], gg partyID) error {
-	if partyID(factory.value.Admin) != gg {
-		return newFlowError(http.StatusInternalServerError, "committed CoinFactory %s has admin %s, expected guardianGovernance %s", factory.entry.ContractID, factory.value.Admin, gg)
+func checkCoinFactoryAdminIsGuardianGovernance(factory decodedEntry[daCoinFactory], guardianGovernance partyID) error {
+	if partyID(factory.value.Admin) != guardianGovernance {
+		return newFlowError(http.StatusInternalServerError, "committed CoinFactory %s has admin %s, expected guardianGovernance %s", factory.entry.ContractID, factory.value.Admin, guardianGovernance)
 	}
 	return nil
 }
 
-func findCanonicalCoinFactory(entries []decodedEntry[daCoinFactory], gg partyID) (decodedEntry[daCoinFactory], error) {
+func findCanonicalCoinFactory(entries []decodedEntry[daCoinFactory], guardianGovernance partyID) (decodedEntry[daCoinFactory], error) {
 	return exactlyOne(entries, roleCanonicalCoinFactory, func(entry decodedEntry[daCoinFactory]) bool {
-		return partyID(entry.value.Admin) == gg
+		return partyID(entry.value.Admin) == guardianGovernance
 	})
 }
 
@@ -509,9 +509,9 @@ func requireFactoryTag(factory daNttFactory, wantTag string) error {
 
 // requireTokenConfig checks mgr's tokenConfig against want, mirroring the Daml module's own
 // per-flow mode assert (e.g. releaseDisclosures requires LockUnlock).
-func requireTokenConfig(mgr daNttManager, want, flow string) error {
-	if mgr.TokenConfig != want {
-		return newFlowError(http.StatusConflict, "flow %s requires a %s deployment, this deployment is %s", flow, want, mgr.TokenConfig)
+func requireTokenConfig(manager daNttManager, want, flow string) error {
+	if manager.TokenConfig != want {
+		return newFlowError(http.StatusConflict, "flow %s requires a %s deployment, this deployment is %s", flow, want, manager.TokenConfig)
 	}
 	return nil
 }
@@ -555,32 +555,32 @@ func findAdminTransferProposal(entries []decodedEntry[daAdminTransferProposal], 
 
 // --- Fetch wrappers: one upstream query plus the matching selector ---
 
-func (s *server) fetchManager(ctx context.Context, manager managerAddressHex, offset int64) (decodedEntry[daNttManager], error) {
-	entries, err := fetchDecoded[daNttManager](ctx, s, tailNttManager, offset, hexFieldMatch(manager.managerAddressHexText, "managerAddress", "value"))
+func (srv *server) fetchManager(ctx context.Context, manager managerAddressHex, offset int64) (decodedEntry[daNttManager], error) {
+	entries, err := fetchDecoded[daNttManager](ctx, srv, tailNttManager, offset, hexFieldMatch(manager.managerAddressHexText, "managerAddress", "value"))
 	if err != nil {
 		return decodedEntry[daNttManager]{}, err
 	}
-	mgr, err := findManager(entries, manager)
+	managerContract, err := findManager(entries, manager)
 	if err != nil {
 		return decodedEntry[daNttManager]{}, err
 	}
-	if err := checkReserveCustodianFollowsAdmin(mgr.value); err != nil {
+	if err := checkReserveCustodianFollowsAdmin(managerContract.value); err != nil {
 		return decodedEntry[daNttManager]{}, err
 	}
-	return mgr, nil
+	return managerContract, nil
 }
 
 // fetchGuardianAnchored filters on guardianGovernance when gg is set.
-func fetchGuardianAnchored[T guardianAnchored](ctx context.Context, s *server, tail string, gg partyID, label string, offset int64) (decodedEntry[T], error) {
+func fetchGuardianAnchored[T guardianAnchored](ctx context.Context, srv *server, tail string, guardianGovernance partyID, label string, offset int64) (decodedEntry[T], error) {
 	var fieldMatches []createArgumentFieldMatch
-	if gg != "" {
-		fieldMatches = append(fieldMatches, partyFieldMatch(gg, "guardianGovernance"))
+	if guardianGovernance != "" {
+		fieldMatches = append(fieldMatches, partyFieldMatch(guardianGovernance, "guardianGovernance"))
 	}
-	entries, err := fetchDecoded[T](ctx, s, tail, offset, fieldMatches...)
+	entries, err := fetchDecoded[T](ctx, srv, tail, offset, fieldMatches...)
 	if err != nil {
 		return decodedEntry[T]{}, err
 	}
-	return findGuardianAnchor(entries, gg, label)
+	return findGuardianAnchor(entries, guardianGovernance, label)
 }
 
 // fetchCoreContract gets the contract id of lookup from the core disclosure service, then reads
@@ -588,15 +588,15 @@ func fetchGuardianAnchored[T guardianAnchored](ctx context.Context, s *server, t
 // template, the synchronizer and checkRequestedKey against the core answer.
 //
 // SECURITY: the core service is untrusted; the participant read is the source of each served field.
-func fetchCoreContract[T any](ctx context.Context, s *server, lookup coreContractLookup, checkRequestedKey func(T) error) (decodedEntry[T], error) {
-	if s.coreDisclosure == nil {
+func fetchCoreContract[T any](ctx context.Context, srv *server, lookup coreContractLookup, checkRequestedKey func(T) error) (decodedEntry[T], error) {
+	if srv.coreDisclosure == nil {
 		return decodedEntry[T]{}, newFlowError(http.StatusInternalServerError, "no core disclosure client for %s", lookup.role)
 	}
-	disclosure, err := s.coreDisclosure.lookupCoreContract(ctx, lookup)
+	disclosure, err := srv.coreDisclosure.lookupCoreContract(ctx, lookup)
 	if err != nil {
 		return decodedEntry[T]{}, err
 	}
-	entry, found, err := s.acs.ActiveContractByID(ctx, s.readersFor(lookup.templateTail), disclosure.contractID)
+	entry, found, err := srv.acs.ActiveContractByID(ctx, srv.readersFor(lookup.templateTail), disclosure.contractID)
 	if err != nil {
 		return decodedEntry[T]{}, &flowError{status: upstreamErrorStatus(err), msg: fmt.Sprintf("disclosure-service: read %s %s: %v", lookup.role, disclosure.contractID, err), cause: err}
 	}
@@ -628,31 +628,31 @@ func fetchCoreContract[T any](ctx context.Context, s *server, lookup coreContrac
 	return decodedEntry[T]{entry: entry, value: decodedValue}, nil
 }
 
-func (s *server) fetchCoreSingleton(ctx context.Context, lookup coreContractLookup, gg partyID) (decodedEntry[daGuardianAnchor], error) {
-	return fetchCoreContract(ctx, s, lookup, func(anchor daGuardianAnchor) error { return checkGuardianAnchorIs(anchor, gg) })
+func (srv *server) fetchCoreSingleton(ctx context.Context, lookup coreContractLookup, guardianGovernance partyID) (decodedEntry[daGuardianAnchor], error) {
+	return fetchCoreContract(ctx, srv, lookup, func(anchor daGuardianAnchor) error { return checkGuardianAnchorIs(anchor, guardianGovernance) })
 }
 
-func (s *server) fetchCoreState(ctx context.Context, gg partyID) (decodedEntry[daGuardianAnchor], error) {
-	return s.fetchCoreSingleton(ctx, coreStateLookup(), gg)
+func (srv *server) fetchCoreState(ctx context.Context, guardianGovernance partyID) (decodedEntry[daGuardianAnchor], error) {
+	return srv.fetchCoreSingleton(ctx, coreStateLookup(), guardianGovernance)
 }
 
 // fetchCoveringNode reads the node of the (gg, namespace) trie that covers digest. NTT consumes as gg.
-func (s *server) fetchCoveringNode(ctx context.Context, gg partyID, namespace string, digest vaaDigestHex) (decodedEntry[daReplayNode], error) {
-	return fetchCoreContract(ctx, s, coveringReplayNodeLookup(gg, namespace, digest), func(node daReplayNode) error {
-		return checkReplayNodeCovers(node, gg, gg, namespace, digest)
+func (srv *server) fetchCoveringNode(ctx context.Context, guardianGovernance partyID, namespace string, digest vaaDigestHex) (decodedEntry[daReplayNode], error) {
+	return fetchCoreContract(ctx, srv, coveringReplayNodeLookup(guardianGovernance, namespace, digest), func(node daReplayNode) error {
+		return checkReplayNodeCovers(node, guardianGovernance, guardianGovernance, namespace, digest)
 	})
 }
 
 // fetchCoveringClaimedRootsNode reads the node of the gg claimed-roots tree that covers the (gg, claimNamespace) digest.
-func (s *server) fetchCoveringClaimedRootsNode(ctx context.Context, gg partyID, claimNamespace replayNamespace) (decodedEntry[daReplayNode], error) {
-	pairDigest := claimedRootDigest(gg, claimNamespace)
-	return fetchCoreContract(ctx, s, claimedRootsNodeLookup(gg, claimNamespace), func(node daReplayNode) error {
-		return checkReplayNodeCovers(node, gg, gg, claimedRootsNamespace, pairDigest)
+func (srv *server) fetchCoveringClaimedRootsNode(ctx context.Context, guardianGovernance partyID, claimNamespace replayNamespace) (decodedEntry[daReplayNode], error) {
+	pairDigest := claimedRootDigest(guardianGovernance, claimNamespace)
+	return fetchCoreContract(ctx, srv, claimedRootsNodeLookup(guardianGovernance, claimNamespace), func(node daReplayNode) error {
+		return checkReplayNodeCovers(node, guardianGovernance, guardianGovernance, claimedRootsNamespace, pairDigest)
 	})
 }
 
-func (s *server) fetchLedger(ctx context.Context, manager managerAddressHex, offset int64) (decodedEntry[daLockedLedger], error) {
-	entries, err := fetchDecoded[daLockedLedger](ctx, s, tailLockedLedger, offset, hexFieldMatch(manager.managerAddressHexText, "managerAddress", "value"))
+func (srv *server) fetchLedger(ctx context.Context, manager managerAddressHex, offset int64) (decodedEntry[daLockedLedger], error) {
+	entries, err := fetchDecoded[daLockedLedger](ctx, srv, tailLockedLedger, offset, hexFieldMatch(manager.managerAddressHexText, "managerAddress", "value"))
 	if err != nil {
 		return decodedEntry[daLockedLedger]{}, err
 	}
@@ -661,8 +661,8 @@ func (s *server) fetchLedger(ctx context.Context, manager managerAddressHex, off
 
 // fetchCommittedFactory checks factory's tag against wantTag, then reads the CoinFactory that
 // backs it by contract id.
-func (s *server) fetchCommittedFactory(ctx context.Context, factory daNttFactory, wantTag string) (decodedEntry[daCoinFactory], error) {
-	factoryEntry, found, err := s.fetchCommittedFactoryIfVisible(ctx, factory, wantTag)
+func (srv *server) fetchCommittedFactory(ctx context.Context, factory daNttFactory, wantTag string) (decodedEntry[daCoinFactory], error) {
+	factoryEntry, found, err := srv.fetchCommittedFactoryIfVisible(ctx, factory, wantTag)
 	if err != nil {
 		return decodedEntry[daCoinFactory]{}, err
 	}
@@ -674,11 +674,11 @@ func (s *server) fetchCommittedFactory(ctx context.Context, factory daNttFactory
 
 // fetchCommittedFactoryIfVisible reads the committed factory by contract id. found is false when
 // no reader party can see it.
-func (s *server) fetchCommittedFactoryIfVisible(ctx context.Context, factory daNttFactory, wantTag string) (decodedEntry[daCoinFactory], bool, error) {
+func (srv *server) fetchCommittedFactoryIfVisible(ctx context.Context, factory daNttFactory, wantTag string) (decodedEntry[daCoinFactory], bool, error) {
 	if err := requireFactoryTag(factory, wantTag); err != nil {
 		return decodedEntry[daCoinFactory]{}, false, err
 	}
-	factoryEntry, found, err := s.acs.ActiveContractByID(ctx, s.readersFor(tailCoinFactory), contractID(factory.Value))
+	factoryEntry, found, err := srv.acs.ActiveContractByID(ctx, srv.readersFor(tailCoinFactory), contractID(factory.Value))
 	if err != nil {
 		return decodedEntry[daCoinFactory]{}, false, newFlowError(upstreamErrorStatus(err), "read committed factory %s: %v", factory.Value, err)
 	}
@@ -697,12 +697,12 @@ func (s *server) fetchCommittedFactoryIfVisible(ctx context.Context, factory daN
 
 // fetchCommittedCanonicalCoinFactory resolves a burn/mint deployment's committed factory and
 // checks that gg administers it.
-func (s *server) fetchCommittedCanonicalCoinFactory(ctx context.Context, mgr daNttManager, offset int64) (decodedEntry[daCoinFactory], error) {
-	factoryEntry, err := s.fetchCommittedFactory(ctx, mgr.Factory, factoryTagBurnMint)
+func (srv *server) fetchCommittedCanonicalCoinFactory(ctx context.Context, manager daNttManager, offset int64) (decodedEntry[daCoinFactory], error) {
+	factoryEntry, err := srv.fetchCommittedFactory(ctx, manager.Factory, factoryTagBurnMint)
 	if err != nil {
 		return decodedEntry[daCoinFactory]{}, err
 	}
-	if err := checkCoinFactoryAdminIsGuardianGovernance(factoryEntry, partyID(mgr.GuardianGovernance)); err != nil {
+	if err := checkCoinFactoryAdminIsGuardianGovernance(factoryEntry, partyID(manager.GuardianGovernance)); err != nil {
 		return decodedEntry[daCoinFactory]{}, err
 	}
 	return factoryEntry, nil
@@ -710,8 +710,8 @@ func (s *server) fetchCommittedCanonicalCoinFactory(ctx context.Context, mgr daN
 
 // appendTransferPreapprovalOrMissing adds owner's TransferPreapproval for the deployment's instrument
 // under role, or names role as missing when its reader parties cannot see it.
-func (s *server) appendTransferPreapprovalOrMissing(ctx context.Context, owner partyID, instrumentID daInstrumentId, role string, offset int64, disclosures []flowDisclosureEntry, missing []flowMissingEntry) ([]flowDisclosureEntry, []flowMissingEntry, error) {
-	preapprovals, err := fetchDecoded[daPreapproval](ctx, s, tailTransferPreapproval, offset, preapprovalFieldMatches(owner, instrumentID)...)
+func (srv *server) appendTransferPreapprovalOrMissing(ctx context.Context, owner partyID, instrumentID daInstrumentId, role string, offset int64, disclosures []flowDisclosureEntry, missing []flowMissingEntry) ([]flowDisclosureEntry, []flowMissingEntry, error) {
+	preapprovals, err := fetchDecoded[daPreapproval](ctx, srv, tailTransferPreapproval, offset, preapprovalFieldMatches(owner, instrumentID)...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -734,8 +734,8 @@ func isCustodyPotHoldingTemplate(pot acsEntry) bool {
 // fetchPotHolding reads the custody pot (a CIP-56 Coin or a Canton Coin Amulet) by the contract
 // id its LockedLedger names, at the latest ledger state; an archived pot gives a failed
 // submission and a retry.
-func (s *server) fetchPotHolding(ctx context.Context, potContractID contractID) (acsEntry, bool, error) {
-	pot, found, err := s.acs.ActiveContractByID(ctx, s.readersFor(tailCoin), potContractID)
+func (srv *server) fetchPotHolding(ctx context.Context, potContractID contractID) (acsEntry, bool, error) {
+	pot, found, err := srv.acs.ActiveContractByID(ctx, srv.readersFor(tailCoin), potContractID)
 	if err != nil {
 		return acsEntry{}, false, newFlowError(upstreamErrorStatus(err), "read custody pot %s: %v", potContractID, err)
 	}
@@ -759,8 +759,8 @@ func preapprovalFieldMatches(owner partyID, instrumentID daInstrumentId) []creat
 }
 
 // fetchTransceiverEmitter selects the manager's transceiver Emitter, owned by gg.
-func (s *server) fetchTransceiverEmitter(ctx context.Context, manager daNttManager, offset int64) (decodedEntry[daEmitter], error) {
-	emitters, err := fetchDecoded[daEmitter](ctx, s, tailEmitter, offset,
+func (srv *server) fetchTransceiverEmitter(ctx context.Context, manager daNttManager, offset int64) (decodedEntry[daEmitter], error) {
+	emitters, err := fetchDecoded[daEmitter](ctx, srv, tailEmitter, offset,
 		partyFieldMatch(manager.GuardianGovernance, "owner"),
 		exactFieldMatch(manager.TransceiverEmitterId.String(), "emitterId"))
 	if err != nil {
@@ -772,8 +772,8 @@ func (s *server) fetchTransceiverEmitter(ctx context.Context, manager daNttManag
 // appendCommittedTransferFactoryOrMissing discloses a lock/unlock deployment's committed
 // TransferFactory, or names it missing when no reader party can see it. A registry factory such
 // as the Canton Coin factory comes from the transfer-factory API of that registry.
-func (s *server) appendCommittedTransferFactoryOrMissing(ctx context.Context, manager daNttManager, disclosures []flowDisclosureEntry, missing []flowMissingEntry) ([]flowDisclosureEntry, []flowMissingEntry, error) {
-	factoryEntry, found, err := s.fetchCommittedFactoryIfVisible(ctx, manager.Factory, factoryTagTransfer)
+func (srv *server) appendCommittedTransferFactoryOrMissing(ctx context.Context, manager daNttManager, disclosures []flowDisclosureEntry, missing []flowMissingEntry) ([]flowDisclosureEntry, []flowMissingEntry, error) {
+	factoryEntry, found, err := srv.fetchCommittedFactoryIfVisible(ctx, manager.Factory, factoryTagTransfer)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -781,7 +781,7 @@ func (s *server) appendCommittedTransferFactoryOrMissing(ctx context.Context, ma
 		return append(disclosures, discloseAs(roleCommittedTransferFactory, factoryEntry.entry)), missing, nil
 	}
 	//SECURITY: a factory that a reader party administers and cannot see is a broken ledger view, not a client gap.
-	if slices.Contains(s.readersFor(tailCoinFactory), partyID(manager.InstrumentId.Admin)) {
+	if slices.Contains(srv.readersFor(tailCoinFactory), partyID(manager.InstrumentId.Admin)) {
 		return nil, nil, newFlowError(http.StatusInternalServerError, "committed TransferFactory %s not visible to its admin %s", manager.Factory.Value, manager.InstrumentId.Admin)
 	}
 	return disclosures, append(missing, missingEntry(roleCommittedTransferFactory)), nil
@@ -790,29 +790,29 @@ func (s *server) appendCommittedTransferFactoryOrMissing(ctx context.Context, ma
 // --- Per-flow assemblers ---
 
 // assembleRelease mirrors releaseDisclosures.
-func (s *server) assembleRelease(ctx context.Context, request releaseRequest, offset int64) (*flowResponse, error) {
-	mgr, err := s.fetchManager(ctx, request.manager, offset)
+func (srv *server) assembleRelease(ctx context.Context, request releaseRequest, offset int64) (*flowResponse, error) {
+	managerContract, err := srv.fetchManager(ctx, request.manager, offset)
 	if err != nil {
 		return nil, err
 	}
-	if err := requireTokenConfig(mgr.value, tokenConfigLockUnlock, "release"); err != nil {
+	if err := requireTokenConfig(managerContract.value, tokenConfigLockUnlock, "release"); err != nil {
 		return nil, err
 	}
-	coreState, err := s.fetchCoreState(ctx, mgr.value.GuardianGovernance)
+	coreState, err := srv.fetchCoreState(ctx, managerContract.value.GuardianGovernance)
 	if err != nil {
 		return nil, err
 	}
-	node, err := s.fetchCoveringNode(ctx, mgr.value.GuardianGovernance, mgr.value.Namespace, request.digest)
+	node, err := srv.fetchCoveringNode(ctx, managerContract.value.GuardianGovernance, managerContract.value.Namespace, request.digest)
 	if err != nil {
 		return nil, err
 	}
-	ledger, err := s.fetchLedger(ctx, request.manager, offset)
+	ledger, err := srv.fetchLedger(ctx, request.manager, offset)
 	if err != nil {
 		return nil, err
 	}
 
 	disclosures := []flowDisclosureEntry{
-		discloseAs(roleNttManager, mgr.entry),
+		discloseAs(roleNttManager, managerContract.entry),
 		discloseAs(roleCoreState, coreState.entry),
 		discloseAs(roleCoveringReplayNode, node.entry),
 		discloseAs(roleLockedLedger, ledger.entry),
@@ -820,7 +820,7 @@ func (s *server) assembleRelease(ctx context.Context, request releaseRequest, of
 	missing := make([]flowMissingEntry, 0)
 
 	if ledger.value.CustodyHoldingCid != nil {
-		pot, found, err := s.fetchPotHolding(ctx, contractID(*ledger.value.CustodyHoldingCid))
+		pot, found, err := srv.fetchPotHolding(ctx, contractID(*ledger.value.CustodyHoldingCid))
 		if err != nil {
 			return nil, err
 		}
@@ -831,13 +831,13 @@ func (s *server) assembleRelease(ctx context.Context, request releaseRequest, of
 		}
 	}
 
-	disclosures, missing, err = s.appendCommittedTransferFactoryOrMissing(ctx, mgr.value, disclosures, missing)
+	disclosures, missing, err = srv.appendCommittedTransferFactoryOrMissing(ctx, managerContract.value, disclosures, missing)
 	if err != nil {
 		return nil, err
 	}
 
 	if request.recipient != "" {
-		disclosures, missing, err = s.appendTransferPreapprovalOrMissing(ctx, request.recipient, mgr.value.InstrumentId, roleRecipientTransferPreapproval, offset, disclosures, missing)
+		disclosures, missing, err = srv.appendTransferPreapprovalOrMissing(ctx, request.recipient, managerContract.value.InstrumentId, roleRecipientTransferPreapproval, offset, disclosures, missing)
 		if err != nil {
 			return nil, err
 		}
@@ -847,28 +847,28 @@ func (s *server) assembleRelease(ctx context.Context, request releaseRequest, of
 }
 
 // assembleMint mirrors mintDisclosures.
-func (s *server) assembleMint(ctx context.Context, request mintRequest, offset int64) (*flowResponse, error) {
-	mgr, err := s.fetchManager(ctx, request.manager, offset)
+func (srv *server) assembleMint(ctx context.Context, request mintRequest, offset int64) (*flowResponse, error) {
+	managerContract, err := srv.fetchManager(ctx, request.manager, offset)
 	if err != nil {
 		return nil, err
 	}
-	if err := requireTokenConfig(mgr.value, tokenConfigBurnMint, "mint"); err != nil {
+	if err := requireTokenConfig(managerContract.value, tokenConfigBurnMint, "mint"); err != nil {
 		return nil, err
 	}
-	coreState, err := s.fetchCoreState(ctx, mgr.value.GuardianGovernance)
+	coreState, err := srv.fetchCoreState(ctx, managerContract.value.GuardianGovernance)
 	if err != nil {
 		return nil, err
 	}
-	node, err := s.fetchCoveringNode(ctx, mgr.value.GuardianGovernance, mgr.value.Namespace, request.digest)
+	node, err := srv.fetchCoveringNode(ctx, managerContract.value.GuardianGovernance, managerContract.value.Namespace, request.digest)
 	if err != nil {
 		return nil, err
 	}
 
-	deposits, err := fetchDecoded[daPreapproval](ctx, s, tailDepositPreapproval, offset, preapprovalFieldMatches(request.recipient, mgr.value.InstrumentId)...)
+	deposits, err := fetchDecoded[daPreapproval](ctx, srv, tailDepositPreapproval, offset, preapprovalFieldMatches(request.recipient, managerContract.value.InstrumentId)...)
 	if err != nil {
 		return nil, err
 	}
-	depositPreapproval, found, err := findPreapproval(deposits, request.recipient, mgr.value.InstrumentId, roleDepositPreapproval)
+	depositPreapproval, found, err := findPreapproval(deposits, request.recipient, managerContract.value.InstrumentId, roleDepositPreapproval)
 	if err != nil {
 		return nil, err
 	}
@@ -877,13 +877,13 @@ func (s *server) assembleMint(ctx context.Context, request mintRequest, offset i
 		return nil, newFlowError(http.StatusNotFound, "no DepositPreapproval found for recipient %s and this deployment's instrument", truncateForError(string(request.recipient)))
 	}
 
-	factoryEntry, err := s.fetchCommittedCanonicalCoinFactory(ctx, mgr.value, offset)
+	factoryEntry, err := srv.fetchCommittedCanonicalCoinFactory(ctx, managerContract.value, offset)
 	if err != nil {
 		return nil, err
 	}
 
 	disclosures := []flowDisclosureEntry{
-		discloseAs(roleNttManager, mgr.entry),
+		discloseAs(roleNttManager, managerContract.entry),
 		discloseAs(roleCoreState, coreState.entry),
 		discloseAs(roleCoveringReplayNode, node.entry),
 		discloseAs(roleDepositPreapproval, depositPreapproval.entry),
@@ -893,26 +893,26 @@ func (s *server) assembleMint(ctx context.Context, request mintRequest, offset i
 }
 
 // assembleSetPeer mirrors setPeerByVaaDisclosures.
-func (s *server) assembleSetPeer(ctx context.Context, request setPeerRequest, offset int64) (*flowResponse, error) {
-	mgr, err := s.fetchManager(ctx, request.manager, offset)
+func (srv *server) assembleSetPeer(ctx context.Context, request setPeerRequest, offset int64) (*flowResponse, error) {
+	managerContract, err := srv.fetchManager(ctx, request.manager, offset)
 	if err != nil {
 		return nil, err
 	}
-	coreState, err := s.fetchCoreState(ctx, mgr.value.GuardianGovernance)
+	coreState, err := srv.fetchCoreState(ctx, managerContract.value.GuardianGovernance)
 	if err != nil {
 		return nil, err
 	}
-	emitter, err := s.fetchTransceiverEmitter(ctx, mgr.value, offset)
+	emitter, err := srv.fetchTransceiverEmitter(ctx, managerContract.value, offset)
 	if err != nil {
 		return nil, err
 	}
-	node, err := s.fetchCoveringNode(ctx, mgr.value.GuardianGovernance, mgr.value.Namespace, request.digest)
+	node, err := srv.fetchCoveringNode(ctx, managerContract.value.GuardianGovernance, managerContract.value.Namespace, request.digest)
 	if err != nil {
 		return nil, err
 	}
 
 	disclosures := []flowDisclosureEntry{
-		discloseAs(roleNttManager, mgr.entry),
+		discloseAs(roleNttManager, managerContract.entry),
 		discloseAs(roleCoreState, coreState.entry),
 		discloseAs(roleTransceiverEmitter, emitter.entry),
 		discloseAs(roleCoveringReplayNode, node.entry),
@@ -921,38 +921,38 @@ func (s *server) assembleSetPeer(ctx context.Context, request setPeerRequest, of
 }
 
 // assembleAcceptAdmin mirrors acceptAdminDisclosures.
-func (s *server) assembleAcceptAdmin(ctx context.Context, request acceptAdminRequest, offset int64) (*flowResponse, error) {
-	mgr, err := s.fetchManager(ctx, request.manager, offset)
+func (srv *server) assembleAcceptAdmin(ctx context.Context, request acceptAdminRequest, offset int64) (*flowResponse, error) {
+	managerContract, err := srv.fetchManager(ctx, request.manager, offset)
 	if err != nil {
 		return nil, err
 	}
-	if mgr.value.Admin == mgr.value.GuardianGovernance {
+	if managerContract.value.Admin == managerContract.value.GuardianGovernance {
 		return nil, newFlowError(http.StatusConflict, "flow accept-admin: the admin is already guardianGovernance")
 	}
-	coreState, err := s.fetchCoreState(ctx, mgr.value.GuardianGovernance)
+	coreState, err := srv.fetchCoreState(ctx, managerContract.value.GuardianGovernance)
 	if err != nil {
 		return nil, err
 	}
-	node, err := s.fetchCoveringNode(ctx, mgr.value.GuardianGovernance, mgr.value.Namespace, request.digest)
+	node, err := srv.fetchCoveringNode(ctx, managerContract.value.GuardianGovernance, managerContract.value.Namespace, request.digest)
 	if err != nil {
 		return nil, err
 	}
 
 	disclosures := []flowDisclosureEntry{
-		discloseAs(roleNttManager, mgr.entry),
+		discloseAs(roleNttManager, managerContract.entry),
 		discloseAs(roleCoreState, coreState.entry),
 		discloseAs(roleCoveringReplayNode, node.entry),
 	}
 	missing := make([]flowMissingEntry, 0)
 
-	proposals, err := fetchDecoded[daAdminTransferProposal](ctx, s, tailAdminTransferProposal, offset,
-		partyFieldMatch(mgr.value.Admin, "admin"),
-		partyFieldMatch(mgr.value.GuardianGovernance, "newAdmin"),
-		hexFieldMatch(mgr.value.ManagerAddress.nttManagerAddressHexText, "managerAddress", "value"))
+	proposals, err := fetchDecoded[daAdminTransferProposal](ctx, srv, tailAdminTransferProposal, offset,
+		partyFieldMatch(managerContract.value.Admin, "admin"),
+		partyFieldMatch(managerContract.value.GuardianGovernance, "newAdmin"),
+		hexFieldMatch(managerContract.value.ManagerAddress.nttManagerAddressHexText, "managerAddress", "value"))
 	if err != nil {
 		return nil, err
 	}
-	proposal, found, err := findAdminTransferProposal(proposals, mgr.value)
+	proposal, found, err := findAdminTransferProposal(proposals, managerContract.value)
 	if err != nil {
 		return nil, err
 	}
@@ -962,16 +962,16 @@ func (s *server) assembleAcceptAdmin(ctx context.Context, request acceptAdminReq
 		missing = append(missing, missingEntry(roleAdminTransferProposal))
 	}
 
-	switch mgr.value.TokenConfig {
+	switch managerContract.value.TokenConfig {
 	case tokenConfigLockUnlock:
-		ledger, err := s.fetchLedger(ctx, request.manager, offset)
+		ledger, err := srv.fetchLedger(ctx, request.manager, offset)
 		if err != nil {
 			return nil, err
 		}
 		disclosures = append(disclosures, discloseAs(roleLockedLedger, ledger.entry))
 
 		if ledger.value.CustodyHoldingCid != nil {
-			pot, found, err := s.fetchPotHolding(ctx, contractID(*ledger.value.CustodyHoldingCid))
+			pot, found, err := srv.fetchPotHolding(ctx, contractID(*ledger.value.CustodyHoldingCid))
 			if err != nil {
 				return nil, err
 			}
@@ -980,14 +980,14 @@ func (s *server) assembleAcceptAdmin(ctx context.Context, request acceptAdminReq
 			} else {
 				missing = append(missing, missingEntry(roleCustodyPotHolding))
 			}
-			disclosures, missing, err = s.appendCommittedTransferFactoryOrMissing(ctx, mgr.value, disclosures, missing)
+			disclosures, missing, err = srv.appendCommittedTransferFactoryOrMissing(ctx, managerContract.value, disclosures, missing)
 			if err != nil {
 				return nil, err
 			}
 
 			// AcceptAdminTransferByVaa requires newAdmin == gg, so the pot moves to nttCustody.
-			newCustodian := partyID(mgr.value.NttCustody)
-			disclosures, missing, err = s.appendTransferPreapprovalOrMissing(ctx, newCustodian, mgr.value.InstrumentId, roleNewCustodianTransferPreapproval, offset, disclosures, missing)
+			newCustodian := partyID(managerContract.value.NttCustody)
+			disclosures, missing, err = srv.appendTransferPreapprovalOrMissing(ctx, newCustodian, managerContract.value.InstrumentId, roleNewCustodianTransferPreapproval, offset, disclosures, missing)
 			if err != nil {
 				return nil, err
 			}
@@ -997,44 +997,44 @@ func (s *server) assembleAcceptAdmin(ctx context.Context, request acceptAdminReq
 		// The base disclosures (manager, core state, covering node, proposal) are the whole set.
 
 	default:
-		return nil, newFlowError(http.StatusInternalServerError, "NttManager has unknown tokenConfig %q", mgr.value.TokenConfig)
+		return nil, newFlowError(http.StatusInternalServerError, "NttManager has unknown tokenConfig %q", managerContract.value.TokenConfig)
 	}
 
 	return &flowResponse{Flow: "accept-admin", Disclosures: disclosures, Missing: missing}, nil
 }
 
 // assembleTransfer mirrors transferDisclosures.
-func (s *server) assembleTransfer(ctx context.Context, request transferRequest, offset int64) (*flowResponse, error) {
-	mgr, err := s.fetchManager(ctx, request.manager, offset)
+func (srv *server) assembleTransfer(ctx context.Context, request transferRequest, offset int64) (*flowResponse, error) {
+	managerContract, err := srv.fetchManager(ctx, request.manager, offset)
 	if err != nil {
 		return nil, err
 	}
-	emitter, err := s.fetchTransceiverEmitter(ctx, mgr.value, offset)
+	emitter, err := srv.fetchTransceiverEmitter(ctx, managerContract.value, offset)
 	if err != nil {
 		return nil, err
 	}
-	coreState, err := s.fetchCoreState(ctx, mgr.value.GuardianGovernance)
+	coreState, err := srv.fetchCoreState(ctx, managerContract.value.GuardianGovernance)
 	if err != nil {
 		return nil, err
 	}
 
 	disclosures := []flowDisclosureEntry{
-		discloseAs(roleNttManager, mgr.entry),
+		discloseAs(roleNttManager, managerContract.entry),
 		discloseAs(roleTransceiverEmitter, emitter.entry),
 		discloseAs(roleCoreState, coreState.entry),
 	}
 	missing := make([]flowMissingEntry, 0)
 
-	switch mgr.value.TokenConfig {
+	switch managerContract.value.TokenConfig {
 	case tokenConfigLockUnlock:
-		ledger, err := s.fetchLedger(ctx, request.manager, offset)
+		ledger, err := srv.fetchLedger(ctx, request.manager, offset)
 		if err != nil {
 			return nil, err
 		}
 		disclosures = append(disclosures, discloseAs(roleLockedLedger, ledger.entry))
 
 		if ledger.value.CustodyHoldingCid != nil {
-			pot, found, err := s.fetchPotHolding(ctx, contractID(*ledger.value.CustodyHoldingCid))
+			pot, found, err := srv.fetchPotHolding(ctx, contractID(*ledger.value.CustodyHoldingCid))
 			if err != nil {
 				return nil, err
 			}
@@ -1045,35 +1045,35 @@ func (s *server) assembleTransfer(ctx context.Context, request transferRequest, 
 			}
 		}
 
-		disclosures, missing, err = s.appendCommittedTransferFactoryOrMissing(ctx, mgr.value, disclosures, missing)
+		disclosures, missing, err = srv.appendCommittedTransferFactoryOrMissing(ctx, managerContract.value, disclosures, missing)
 		if err != nil {
 			return nil, err
 		}
 
-		disclosures, missing, err = s.appendTransferPreapprovalOrMissing(ctx, partyID(mgr.value.ReserveCustodian), mgr.value.InstrumentId, roleCustodianTransferPreapproval, offset, disclosures, missing)
+		disclosures, missing, err = srv.appendTransferPreapprovalOrMissing(ctx, partyID(managerContract.value.ReserveCustodian), managerContract.value.InstrumentId, roleCustodianTransferPreapproval, offset, disclosures, missing)
 		if err != nil {
 			return nil, err
 		}
 
 	case tokenConfigBurnMint:
-		factoryEntry, err := s.fetchCommittedCanonicalCoinFactory(ctx, mgr.value, offset)
+		factoryEntry, err := srv.fetchCommittedCanonicalCoinFactory(ctx, managerContract.value, offset)
 		if err != nil {
 			return nil, err
 		}
 		disclosures = append(disclosures, discloseAs(roleCommittedCanonicalCoinFactory, factoryEntry.entry))
 
 	default:
-		return nil, newFlowError(http.StatusInternalServerError, "NttManager has unknown tokenConfig %q", mgr.value.TokenConfig)
+		return nil, newFlowError(http.StatusInternalServerError, "NttManager has unknown tokenConfig %q", managerContract.value.TokenConfig)
 	}
 
 	return &flowResponse{Flow: "transfer", Disclosures: disclosures, Missing: missing}, nil
 }
 
 // assembleRegister mirrors registerDisclosures.
-func (s *server) assembleRegister(ctx context.Context, request registerRequest, offset int64) (*flowResponse, error) {
-	gg, byVaa := request.guardianGovernance, request.byVAA
+func (srv *server) assembleRegister(ctx context.Context, request registerRequest, offset int64) (*flowResponse, error) {
+	guardianGovernance, byVaa := request.guardianGovernance, request.byVAA
 
-	nttGovernance, err := fetchGuardianAnchored[daNttGovernance](ctx, s, tailNttGovernance, gg, roleNttGovernance, offset)
+	nttGovernance, err := fetchGuardianAnchored[daNttGovernance](ctx, srv, tailNttGovernance, guardianGovernance, roleNttGovernance, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -1082,18 +1082,18 @@ func (s *server) assembleRegister(ctx context.Context, request registerRequest, 
 		return nil, err
 	}
 	anchorGuardianGovernance := nttGovernance.value.GuardianGovernance
-	if gg != "" && anchorGuardianGovernance != gg {
+	if guardianGovernance != "" && anchorGuardianGovernance != guardianGovernance {
 		panic("disclosure-service: NttGovernance selected for another gg")
 	}
-	emitterRegistry, err := s.fetchCoreSingleton(ctx, emitterRegistryLookup(), anchorGuardianGovernance)
+	emitterRegistry, err := srv.fetchCoreSingleton(ctx, emitterRegistryLookup(), anchorGuardianGovernance)
 	if err != nil {
 		return nil, err
 	}
-	replayRootRegistry, err := s.fetchCoreSingleton(ctx, replayRootRegistryLookup(), anchorGuardianGovernance)
+	replayRootRegistry, err := srv.fetchCoreSingleton(ctx, replayRootRegistryLookup(), anchorGuardianGovernance)
 	if err != nil {
 		return nil, err
 	}
-	coreState, err := s.fetchCoreState(ctx, anchorGuardianGovernance)
+	coreState, err := srv.fetchCoreState(ctx, anchorGuardianGovernance)
 	if err != nil {
 		return nil, err
 	}
@@ -1106,11 +1106,11 @@ func (s *server) assembleRegister(ctx context.Context, request registerRequest, 
 	}
 
 	if byVaa {
-		factories, err := fetchDecoded[daCoinFactory](ctx, s, tailCoinFactory, offset, exactFieldMatch(string(gg), "admin"))
+		factories, err := fetchDecoded[daCoinFactory](ctx, srv, tailCoinFactory, offset, exactFieldMatch(string(guardianGovernance), "admin"))
 		if err != nil {
 			return nil, err
 		}
-		factory, err := findCanonicalCoinFactory(factories, gg)
+		factory, err := findCanonicalCoinFactory(factories, guardianGovernance)
 		if err != nil {
 			return nil, err
 		}
@@ -1119,7 +1119,7 @@ func (s *server) assembleRegister(ctx context.Context, request registerRequest, 
 
 	// SECURITY: a registration that lands first archives this NttGovernance, so the ledger rejects a submission built from it.
 	claimNamespace := nttNamespace(request.instrumentAdmin, request.instrumentID, request.admin, managerID)
-	claimedRootsNode, err := s.fetchCoveringClaimedRootsNode(ctx, anchorGuardianGovernance, claimNamespace)
+	claimedRootsNode, err := srv.fetchCoveringClaimedRootsNode(ctx, anchorGuardianGovernance, claimNamespace)
 	if err != nil {
 		return nil, err
 	}
@@ -1136,23 +1136,23 @@ func (s *server) assembleRegister(ctx context.Context, request registerRequest, 
 
 // assembleConsolidate mirrors consolidateDisclosures. The caller supplies the reserve custodian's
 // holdings as choice arguments; this set covers only the manager, ledger, and factory.
-func (s *server) assembleConsolidate(ctx context.Context, request consolidateRequest, offset int64) (*flowResponse, error) {
-	mgr, err := s.fetchManager(ctx, request.manager, offset)
+func (srv *server) assembleConsolidate(ctx context.Context, request consolidateRequest, offset int64) (*flowResponse, error) {
+	managerContract, err := srv.fetchManager(ctx, request.manager, offset)
 	if err != nil {
 		return nil, err
 	}
-	if err := requireTokenConfig(mgr.value, tokenConfigLockUnlock, "consolidate"); err != nil {
+	if err := requireTokenConfig(managerContract.value, tokenConfigLockUnlock, "consolidate"); err != nil {
 		return nil, err
 	}
-	ledger, err := s.fetchLedger(ctx, request.manager, offset)
+	ledger, err := srv.fetchLedger(ctx, request.manager, offset)
 	if err != nil {
 		return nil, err
 	}
 	disclosures := []flowDisclosureEntry{
-		discloseAs(roleNttManager, mgr.entry),
+		discloseAs(roleNttManager, managerContract.entry),
 		discloseAs(roleLockedLedger, ledger.entry),
 	}
-	disclosures, missing, err := s.appendCommittedTransferFactoryOrMissing(ctx, mgr.value, disclosures, make([]flowMissingEntry, 0))
+	disclosures, missing, err := srv.appendCommittedTransferFactoryOrMissing(ctx, managerContract.value, disclosures, make([]flowMissingEntry, 0))
 	if err != nil {
 		return nil, err
 	}
@@ -1160,12 +1160,12 @@ func (s *server) assembleConsolidate(ctx context.Context, request consolidateReq
 }
 
 // checkRegisterGuardianGovernanceParam refuses a register gg other than the configured guardianGovernance party.
-func (s *server) checkRegisterGuardianGovernanceParam(request flowRequest) error {
+func (srv *server) checkRegisterGuardianGovernanceParam(request flowRequest) error {
 	register, isRegister := request.(registerRequest)
 	if !isRegister {
 		return nil
 	}
-	if register.guardianGovernance != "" && register.guardianGovernance != s.opts.readerParties.guardianGovernance {
+	if register.guardianGovernance != "" && register.guardianGovernance != srv.opts.readerParties.guardianGovernance {
 		return newFlowError(http.StatusBadRequest, "gg must be the service's guardianGovernance party")
 	}
 	return nil
@@ -1173,43 +1173,43 @@ func (s *server) checkRegisterGuardianGovernanceParam(request flowRequest) error
 
 // handleFlows serves GET /v1/flows/{flow}. It parses the query before any upstream call, resolves
 // one LedgerEnd offset, then delegates to the flow's assembler.
-func (s *server) handleFlows(w http.ResponseWriter, r *http.Request) {
+func (srv *server) handleFlows(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "disclosure-service: method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	request, err := parseFlowRequest(r.PathValue("flow"), r.URL.RawQuery)
 	if err != nil {
-		s.writeFlowError(w, r, err)
+		srv.writeFlowError(w, r, err)
 		return
 	}
-	if err := s.checkRegisterGuardianGovernanceParam(request); err != nil {
-		s.writeFlowError(w, r, err)
+	if err := srv.checkRegisterGuardianGovernanceParam(request); err != nil {
+		srv.writeFlowError(w, r, err)
 		return
 	}
 
-	offset, err := s.acs.LedgerEnd(r.Context())
+	offset, err := srv.acs.LedgerEnd(r.Context())
 	if err != nil {
-		s.writePublicError(w, r, upstreamErrorStatus(err), fmt.Errorf("ledger-end: %w", err))
+		srv.writePublicError(w, r, upstreamErrorStatus(err), fmt.Errorf("ledger-end: %w", err))
 		return
 	}
 
 	var resp *flowResponse
 	switch typedRequest := request.(type) {
 	case releaseRequest:
-		resp, err = s.assembleRelease(r.Context(), typedRequest, offset)
+		resp, err = srv.assembleRelease(r.Context(), typedRequest, offset)
 	case mintRequest:
-		resp, err = s.assembleMint(r.Context(), typedRequest, offset)
+		resp, err = srv.assembleMint(r.Context(), typedRequest, offset)
 	case setPeerRequest:
-		resp, err = s.assembleSetPeer(r.Context(), typedRequest, offset)
+		resp, err = srv.assembleSetPeer(r.Context(), typedRequest, offset)
 	case acceptAdminRequest:
-		resp, err = s.assembleAcceptAdmin(r.Context(), typedRequest, offset)
+		resp, err = srv.assembleAcceptAdmin(r.Context(), typedRequest, offset)
 	case transferRequest:
-		resp, err = s.assembleTransfer(r.Context(), typedRequest, offset)
+		resp, err = srv.assembleTransfer(r.Context(), typedRequest, offset)
 	case registerRequest:
-		resp, err = s.assembleRegister(r.Context(), typedRequest, offset)
+		resp, err = srv.assembleRegister(r.Context(), typedRequest, offset)
 	case consolidateRequest:
-		resp, err = s.assembleConsolidate(r.Context(), typedRequest, offset)
+		resp, err = srv.assembleConsolidate(r.Context(), typedRequest, offset)
 	default:
 		err = newFlowError(http.StatusInternalServerError, "unhandled flow request %T", request)
 	}
@@ -1217,21 +1217,21 @@ func (s *server) handleFlows(w http.ResponseWriter, r *http.Request) {
 		err = checkAssembledFlowResponse(resp)
 	}
 	if err != nil {
-		s.writeFlowError(w, r, err)
+		srv.writeFlowError(w, r, err)
 		return
 	}
-	s.writeFlowResponse(w, r, resp)
+	srv.writeFlowResponse(w, r, resp)
 }
 
 // writeFlowResponse encodes resp in full before it sends the status line, so an encode failure is
 // still a 500. HTML escaping is off: each createArgument string keeps the bytes the participant
 // sent. The Content-Type is application/json, and each response has X-Content-Type-Options: nosniff.
-func (s *server) writeFlowResponse(w http.ResponseWriter, r *http.Request, resp *flowResponse) {
+func (srv *server) writeFlowResponse(w http.ResponseWriter, r *http.Request, resp *flowResponse) {
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(resp); err != nil {
-		s.writePublicError(w, r, http.StatusInternalServerError, fmt.Errorf("encode flow %s response: %w", resp.Flow, err))
+		srv.writePublicError(w, r, http.StatusInternalServerError, fmt.Errorf("encode flow %s response: %w", resp.Flow, err))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -1265,37 +1265,37 @@ type managerEntry struct {
 
 // handleManagers serves GET /v1/managers: every NttManager the gg reader party sees. Clients
 // read the managerAddress here to fill the flow endpoints' manager param.
-func (s *server) handleManagers(w http.ResponseWriter, r *http.Request) {
+func (srv *server) handleManagers(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "disclosure-service: method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	offset, err := s.acs.LedgerEnd(r.Context())
+	offset, err := srv.acs.LedgerEnd(r.Context())
 	if err != nil {
-		s.writePublicError(w, r, upstreamErrorStatus(err), fmt.Errorf("ledger-end: %w", err))
+		srv.writePublicError(w, r, upstreamErrorStatus(err), fmt.Errorf("ledger-end: %w", err))
 		return
 	}
-	managersQuery, err := s.flowQuery(tailNttManager, offset)
+	managersQuery, err := srv.flowQuery(tailNttManager, offset)
 	if err != nil {
-		s.writeFlowError(w, r, err)
+		srv.writeFlowError(w, r, err)
 		return
 	}
-	managersQuery.maxMatches = s.maxContracts
-	managers, err := fetchDecodedQuery[daNttManager](r.Context(), s, managersQuery)
+	managersQuery.maxMatches = srv.maxContracts
+	managers, err := fetchDecodedQuery[daNttManager](r.Context(), srv, managersQuery)
 	if err != nil {
-		s.writeFlowError(w, r, err)
+		srv.writeFlowError(w, r, err)
 		return
 	}
 	out := make([]managerEntry, 0, len(managers))
 	for _, manager := range managers {
 		managerID, err := parseNttManagerID(manager.value.ManagerID, "NttManager managerId")
 		if err != nil {
-			s.writeFlowError(w, r, err)
+			srv.writeFlowError(w, r, err)
 			return
 		}
 		var peers daNttManagerPeers
 		if err := json.Unmarshal(manager.entry.CreateArgument, &peers); err != nil {
-			s.writeFlowError(w, r, newFlowError(http.StatusInternalServerError, "decode NttManager peers for contract %s: %v", manager.entry.ContractID, err))
+			srv.writeFlowError(w, r, newFlowError(http.StatusInternalServerError, "decode NttManager peers for contract %s: %v", manager.entry.ContractID, err))
 			return
 		}
 		out = append(out, managerEntry{
@@ -1313,7 +1313,7 @@ func (s *server) handleManagers(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ManagerAddress < out[j].ManagerAddress })
-	if len(out) > s.maxContracts {
+	if len(out) > srv.maxContracts {
 		panic("disclosure-service: managers list exceeds the contract cap after the query cap")
 	}
 	writeManagersList(w, out)

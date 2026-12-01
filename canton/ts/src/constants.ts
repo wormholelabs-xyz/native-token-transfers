@@ -5,8 +5,8 @@ import type { CorePackageIds } from "@wormhole-foundation/sdk-canton";
 export const NTT_PACKAGE_NAME = "ntt";
 
 /** Package id of the pinned ntt package (Transfer takes expectedManagerAddress; party tag "wormhole:v1") */
-export const NTT_PACKAGE_ID_0_7_0 =
-  "c2f950e35a46be9c3a6731cf98a1fc499ad08b812a62529f0a952b90cb4de55f";
+export const NTT_PACKAGE_ID =
+  "58d6e1831b727aa0fa9b8c833f93526d3c9f13a826fbc86f63ca5f323708c5ea";
 
 /** The pinned ntt package of a network: the current id, and a retiring one during an upgrade */
 export type NttPackageIds = CorePackageIds;
@@ -15,7 +15,7 @@ export type NttPackageIds = CorePackageIds;
  * Pinned ntt packages per network. Networks without an entry take the package ids from the caller's config.
  */
 export const nttPackageIds: { readonly [N in Network]?: NttPackageIds } = {
-  Devnet: { current: NTT_PACKAGE_ID_0_7_0 },
+  Devnet: { current: NTT_PACKAGE_ID },
 };
 
 /** The pinned ntt package ids of a network, current first. Throws if the network has none. */

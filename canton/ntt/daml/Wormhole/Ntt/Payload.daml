@@ -18,6 +18,9 @@
 -- > TransceiverInit: prefix(4) = 0x9c23bd3b ‖ nttManagerAddress(32) ‖ mode(1) ‖ tokenAddress(32) ‖ decimals(1)
 -- > Consumed only by the off-chain accountant.
 -- >
+-- > NTT governance action 1 (AcceptAdminToGovernance): module(32) ‖ action(1)=1 ‖ chain(2) ‖ managerAddress(32) ‖ factoryEpoch(8) — 75 bytes.
+-- > NTT governance action 2 (RegisterBurnMintManager): module(32) ‖ action(1)=2 ‖ chain(2) ‖ registrationBinding(32) ‖ tokenDecimals(1) — 68 bytes.
+-- > NTT governance action 3 (RotateToCanonicalFactory): module(32) ‖ action(1)=3 ‖ chain(2) ‖ managerAddress(32) ‖ factoryEpoch(8) — 75 bytes.
 -- > NTT governance action 4 (SetPeerByGovernance): module(32) ‖ action(1)=4
 -- >   ‖ chain(2) ‖ managerAddress(32) ‖ peerEpoch(8) ‖ peerChain(2)
 -- >   ‖ peerManagerAddress(32) ‖ peerTransceiverAddress(32) ‖ peerDecimals(1) — 142 bytes.

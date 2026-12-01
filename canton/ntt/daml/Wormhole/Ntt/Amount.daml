@@ -14,18 +14,18 @@ maxTrimmedDecimals : Int
 maxTrimmedDecimals = 8
 
 -- | @10 ^ places@ for @places >= 0@.
-tenPow : Int -> Int
-tenPow places = if places <= 0 then 1 else 10 * tenPow (places - 1)
+powerOfTen : Int -> Int
+powerOfTen places = if places <= 0 then 1 else 10 * powerOfTen (places - 1)
 
 -- | Local amount to wire form, truncating below 10^-8. Ignores the destination's
 -- decimals; see 'trimAmountTo'.
-trimAmount : Int -> Int -> TrimmedAmount
-trimAmount rawAmount fromDecimals =
+trimToWireDecimals : Int -> Int -> TrimmedAmount
+trimToWireDecimals rawAmount fromDecimals =
   if fromDecimals <= maxTrimmedDecimals
     then TrimmedAmount with decimals = fromDecimals, amount = rawAmount
     else TrimmedAmount with
            decimals = maxTrimmedDecimals
-           amount = rawAmount / tenPow (fromDecimals - maxTrimmedDecimals)
+           amount = rawAmount / powerOfTen (fromDecimals - maxTrimmedDecimals)
 
 -- | Local amount to wire form at @min(8, fromDecimals, toDecimals)@ decimals, as the
 -- reference implementation does. Never scales up. Callers must reject a
@@ -35,19 +35,19 @@ trimAmountTo rawAmount fromDecimals toDecimals =
   let wireDecimals = min maxTrimmedDecimals (min fromDecimals toDecimals)
   in TrimmedAmount with
        decimals = wireDecimals
-       amount = rawAmount / tenPow (fromDecimals - wireDecimals)
+       amount = rawAmount / powerOfTen (fromDecimals - wireDecimals)
 
 -- | Wire amount rescaled to integer units at @toDecimals@, truncating.
-untrimAmount : TrimmedAmount -> Int -> Int
-untrimAmount trimmed toDecimals =
+untrimToDecimals : TrimmedAmount -> Int -> Int
+untrimToDecimals trimmed toDecimals =
   if toDecimals >= trimmed.decimals
-    then trimmed.amount * tenPow (toDecimals - trimmed.decimals)
-    else trimmed.amount / tenPow (trimmed.decimals - toDecimals)
+    then trimmed.amount * powerOfTen (toDecimals - trimmed.decimals)
+    else trimmed.amount / powerOfTen (trimmed.decimals - toDecimals)
 
 -- | Wire amount as 'Decimal'. Exact for @decimals <= 10@ (Daml 'Decimal' scale);
 -- registration enforces that bound on token decimals.
 trimmedToDecimal : TrimmedAmount -> Decimal
-trimmedToDecimal trimmed = intToDecimal trimmed.amount / intToDecimal (tenPow trimmed.decimals)
+trimmedToDecimal trimmed = intToDecimal trimmed.amount / intToDecimal (powerOfTen trimmed.decimals)
 
 -- | Inbound wire amount as the local token's 'Decimal', rescaled to @tokenDecimals@
 -- first so a release or mint never exceeds the token's precision.
@@ -55,4 +55,4 @@ untrimToDecimal : TrimmedAmount -> Int -> Decimal
 untrimToDecimal trimmed tokenDecimals =
   trimmedToDecimal TrimmedAmount with
     decimals = tokenDecimals
-    amount = untrimAmount trimmed tokenDecimals
+    amount = untrimToDecimals trimmed tokenDecimals

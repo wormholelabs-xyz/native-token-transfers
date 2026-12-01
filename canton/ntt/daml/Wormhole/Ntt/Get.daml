@@ -97,8 +97,8 @@ getUint byteCount = bytesToInt <$> getBytes byteCount
 -- 'Wormhole.Ntt.Payload.encodeLengthPrefixed'.
 getLengthPrefixed : Get HexBytes
 getLengthPrefixed = do
-  byteLen <- getUint16
-  getBytes byteLen
+  fieldByteLength <- getUint16
+  getBytes fieldByteLength
 
 -- | Consume a fixed leading tag and require a match; width comes from @expected@.
 assertPrefix : HexBytes -> Get ()
