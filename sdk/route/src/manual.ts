@@ -11,6 +11,7 @@ import {
   TokenId,
   TransactionId,
   TransferState,
+  VAA,
   Wormhole,
   WormholeMessageId,
   amount,
@@ -46,6 +47,35 @@ type CantonSource = { contracts: NttRoute.Contracts; sender: string };
 type MessageIdReader = {
   getMessageId(txid: string, readAs: string): Promise<WormholeMessageId>;
 };
+
+/** The Canton Ntt classifies a redeem rejection of its signer (CantonNtt.redeemRejectionProvesDigestConsumed) */
+type RedeemRejectionClassifier = {
+  redeemRejectionProvesDigestConsumed(
+    rejection: unknown,
+    attestation: VAA<"Ntt:WormholeTransfer">
+  ): boolean;
+};
+
+/** Whether a ledger rejection of a Canton redeem proves the VAA digest consumed */
+function cantonRejectionProvesRedeemed(
+  ntt: unknown,
+  rejection: unknown,
+  attestation: VAA<"Ntt:WormholeTransfer">
+): boolean {
+  const classifier = ntt as Partial<RedeemRejectionClassifier>;
+  if (typeof classifier.redeemRejectionProvesDigestConsumed !== "function")
+    return false;
+  return classifier.redeemRejectionProvesDigestConsumed(rejection, attestation);
+}
+
+/** A redeem into Canton counts only with the committed update ids of the signer's redeem */
+function recordsCommittedRedeem(receipt: {
+  destinationTxs?: TransactionId[];
+}): boolean {
+  return (
+    receipt.destinationTxs !== undefined && receipt.destinationTxs.length > 0
+  );
+}
 
 /**
  * The message id of a Canton transfer, read from its update on the participant. With the source
@@ -310,12 +340,19 @@ export class NttManualRoute<N extends Network>
   }
 
   async complete(signer: Signer, receipt: R): Promise<R> {
-    if (!isAttested(receipt)) {
-      if (isRedeemed(receipt)) return receipt;
+    const isCantonDestination = NttRoute.isCanton(receipt.to);
+    if (!isAttested(receipt) && !isRedeemed(receipt))
       throw new Error(
         "The source must be finalized in order to complete the transfer"
       );
-    }
+    // Into Canton, a redeemed receipt without the committed redeem has only the flow service's word
+    // (getIsApproved): submit, and the ledger answers.
+    if (
+      isRedeemed(receipt) &&
+      (!isCantonDestination || recordsCommittedRedeem(receipt))
+    )
+      return receipt;
+    const vaa = receipt.attestation.attestation;
 
     const toChain = this.wh.getChain(receipt.to);
     const ntt = await toChain.getProtocol("Ntt", {
@@ -325,15 +362,36 @@ export class NttManualRoute<N extends Network>
     // A Canton redeem needs the recipient party when the signer is not the recipient; the VAA
     // holds only its hash. Other platforms read the recipient from the VAA.
     const { recipient } = receipt.params.normalizedParams;
+    if (
+      isCantonDestination &&
+      recipient === undefined &&
+      !NttRoute.cantonPartyAddress(signer.address()).equals(
+        vaa.payload["nttManagerPayload"].payload.recipientAddress
+      )
+    )
+      throw new Error(
+        "the receipt has no Canton recipient party; set it with NttRoute.withCantonRecipient"
+      );
     const completeXfer = ntt.redeem(
-      [receipt.attestation.attestation],
+      [vaa],
       sender,
-      NttRoute.isCanton(receipt.to) && recipient !== undefined
-        ? { recipient }
-        : undefined
+      isCantonDestination && recipient !== undefined ? { recipient } : undefined
     );
 
-    const txids = await signSendWait(toChain, completeXfer, signer);
+    let txids: TransactionId[];
+    try {
+      txids = await signSendWait(toChain, completeXfer, signer);
+    } catch (rejection) {
+      if (
+        isCantonDestination &&
+        cantonRejectionProvesRedeemed(ntt, rejection, vaa)
+      )
+        return {
+          ...receipt,
+          state: TransferState.DestinationFinalized,
+        } satisfies CompletedTransferReceipt<NttRoute.ManualAttestationReceipt> as R;
+      throw rejection;
+    }
     return {
       ...receipt,
       state: TransferState.DestinationInitiated,
@@ -474,6 +532,20 @@ export class NttManualRoute<N extends Network>
       } satisfies AttestedTransferReceipt<NttRoute.ManualAttestationReceipt> as R;
 
       yield receipt;
+    }
+
+    // Into Canton, getIsApproved and getIsExecuted read a ReplayNode blob that the flow service can
+    // forge: the state advances only on the committed redeem that complete records.
+    if (NttRoute.isCanton(receipt.to)) {
+      if (isRedeemed(receipt) && recordsCommittedRedeem(receipt)) {
+        receipt = {
+          ...receipt,
+          state: TransferState.DestinationFinalized,
+        } satisfies CompletedTransferReceipt<NttRoute.ManualAttestationReceipt> as R;
+        yield receipt;
+      }
+      yield receipt;
+      return;
     }
 
     const toChain = this.wh.getChain(receipt.to);

@@ -78,6 +78,7 @@ import {
   transferCommandId,
   vaaDigest,
 } from "./commandIds.js";
+import { redeemRejectionProvesDigestConsumed } from "./redeemRejection.js";
 import type { NttPackageIds } from "./constants.js";
 import {
   FLOW_REBUILD_DELAY_MS,
@@ -867,6 +868,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
    * SECURITY: the answer is the flow service's word; the node blob is not bound to a contract, so a hostile
    * service can forge it. True is final with an honest service; false is as fresh as its view (anchor.ts
    * flowReplayNodeRecordsDigest). A wrong answer costs no funds: Release and Mint check replay state on the ledger.
+   * Advisory only: the NTT route advances a Canton transfer on the redeem's ledger answer, not on this.
    */
   async getIsExecuted(attestation: Ntt.Attestation): Promise<boolean> {
     this.checkInboundVaa(attestation);
@@ -884,6 +886,22 @@ export class CantonNtt<N extends Network, C extends CantonChains>
    */
   async getIsApproved(attestation: Ntt.Attestation): Promise<boolean> {
     return this.getIsExecuted(attestation);
+  }
+
+  /**
+   * Whether a rejection of this VAA's redeem, thrown by a Canton signer, is the ledger's answer that the digest
+   * is consumed (redeemRejection.ts). Unlike getIsExecuted, this is ledger evidence.
+   */
+  redeemRejectionProvesDigestConsumed(
+    rejection: unknown,
+    attestation: Ntt.Attestation
+  ): boolean {
+    this.checkInboundVaa(attestation);
+    return redeemRejectionProvesDigestConsumed(
+      rejection,
+      vaaDigest(attestation.hash),
+      this.corePackageIds
+    );
   }
 
   // Admin methods: the admin signs each (payer argument, else options.adminParty). When gg is admin they refuse;
@@ -1750,7 +1768,11 @@ export class CantonNtt<N extends Network, C extends CantonChains>
         throw new NttAnchorError(
           `the VAA amount is zero at this token's ${manager.tokenDecimals} decimals`
         );
-      if (ledger.balance < release || ledger.custodyHoldingCid === undefined) {
+      const ledgerCoversRelease =
+        ledger.balance >= release && ledger.custodyHoldingCid !== undefined;
+      // A served node that records the digest skips the coverage check: the ledger then answers with the
+      // replay rejection (redeemRejectionProvesDigestConsumed), which a stale or forged node cannot fake.
+      if (!ledgerCoversRelease && !flowReplayNodeRecordsDigest(flow, digest)) {
         if (!lastRead) return undefined;
         throw new NttAnchorError(
           (ledger.custodyHoldingCid === undefined

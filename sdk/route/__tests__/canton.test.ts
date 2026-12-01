@@ -103,6 +103,8 @@ function fakeNtt(
     executed?: boolean;
     /** What getMessageId (the Canton Ntt has it) answers */
     messageId?: unknown;
+    /** The rejections that redeemRejectionProvesDigestConsumed (the Canton Ntt has it) accepts */
+    rejectionsProvingConsumed?: unknown[];
   } = {}
 ): FakeNtt {
   const calls: FakeNtt["calls"] = [];
@@ -116,11 +118,25 @@ function fakeNtt(
           },
         }
       : {}),
+    ...(options.rejectionsProvingConsumed !== undefined
+      ? {
+          redeemRejectionProvesDigestConsumed: (...args: unknown[]) => {
+            calls.push({ method: "redeemRejectionProvesDigestConsumed", args });
+            return options.rejectionsProvingConsumed!.includes(args[0]);
+          },
+        }
+      : {}),
     getTokenDecimals: async () => options.tokenDecimals ?? 8,
     getRateLimitDuration: async () => 0n,
     getCurrentInboundCapacity: async () => 0n,
-    getIsApproved: async () => options.approved ?? false,
-    getIsExecuted: async () => options.executed ?? false,
+    getIsApproved: async () => {
+      calls.push({ method: "getIsApproved", args: [] });
+      return options.approved ?? false;
+    },
+    getIsExecuted: async () => {
+      calls.push({ method: "getIsExecuted", args: [] });
+      return options.executed ?? false;
+    },
     getInboundQueuedTransfer: async () => null,
     async *transfer(...args: unknown[]) {
       calls.push({ method: "transfer", args });
@@ -154,6 +170,40 @@ function fakeSigner(chain: string, address: string) {
     },
   } as unknown as Signer;
   return { signer, signed };
+}
+
+/** A signer whose submission the ledger rejects */
+function rejectingSigner(chain: string, address: string, rejection: Error) {
+  return {
+    chain: () => chain,
+    address: () => address,
+    signAndSend: async () => {
+      throw rejection;
+    },
+  } as unknown as Signer;
+}
+
+/** A VAA from Sepolia to the Canton party `recipient` (the VAA holds the hash of the party) */
+function vaaToCanton(recipient: string) {
+  return {
+    emitterChain: "Sepolia",
+    emitterAddress: toUniversal("Sepolia", SEPOLIA_TRANSCEIVER),
+    sequence: 7n,
+    payload: {
+      sourceNttManager: toUniversal("Sepolia", SEPOLIA_MANAGER),
+      nttManagerPayload: {
+        payload: {
+          recipientChain: "Canton",
+          recipientAddress: Wormhole.parseAddress(
+            "Canton",
+            recipient
+          ).toUniversalAddress(),
+          trimmedAmount: { amount: 100_000_000n, decimals: 8 },
+          sourceToken: toUniversal("Sepolia", SEPOLIA_TOKEN),
+        },
+      },
+    },
+  } as never;
 }
 
 /** An attested VAA, as the route reads it */
@@ -343,30 +393,263 @@ describe("Manual route with a Canton leg", () => {
     expect(destination.calls[0]!.args[2]).toBeUndefined();
   });
 
-  it("tracks a transfer into Canton with getIsApproved and getIsExecuted", async () => {
+  /** A receipt of a transfer from Sepolia into Canton, to ALICE */
+  async function receiptIntoCanton(
+    state: TransferState,
+    extra: Record<string, unknown> = {}
+  ) {
     const req = await request("Sepolia");
-    const rt = new route(wh);
-    const validated = await rt.validate(req, { amount: "1" });
+    const validated = await new route(wh).validate(req, { amount: "1" });
     if (!validated.valid) throw validated.error;
-    const destination = fakeNtt({ approved: true, executed: true });
+    return {
+      from: "Sepolia",
+      to: "Canton",
+      state,
+      originTxs: [{ chain: "Sepolia", txid: "0x01" }],
+      params: validated.params,
+      attestation: { id: {} as never, attestation: vaaToCanton(ALICE) },
+      ...extra,
+    } as unknown as NttRoute.ManualTransferReceipt;
+  }
+
+  async function trackedStates(receipt: NttRoute.ManualTransferReceipt) {
+    const states: TransferState[] = [];
+    for await (const update of new route(wh).track(receipt))
+      states.push(update.state);
+    return states;
+  }
+
+  const LEDGER_TX = { chain: "Canton", txid: "1220" + "cd".repeat(32) };
+
+  it.each([
+    [
+      "an attested transfer",
+      TransferState.Attested,
+      {},
+      [TransferState.Attested],
+    ],
+    [
+      "a redeemed receipt with no destination transaction",
+      TransferState.DestinationInitiated,
+      {},
+      [TransferState.DestinationInitiated],
+    ],
+    [
+      "a redeemed receipt with the committed redeem",
+      TransferState.DestinationInitiated,
+      { destinationTxs: [LEDGER_TX] },
+      [TransferState.DestinationFinalized, TransferState.DestinationFinalized],
+    ],
+  ] as const)(
+    "tracks %s into Canton on ledger evidence only, not on a forged getIsApproved or getIsExecuted",
+    async (_caseName, state, extra, expectedStates) => {
+      const destination = fakeNtt({ approved: true, executed: true });
+      jest
+        .spyOn(canton, "getProtocol")
+        .mockImplementation(destination.getProtocol as never);
+      expect(
+        await trackedStates(await receiptIntoCanton(state, extra))
+      ).toEqual(expectedStates);
+      expect(
+        destination.calls.filter((call) =>
+          ["getIsApproved", "getIsExecuted"].includes(call.method)
+        )
+      ).toEqual([]);
+    }
+  );
+
+  it.each([
+    [
+      "an attested transfer that getIsApproved calls approved",
+      TransferState.Attested,
+    ],
+    [
+      "a redeemed receipt with no destination transaction",
+      TransferState.DestinationInitiated,
+    ],
+  ] as const)(
+    "complete submits the Canton redeem of %s",
+    async (_caseName, state) => {
+      const destination = fakeNtt({ approved: true, executed: true });
+      jest
+        .spyOn(canton, "getProtocol")
+        .mockImplementation(destination.getProtocol as never);
+      const completed = await new route(wh).complete(
+        fakeSigner("Canton", ALICE).signer,
+        await receiptIntoCanton(state)
+      );
+      expect(destination.calls.map((call) => call.method)).toEqual(["redeem"]);
+      expect(completed.state).toBe(TransferState.DestinationInitiated);
+      expect(completed.destinationTxs).toEqual([
+        { chain: "Canton", txid: "canton-tx-0" },
+      ]);
+    }
+  );
+
+  it("complete returns a receipt with the committed Canton redeem as it is", async () => {
+    const destination = fakeNtt();
     jest
       .spyOn(canton, "getProtocol")
       .mockImplementation(destination.getProtocol as never);
-    const receipt = {
-      from: "Sepolia",
-      to: "Canton",
-      state: TransferState.Attested,
-      originTxs: [{ chain: "Sepolia", txid: "0x01" }],
-      params: validated.params,
-      attestation: { id: {} as never, attestation: attestedVaa("Sepolia") },
-    } as unknown as NttRoute.ManualTransferReceipt;
-    const states: TransferState[] = [];
-    for await (const update of rt.track(receipt)) states.push(update.state);
-    expect(states).toEqual([
+    const redeemed = await receiptIntoCanton(
       TransferState.DestinationInitiated,
-      TransferState.DestinationFinalized,
-      TransferState.DestinationFinalized,
-    ]);
+      {
+        destinationTxs: [LEDGER_TX],
+      }
+    );
+    expect(
+      await new route(wh).complete(fakeSigner("Canton", ALICE).signer, redeemed)
+    ).toBe(redeemed);
+    expect(destination.calls).toEqual([]);
+  });
+
+  const REPLAY_REJECTION = Object.assign(new Error("digest already consumed"), {
+    code: "DAML_FAILURE",
+  });
+  const DUPLICATE_REJECTION = Object.assign(
+    new Error("Command submission already exists."),
+    { code: "DUPLICATE_COMMAND" }
+  );
+  const FORGED_BLOB_REJECTION = Object.assign(
+    new Error("digest already consumed"),
+    { code: "DISCLOSED_CONTRACT_AUTHENTICATION_FAILED" }
+  );
+
+  it.each([
+    ["the replay rejection", REPLAY_REJECTION],
+    ["the duplicate-command rejection", DUPLICATE_REJECTION],
+  ] as const)(
+    "%s of the signer's participant completes the transfer",
+    async (_caseName, rejection) => {
+      const destination = fakeNtt({
+        rejectionsProvingConsumed: [REPLAY_REJECTION, DUPLICATE_REJECTION],
+      });
+      jest
+        .spyOn(canton, "getProtocol")
+        .mockImplementation(destination.getProtocol as never);
+      const receipt = await receiptIntoCanton(TransferState.Attested);
+      const completed = await new route(wh).complete(
+        rejectingSigner("Canton", ALICE, rejection),
+        receipt
+      );
+      expect(completed.state).toBe(TransferState.DestinationFinalized);
+      const check = destination.calls.find(
+        (call) => call.method === "redeemRejectionProvesDigestConsumed"
+      )!;
+      expect(check.args[0]).toBe(rejection);
+      expect(check.args[1]).toBe(
+        (receipt as { attestation: { attestation: unknown } }).attestation
+          .attestation
+      );
+    }
+  );
+
+  it("any other rejection stays an error and leaves the receipt attested", async () => {
+    const destination = fakeNtt({
+      rejectionsProvingConsumed: [REPLAY_REJECTION, DUPLICATE_REJECTION],
+    });
+    jest
+      .spyOn(canton, "getProtocol")
+      .mockImplementation(destination.getProtocol as never);
+    const receipt = await receiptIntoCanton(TransferState.Attested);
+    await expect(
+      new route(wh).complete(
+        rejectingSigner("Canton", ALICE, FORGED_BLOB_REJECTION),
+        receipt
+      )
+    ).rejects.toBe(FORGED_BLOB_REJECTION);
+    expect(receipt.state).toBe(TransferState.Attested);
+  });
+
+  it("a rejection is an error for a Canton Ntt without the rejection check", async () => {
+    const destination = fakeNtt();
+    jest
+      .spyOn(canton, "getProtocol")
+      .mockImplementation(destination.getProtocol as never);
+    await expect(
+      new route(wh).complete(
+        rejectingSigner("Canton", ALICE, REPLAY_REJECTION),
+        await receiptIntoCanton(TransferState.Attested)
+      )
+    ).rejects.toBe(REPLAY_REJECTION);
+  });
+
+  async function resumedIntoCanton() {
+    jest.spyOn(wh, "getVaa").mockResolvedValue(vaaToCanton(ALICE));
+    const receipt = await new route(wh).resume({
+      chain: "Sepolia",
+      txid: "0x01",
+    });
+    expect(receipt.params.normalizedParams.recipient).toBeUndefined();
+    return receipt;
+  }
+
+  it("a resumed receipt with withCantonRecipient redeems for the recipient when another party pays", async () => {
+    const destination = fakeNtt();
+    jest
+      .spyOn(canton, "getProtocol")
+      .mockImplementation(destination.getProtocol as never);
+    const resumed = await resumedIntoCanton();
+    const withRecipient = NttRoute.withCantonRecipient(resumed, ALICE);
+    expect(withRecipient.params.normalizedParams.recipient).toBe(ALICE);
+    expect(resumed.params.normalizedParams.recipient).toBeUndefined();
+    await new route(wh).complete(
+      fakeSigner("Canton", BOB).signer,
+      withRecipient
+    );
+    const [redeem] = destination.calls;
+    expect(redeem!.method).toBe("redeem");
+    expect((redeem!.args[1] as { toString(): string }).toString()).toBe(BOB);
+    expect(redeem!.args[2]).toEqual({ recipient: ALICE });
+  });
+
+  it("a resumed receipt without the recipient party: complete refuses a payer that is not the recipient", async () => {
+    const destination = fakeNtt();
+    jest
+      .spyOn(canton, "getProtocol")
+      .mockImplementation(destination.getProtocol as never);
+    const resumed = await resumedIntoCanton();
+    await expect(
+      new route(wh).complete(fakeSigner("Canton", BOB).signer, resumed)
+    ).rejects.toThrow(
+      "the receipt has no Canton recipient party; set it with NttRoute.withCantonRecipient"
+    );
+    expect(destination.calls).toEqual([]);
+    // The recipient itself pays: the redeem needs no recipient option.
+    await new route(wh).complete(fakeSigner("Canton", ALICE).signer, resumed);
+    expect(destination.calls[0]!.method).toBe("redeem");
+    expect(destination.calls[0]!.args[2]).toBeUndefined();
+  });
+
+  it.each([
+    ["another party", BOB, /is not the VAA recipient/],
+    ["a 32-byte hex address", "ab".repeat(32), /is not a Canton party/],
+    ["an instrument", CANTON_TOKEN, /is not a Canton party/],
+  ])("withCantonRecipient refuses %s", async (_caseName, party, expected) => {
+    const resumed = await resumedIntoCanton();
+    expect(() => NttRoute.withCantonRecipient(resumed, party)).toThrow(
+      expected
+    );
+  });
+
+  it("withCantonRecipient refuses a receipt that is not into Canton or has no attestation", async () => {
+    const resumed = await resumedIntoCanton();
+    expect(() =>
+      NttRoute.withCantonRecipient(
+        { ...resumed, to: "Sepolia" } as never,
+        ALICE
+      )
+    ).toThrow(/is not into Canton/);
+    expect(() =>
+      NttRoute.withCantonRecipient(
+        {
+          ...resumed,
+          state: TransferState.SourceInitiated,
+          attestation: undefined,
+        } as never,
+        ALICE
+      )
+    ).toThrow(/has no attestation/);
   });
 
   it("tracks a transfer out of Canton by reading its update as the sender party of the receipt", async () => {

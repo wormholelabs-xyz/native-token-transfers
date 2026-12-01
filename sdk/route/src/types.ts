@@ -9,6 +9,7 @@ import {
   TransactionId,
   TransferState,
   UnattestedTokenId,
+  UniversalAddress,
   VAA,
   Wormhole,
   WormholeMessageId,
@@ -311,6 +312,62 @@ export namespace NttRoute {
       }
     }
     throw new Error("Cannot find Ntt contracts in config for: " + address);
+  }
+
+  /** The universal address of a Canton party: the hash that a VAA holds for it. Throws for any other address. */
+  export function cantonPartyAddress(party: string): UniversalAddress {
+    if (!party.includes("::"))
+      throw new Error(`${party.slice(0, 80)} is not a Canton party`);
+    const native = Wormhole.parseAddress("Canton", party) as unknown as {
+      toParty(): string;
+      toUniversalAddress(): UniversalAddress;
+    };
+    let parsedParty: string | undefined;
+    try {
+      parsedParty = native.toParty();
+    } catch {
+      parsedParty = undefined;
+    }
+    if (parsedParty !== party)
+      throw new Error(`${party.slice(0, 80)} is not a Canton party`);
+    return native.toUniversalAddress();
+  }
+
+  /**
+   * The receipt with the Canton recipient party, for a receipt that has none (resume reads only
+   * the VAA, which holds the hash of the party). Throws unless the hash of `party` is the VAA
+   * recipient.
+   */
+  export function withCantonRecipient(
+    receipt: ManualTransferReceipt,
+    party: string
+  ): ManualTransferReceipt {
+    if (!isCanton(receipt.to))
+      throw new Error(
+        `The receipt is into ${receipt.to}, it is not into Canton`
+      );
+    if (!isAttested(receipt) && !isRedeemed(receipt))
+      throw new Error(
+        `The receipt in state ${receipt.state} has no attestation to check the recipient against`
+      );
+    const partyAddress = cantonPartyAddress(party);
+    const vaaRecipient =
+      receipt.attestation.attestation.payload["nttManagerPayload"].payload
+        .recipientAddress;
+    if (!partyAddress.equals(vaaRecipient))
+      throw new Error(
+        `The Canton party ${party} is not the VAA recipient ${vaaRecipient.toString()}`
+      );
+    return {
+      ...receipt,
+      params: {
+        ...receipt.params,
+        normalizedParams: {
+          ...receipt.params.normalizedParams,
+          recipient: party,
+        },
+      },
+    };
   }
 
   /** True for a chain of the Canton platform */
