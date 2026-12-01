@@ -123,6 +123,64 @@ describe("registration and construction", () => {
   });
 });
 
+describe("configured tokenDecimals", () => {
+  it.each([
+    ["absent", undefined],
+    ["-1", -1],
+    ["11", 11],
+    ["2.5", 2.5],
+    ["NaN", Number.NaN],
+  ])("the constructor refuses tokenDecimals %s", (_caseName, tokenDecimals) => {
+    expect(() => nttOf("burning", { overrides: { tokenDecimals } })).toThrow(
+      /contracts\.ntt\.tokenDecimals must be an integer from 0 to 10/
+    );
+  });
+
+  it.each([[0], [8], [10]])(
+    "the constructor accepts tokenDecimals %s",
+    (tokenDecimals) => {
+      expect(nttOf("burning", { overrides: { tokenDecimals } })).toBeInstanceOf(
+        CantonNtt
+      );
+    }
+  );
+
+  it("fromRpc refuses a config without tokenDecimals", async () => {
+    const { tokenDecimals: _unset, ...withoutDecimals } =
+      contractsOf("burning").ntt;
+    await expect(
+      CantonNtt.fromRpc(
+        new CantonLedgerClient({ baseUrl: "http://participant.test" }),
+        {
+          Canton: {
+            network: "Devnet",
+            platform: "Canton",
+            chain: "Canton",
+            rpc: "http://participant.test",
+            contracts: {
+              coreBridge: SETUP.guardianGovernance,
+              ntt: withoutDecimals,
+            },
+          },
+        } as never
+      )
+    ).rejects.toThrow(/contracts\.ntt\.tokenDecimals/);
+  });
+
+  it("getTokenDecimals refuses a /v1/managers value that differs from the config", async () => {
+    const lying = copy(SANDBOX.managers);
+    for (const entry of lying.managers)
+      if (entry.managerAddress === SETUP.burning.managerAddress)
+        entry.tokenDecimals = 10;
+    await expect(
+      nttOf("burning", {
+        flowSource: recordedFlowSource(lying),
+      }).getTokenDecimals()
+    ).rejects.toThrow(/The NttManager has tokenDecimals 10, the config 8/);
+    expect(await nttOf("burning").getTokenDecimals()).toBe(8);
+  });
+});
+
 describe("getters", () => {
   const burning = nttOf("burning");
   const locking = nttOf("locking");
@@ -179,13 +237,6 @@ describe("getters", () => {
       inboundLimit: 0n,
     });
     expect(await ntt.getPeer("Ethereum")).toBeNull();
-    const withoutDecimals = nttOf("burning", {
-      flowSource: recordedFlowSource(managers),
-      overrides: { tokenDecimals: undefined },
-    });
-    await expect(withoutDecimals.getTokenDecimals()).rejects.toThrow(
-      /No token decimals/
-    );
   });
 
   it("reads peers from the summary and checks them against the config", async () => {
@@ -461,66 +512,47 @@ describe("transfer", () => {
     expect(requests).toHaveLength(0);
   });
 
-  it("refuses an amount scaled with other decimals than the submitted manager's, with no configured decimals", async () => {
-    // The config has no tokenDecimals, and the service answered the
-    // decimals read (getTokenDecimals) with 10 for a manager that has 8. The caller scaled the
-    // amount with 10; the transfer then reads the real manager.
-    const { tokenDecimals: _unset, ...withoutDecimals } =
-      contractsOf("burning").ntt;
-    const ledgerOf = () => holdingsLedger(SANDBOX.burnTransfer.holdings);
-    const nttWith = (
-      ledger: ReturnType<typeof holdingsLedger>,
-      flowSource = recordedFlowSource()
-    ) =>
-      CantonNtt.withOptions<"Devnet", "Canton">(
-        "Devnet",
-        "Canton",
-        new CantonLedgerClient({
-          baseUrl: "http://participant.test",
-          fetch: ledger.fetchFunction,
-        }),
-        { coreBridge: SETUP.guardianGovernance, ntt: withoutDecimals },
-        { flowSource, rebuildDelayMs: 0 }
-      );
-
-    // A service that lies about the decimals on every read is caught by layer 2.
-    const lying = copy(SANDBOX.managers);
-    for (const entry of lying.managers)
-      if (entry.managerAddress === SETUP.burning.managerAddress)
-        entry.tokenDecimals = 10;
-    const first = ledgerOf();
-    const deceived = nttWith(first, recordedFlowSource(lying));
-    expect(await deceived.getTokenDecimals()).toBe(10);
+  it("refuses an amount scaled with other decimals than the submitted manager's", async () => {
+    // The caller scaled the amount with 10 decimals; the submitted manager has 8.
+    const scaledWithTen = holdingsLedger(SANDBOX.burnTransfer.holdings);
     await expect(
       collect(
-        deceived.transfer(USER, 10_000_000_000n, ETHEREUM_RECIPIENT, {
-          queue: false,
-          tokenDecimals: 10,
-        })
-      )
-    ).rejects.toThrow(
-      /layer 2: \/v1\/managers has tokenDecimals 10, the NttManager 8/
-    );
-    expect(first.requests).toHaveLength(0);
-
-    // A service that lied on the decimals read only (the transfer sees a consistent answer) is
-    // caught by the caller's decimals.
-    const second = ledgerOf();
-    await expect(
-      collect(
-        nttWith(second).transfer(USER, 10_000_000_000n, ETHEREUM_RECIPIENT, {
-          queue: false,
-          tokenDecimals: 10,
-        })
+        nttOf("burning", { ledgerFetch: scaledWithTen.fetchFunction }).transfer(
+          USER,
+          10_000_000_000n,
+          ETHEREUM_RECIPIENT,
+          { queue: false, tokenDecimals: 10 }
+        )
       )
     ).rejects.toThrow(
       /the NttManager has tokenDecimals 8, the amount was scaled with 10; nothing has been submitted/
     );
-    expect(second.requests).toHaveLength(0);
+    expect(scaledWithTen.requests).toHaveLength(0);
+
+    // A /v1/managers summary that lies about the decimals is caught by layer 2.
+    const lying = copy(SANDBOX.managers);
+    for (const entry of lying.managers)
+      if (entry.managerAddress === SETUP.burning.managerAddress)
+        entry.tokenDecimals = 10;
+    const lyingSummary = holdingsLedger(SANDBOX.burnTransfer.holdings);
+    await expect(
+      collect(
+        nttOf("burning", {
+          ledgerFetch: lyingSummary.fetchFunction,
+          flowSource: recordedFlowSource(lying),
+        }).transfer(USER, 100_000_000n, ETHEREUM_RECIPIENT, { queue: false })
+      )
+    ).rejects.toThrow(
+      /layer 2: \/v1\/managers has tokenDecimals 10, the NttManager 8/
+    );
+    expect(lyingSummary.requests).toHaveLength(0);
 
     // The manager's own decimals pass.
     const [built] = await collect(
-      nttWith(ledgerOf()).transfer(USER, 100_000_000n, ETHEREUM_RECIPIENT, {
+      nttOf("burning", {
+        ledgerFetch: holdingsLedger(SANDBOX.burnTransfer.holdings)
+          .fetchFunction,
+      }).transfer(USER, 100_000_000n, ETHEREUM_RECIPIENT, {
         queue: false,
         tokenDecimals: 8,
       })

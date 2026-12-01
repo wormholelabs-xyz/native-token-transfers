@@ -400,7 +400,7 @@ export namespace NttRoute {
 
   /**
    * Checks the request decimals of the Canton legs against the route config's tokenDecimals,
-   * without a network call. A leg with no configured tokenDecimals is left to checkCantonLegs.
+   * without a network call. A Canton leg needs a configured tokenDecimals.
    */
   export function checkCantonConfigDecimals<N extends Network>(
     request: routes.RouteTransferRequest<N>,
@@ -411,7 +411,11 @@ export namespace NttRoute {
       ["source", request.source, srcContracts],
       ["destination", request.destination, dstContracts],
     ] as const) {
-      if (contracts.tokenDecimals === undefined) continue;
+      if (!isCanton(details.id.chain)) continue;
+      if (contracts.tokenDecimals === undefined)
+        return new Error(
+          `The Canton ${leg} NTT config has no tokenDecimals; set it to the NttManager's tokenDecimals`
+        );
       const error = cantonDecimalsError(
         leg,
         details.id,

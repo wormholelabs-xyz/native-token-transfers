@@ -84,16 +84,6 @@ func registryCoinArg(owner, instrumentAdmin, instrumentID, amount string) string
 	return fmt.Sprintf(`{"instrumentId":{"admin":%q,"id":%q},"owner":%q,"amount":%q}`, instrumentAdmin, instrumentID, owner, amount)
 }
 
-func registryInstructionArg(instrumentAdmin, instrumentID string) string {
-	return fmt.Sprintf(`{"instrumentId":{"admin":%q,"id":%q},"sender":%q,"receiver":%q,"amount":"1.0000000000","requestedAt":"2026-11-18T09:00:00Z","executeBefore":"2026-11-19T09:00:00Z"}`,
-		instrumentAdmin, instrumentID, registryTestAlice, registryTestBob)
-}
-
-func registryAllocationArg(instrumentAdmin, instrumentID string) string {
-	return fmt.Sprintf(`{"allocation":{"settlement":{"executor":%q,"settlementRef":{"id":"trade-1","cid":null},"requestedAt":"2026-11-18T09:00:00Z","allocateBefore":"2026-11-19T09:00:00Z","settleBefore":"2026-11-20T09:00:00Z","meta":{"values":{}}},"transferLegId":"leg-1","transferLeg":{"sender":%q,"receiver":%q,"amount":"1.0000000000","instrumentId":{"admin":%q,"id":%q},"meta":{"values":{}}}}}`,
-		registryTestExecutor, registryTestAlice, registryTestBob, instrumentAdmin, instrumentID)
-}
-
 func registryTestFixtures() flowFixtures {
 	return flowFixtures{
 		tailNttManager: jsonArray(
@@ -117,14 +107,6 @@ func registryTestFixtures() flowFixtures {
 		tailTransferPreapproval: jsonArray(
 			registryContractJSON(tailTransferPreapproval, cidBobPreapprovalA, "cHJlQQ==", preapprovalArg(registryTestBob, registryTestGG, instrumentA)),
 			registryContractJSON(tailTransferPreapproval, cidBobPreapprovalB, "cHJlQg==", preapprovalArg(registryTestBob, registryTestGG, instrumentB)),
-		),
-		tailCoinTransferInstruction: jsonArray(
-			registryContractJSON(tailCoinTransferInstruction, cidInstructionA, "aW5zdEE=", registryInstructionArg(registryTestGG, instrumentA)),
-			registryContractJSON(tailCoinTransferInstruction, cidInstructionIssuer, "aW5zdFQ=", registryInstructionArg(registryTestIssuer, instrumentThirdParty)),
-		),
-		tailCoinAllocation: jsonArray(
-			registryContractJSON(tailCoinAllocation, cidAllocationA, "YWxsb2NB", registryAllocationArg(registryTestGG, instrumentA)),
-			registryContractJSON(tailCoinAllocation, cidAllocationIssuer, "YWxsb2NU", registryAllocationArg(registryTestIssuer, instrumentThirdParty)),
 		),
 	}
 }
@@ -714,9 +696,9 @@ func TestTransferInstructionChoiceContext(t *testing.T) {
 		{name: "accept", instructionID: cidInstructionA, choice: "accept", body: `{}`, wantStatus: 200},
 		{name: "reject", instructionID: cidInstructionA, choice: "reject", body: `{"meta":{"k":"v"}}`, wantStatus: 200},
 		{name: "withdraw", instructionID: cidInstructionA, choice: "withdraw", body: `{"excludeDebugFields":true}`, wantStatus: 200},
-		{name: "a CoinFactory id is not a CoinTransferInstruction", instructionID: cidCanonicalFactory, choice: "accept", body: `{}`, wantStatus: 404},
-		{name: "an allocation id is not a CoinTransferInstruction", instructionID: cidAllocationA, choice: "accept", body: `{}`, wantStatus: 404},
-		{name: "instruction of another admin", instructionID: cidInstructionIssuer, choice: "accept", body: `{}`, wantStatus: 404},
+		{name: "a CoinFactory id gets the same context", instructionID: cidCanonicalFactory, choice: "accept", body: `{}`, wantStatus: 200},
+		{name: "an allocation id gets the same context", instructionID: cidAllocationA, choice: "accept", body: `{}`, wantStatus: 200},
+		{name: "instruction of another admin gets the same context", instructionID: cidInstructionIssuer, choice: "accept", body: `{}`, wantStatus: 200},
 		{name: "malformed id", instructionID: "not-hex", choice: "accept", body: `{}`, wantStatus: 400},
 		{name: "malformed body", instructionID: cidInstructionA, choice: "accept", body: `{"meta":{"k":1}}`, wantStatus: 400},
 		{name: "empty body", instructionID: cidInstructionA, choice: "accept", body: ``, wantStatus: 400},
@@ -798,8 +780,8 @@ func TestAllocationChoiceContext(t *testing.T) {
 		{name: "execute-transfer", allocationID: cidAllocationA, choice: "execute-transfer", wantStatus: 200},
 		{name: "withdraw", allocationID: cidAllocationA, choice: "withdraw", wantStatus: 200},
 		{name: "cancel", allocationID: cidAllocationA, choice: "cancel", wantStatus: 200},
-		{name: "a transfer instruction id is not a CoinAllocation", allocationID: cidInstructionA, choice: "cancel", wantStatus: 404},
-		{name: "allocation of another admin", allocationID: cidAllocationIssuer, choice: "cancel", wantStatus: 404},
+		{name: "a transfer instruction id gets the same context", allocationID: cidInstructionA, choice: "cancel", wantStatus: 200},
+		{name: "allocation of another admin gets the same context", allocationID: cidAllocationIssuer, choice: "cancel", wantStatus: 200},
 		{name: "malformed id", allocationID: "zz", choice: "cancel", wantStatus: 400},
 	}
 	for _, tc := range cases {
@@ -865,13 +847,13 @@ func TestRegistryAPI_EveryOperationConformsToSpec(t *testing.T) {
 	for _, choice := range []string{"accept", "reject", "withdraw"} {
 		requests = append(requests,
 			registryRequest{specTransferInstructionV1, "POST", pathTransferInstructionTemplate + choice, "/registry/transfer-instruction/v1/" + cidInstructionA + "/choice-contexts/" + choice, `{}`, 200},
-			registryRequest{specTransferInstructionV1, "POST", pathTransferInstructionTemplate + choice, "/registry/transfer-instruction/v1/" + cidCanonicalFactory + "/choice-contexts/" + choice, `{}`, 404},
+			registryRequest{specTransferInstructionV1, "POST", pathTransferInstructionTemplate + choice, "/registry/transfer-instruction/v1/not-hex/choice-contexts/" + choice, `{}`, 400},
 		)
 	}
 	for _, choice := range []string{"execute-transfer", "withdraw", "cancel"} {
 		requests = append(requests,
 			registryRequest{specAllocationV1, "POST", pathAllocationTemplate + choice, "/registry/allocations/v1/" + cidAllocationA + "/choice-contexts/" + choice, `{}`, 200},
-			registryRequest{specAllocationV1, "POST", pathAllocationTemplate + choice, "/registry/allocations/v1/" + cidCanonicalFactory + "/choice-contexts/" + choice, `{}`, 404},
+			registryRequest{specAllocationV1, "POST", pathAllocationTemplate + choice, "/registry/allocations/v1/not-hex/choice-contexts/" + choice, `{}`, 400},
 		)
 	}
 	covered := make(map[string]bool)

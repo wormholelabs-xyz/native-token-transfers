@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -275,35 +276,67 @@ func TestRegistryBadRequestEchoesABoundedClientValue(t *testing.T) {
 	}
 }
 
-func TestRegistryContractNotFoundHasOneText(t *testing.T) {
-	cidArchived := registryTestCid("instruction-archived")
+// TestRegistryChoiceContextReadsNoContract: the reply to a choice-context request does not depend
+// on the ledger state of the named contract, so it shows nothing about a private contract.
+func TestRegistryChoiceContextReadsNoContract(t *testing.T) {
+	const emptyChoiceContextBody = `{"choiceContextData":{"values":{}},"disclosedContracts":[]}`
+	cidArchivedFactory := registryTestCid("factory-archived")
 	fixtures := registryTestFixtures()
-	fixtures[tailCoinTransferInstruction] = jsonArray(
-		registryContractJSON(tailCoinTransferInstruction, cidInstructionA, "aW5zdEE=", registryInstructionArg(registryTestGG, instrumentA)),
-		registryContractJSON(tailCoinTransferInstruction, cidInstructionIssuer, "aW5zdFQ=", registryInstructionArg(registryTestIssuer, instrumentThirdParty)),
-		registryContractJSON(tailCoinTransferInstruction, cidArchived, "YXJj", registryInstructionArg(registryTestGG, instrumentA)),
+	fixtures[tailCoinFactory] = jsonArray(
+		registryContractJSON(tailCoinFactory, cidCanonicalFactory, "ZmFjdG9yeQ==", coinFactoryArg(registryTestGG)),
+		registryContractJSON(tailCoinFactory, cidArchivedFactory, "YXJj", coinFactoryArg(registryTestGG)),
 	)
-	fixtures[archivedFixtureKey(cidArchived)] = ""
+	fixtures[archivedFixtureKey(cidArchivedFactory)] = "archived"
+	instructionPath := func(contractID, choice string) string {
+		return "/registry/transfer-instruction/v1/" + contractID + "/choice-contexts/" + choice
+	}
+	allocationPath := func(contractID, choice string) string {
+		return "/registry/allocations/v1/" + contractID + "/choice-contexts/" + choice
+	}
 	cases := []struct {
-		name       string
-		contractID string
+		name        string
+		upstreamErr error // nil: the fixtures server
+		target      string
+		body        string
+		wantStatus  int
 	}{
-		{"unknown id", registryTestCid("unknown")},
-		{"archived instruction", cidArchived},
-		{"id of an NttManager", registryTestCid("mgr-A")},
-		{"instruction of another admin", cidInstructionIssuer},
+		{name: "instruction: active contract gg sees", target: instructionPath(cidCanonicalFactory, "accept"), body: `{}`, wantStatus: http.StatusOK},
+		{name: "instruction: archived contract", target: instructionPath(cidArchivedFactory, "reject"), body: `{}`, wantStatus: http.StatusOK},
+		{name: "instruction: unknown id", target: instructionPath(registryTestCid("unknown"), "withdraw"), body: `{}`, wantStatus: http.StatusOK},
+		{name: "instruction: upstream fault", upstreamErr: errors.New("upstream down"), target: instructionPath(cidInstructionA, "accept"), body: `{}`, wantStatus: http.StatusOK},
+		{name: "allocation: active contract gg sees", target: allocationPath(cidCanonicalFactory, "execute-transfer"), body: `{}`, wantStatus: http.StatusOK},
+		{name: "allocation: archived contract", target: allocationPath(cidArchivedFactory, "withdraw"), body: `{}`, wantStatus: http.StatusOK},
+		{name: "allocation: unknown id", target: allocationPath(registryTestCid("unknown"), "cancel"), body: `{}`, wantStatus: http.StatusOK},
+		{name: "allocation: upstream fault", upstreamErr: errors.New("upstream down"), target: allocationPath(cidAllocationA, "cancel"), body: `{}`, wantStatus: http.StatusOK},
+		{name: "instruction: id that is not hex", target: instructionPath("not-hex", "accept"), body: `{}`, wantStatus: http.StatusBadRequest},
+		{name: "instruction: id in uppercase hex", target: instructionPath(strings.ToUpper(cidInstructionA), "accept"), body: `{}`, wantStatus: http.StatusBadRequest},
+		{name: "instruction: unknown choice", target: instructionPath(cidInstructionA, "approve"), body: `{}`, wantStatus: http.StatusNotFound},
+		{name: "instruction: body that is an array", target: instructionPath(cidInstructionA, "accept"), body: `[]`, wantStatus: http.StatusBadRequest},
+		{name: "allocation: id that is not hex", target: allocationPath("zz", "cancel"), body: `{}`, wantStatus: http.StatusBadRequest},
+		{name: "allocation: unknown choice", target: allocationPath(cidAllocationA, "settle"), body: `{}`, wantStatus: http.StatusNotFound},
+		{name: "allocation: empty body", target: allocationPath(cidAllocationA, "cancel"), body: ``, wantStatus: http.StatusBadRequest},
 	}
-	errorTexts := make(map[string]string, len(cases))
 	for _, tc := range cases {
-		srv := newRegistryTestServer(t, fixtures)
-		response := serveRegistry(t, srv, http.MethodPost, "/registry/transfer-instruction/v1/"+tc.contractID+"/choice-contexts/accept", `{}`)
-		requireStatus(t, response, http.StatusNotFound)
-		errorText := requireRegistryErrorBody(t, response)
-		assert.NotContains(t, errorText, tc.contractID, tc.name)
-		errorTexts[tc.name] = errorText
-	}
-	for _, tc := range cases {
-		assert.Equal(t, errorTexts[cases[0].name], errorTexts[tc.name], tc.name)
+		t.Run(tc.name, func(t *testing.T) {
+			var srv *server
+			if tc.upstreamErr != nil {
+				srv = newTestServerWithClient(t, failingACS{err: tc.upstreamErr})
+				useRegistryTestParties(srv)
+				srv.registry = newRegistryConfig(registryTestGG, registryTestDisplay())
+			} else {
+				srv = newRegistryTestServer(t, fixtures)
+			}
+			counter := &callCountingACS{inner: srv.acs}
+			srv.acs = counter
+			response := serveRegistry(t, srv, http.MethodPost, tc.target, tc.body)
+			requireStatus(t, response, tc.wantStatus)
+			assert.Zero(t, counter.totalCalls())
+			if tc.wantStatus != http.StatusOK {
+				requireRegistryErrorBody(t, response)
+				return
+			}
+			assert.JSONEq(t, emptyChoiceContextBody, response.Body.String())
+		})
 	}
 }
 

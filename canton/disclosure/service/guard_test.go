@@ -421,6 +421,94 @@ func TestCachingACSInflightContext(t *testing.T) {
 			require.NoError(t, firstResult.err)
 			assert.Equal(t, int64(42), firstResult.offset)
 		}},
+		{"sole caller cancels, the fetch context ends and the key is free", func(t *testing.T) {
+			fetchCtxErrs := make(chan error, 1)
+			inner := &scriptedLedgerEndACS{ledgerEnd: func(ctx context.Context, callNumber int64) (int64, error) {
+				if callNumber == 1 {
+					<-ctx.Done()
+					fetchCtxErrs <- ctx.Err()
+					return 0, ctx.Err()
+				}
+				return 42, nil
+			}}
+			cache := newCachingACS(inner, time.Second)
+			callerCtx, cancelCaller := context.WithCancel(context.Background())
+			caller := startLedgerEnd(cache, callerCtx)
+			require.Eventually(t, func() bool { return inner.calls.Load() == 1 }, time.Second, time.Millisecond)
+
+			cancelCaller()
+			assert.ErrorIs(t, receiveWithin(t, caller).err, context.Canceled)
+			assert.ErrorIs(t, receiveErrWithin(t, fetchCtxErrs), context.Canceled)
+			assert.Zero(t, inflightCount(cache))
+
+			offset, err := cache.LedgerEnd(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, int64(42), offset)
+			assert.Equal(t, int64(2), inner.calls.Load())
+		}},
+		{"every caller cancels, the fetch context ends", func(t *testing.T) {
+			fetchCtxErrs := make(chan error, 1)
+			inner := &scriptedLedgerEndACS{ledgerEnd: func(ctx context.Context, _ int64) (int64, error) {
+				<-ctx.Done()
+				fetchCtxErrs <- ctx.Err()
+				return 0, ctx.Err()
+			}}
+			cache := newCachingACS(inner, time.Second)
+			firstCtx, cancelFirst := context.WithCancel(context.Background())
+			first := startLedgerEnd(cache, firstCtx)
+			require.Eventually(t, func() bool { return inner.calls.Load() == 1 }, time.Second, time.Millisecond)
+			joinedCtx, cancelJoined := context.WithCancel(context.Background())
+			joined := startLedgerEnd(cache, joinedCtx)
+			waitForJoinedCallers()
+
+			cancelFirst()
+			assert.ErrorIs(t, receiveWithin(t, first).err, context.Canceled)
+			select {
+			case fetchCtxErr := <-fetchCtxErrs:
+				t.Fatalf("fetch context ended with %v while a caller waits", fetchCtxErr)
+			case <-time.After(50 * time.Millisecond):
+			}
+			cancelJoined()
+			assert.ErrorIs(t, receiveWithin(t, joined).err, context.Canceled)
+			assert.ErrorIs(t, receiveErrWithin(t, fetchCtxErrs), context.Canceled)
+			assert.Zero(t, inflightCount(cache))
+			assert.Equal(t, int64(1), inner.calls.Load())
+		}},
+		{"late result of an abandoned fetch is not cached and keeps the new flight", func(t *testing.T) {
+			releaseAbandoned := make(chan struct{})
+			abandonedReturned := make(chan struct{})
+			releaseSecond := make(chan struct{})
+			inner := &scriptedLedgerEndACS{ledgerEnd: func(_ context.Context, callNumber int64) (int64, error) {
+				if callNumber == 1 {
+					defer close(abandonedReturned)
+					<-releaseAbandoned
+					return 7, nil
+				}
+				<-releaseSecond
+				return 42, nil
+			}}
+			cache := newCachingACS(inner, time.Second)
+			abandonedCtx, cancelAbandoned := context.WithCancel(context.Background())
+			abandoned := startLedgerEnd(cache, abandonedCtx)
+			require.Eventually(t, func() bool { return inner.calls.Load() == 1 }, time.Second, time.Millisecond)
+			cancelAbandoned()
+			assert.ErrorIs(t, receiveWithin(t, abandoned).err, context.Canceled)
+
+			second := startLedgerEnd(cache, context.Background())
+			require.Eventually(t, func() bool { return inner.calls.Load() == 2 }, time.Second, time.Millisecond)
+			close(releaseAbandoned)
+			<-abandonedReturned
+			assert.Equal(t, 1, inflightCount(cache))
+
+			close(releaseSecond)
+			secondResult := receiveWithin(t, second)
+			require.NoError(t, secondResult.err)
+			assert.Equal(t, int64(42), secondResult.offset)
+			offset, err := cache.LedgerEnd(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, int64(42), offset)
+			assert.Equal(t, int64(2), inner.calls.Load())
+		}},
 		{"fetch panics, callers get an error, the key is free again", func(t *testing.T) {
 			releaseFetch := make(chan struct{})
 			inner := &scriptedLedgerEndACS{ledgerEnd: func(ctx context.Context, callNumber int64) (int64, error) {
@@ -465,6 +553,73 @@ func TestCachingACSInflightContext(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, tc.run)
+	}
+}
+
+func receiveErrWithin(t *testing.T, errs <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-errs:
+		return err
+	case <-time.After(3 * time.Second):
+		t.Fatal("fetch context did not end within 3s")
+		return nil
+	}
+}
+
+func inflightCount(cache *cachingACS) int {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	return len(cache.inflight)
+}
+
+func TestCachingACSInflightCap(t *testing.T) {
+	cases := []struct {
+		name         string
+		extraOffset  int64 // offset of the call made while the map is full
+		wantErr      error
+		wantUpstream int64 // upstream calls after every caller returned
+	}{
+		{"a new key past the cap is shed", maxInflightFetches + 1, errUpstreamBusy, maxInflightFetches},
+		{"a key in flight is joined at the cap", 1, nil, maxInflightFetches},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inner := &countingACS{release: make(chan struct{})}
+			cache := newCachingACS(inner, time.Second)
+			logger, captured := newCapturedLogger()
+			cache.logger = logger
+			var fillers sync.WaitGroup
+			for offset := int64(1); offset <= maxInflightFetches; offset++ {
+				fillers.Go(func() {
+					_, err := cache.ActiveContracts(context.Background(), testQuery("T", offset))
+					assert.NoError(t, err)
+				})
+			}
+			require.Eventually(t, func() bool { return inner.acCalls.Load() == maxInflightFetches }, 3*time.Second, time.Millisecond)
+			require.Equal(t, maxInflightFetches, inflightCount(cache))
+
+			extraErrs := make(chan error, 1)
+			go func() {
+				_, err := cache.ActiveContracts(context.Background(), testQuery("T", tc.extraOffset))
+				extraErrs <- err
+			}()
+			if tc.wantErr != nil {
+				extraErr := receiveErrWithin(t, extraErrs)
+				require.ErrorIs(t, extraErr, tc.wantErr)
+				assert.Equal(t, http.StatusServiceUnavailable, upstreamErrorStatus(extraErr))
+				assert.Contains(t, captured.String(), "upstream fetches in flight")
+				close(inner.release)
+			} else {
+				waitForJoinedCallers()
+				close(inner.release)
+				require.NoError(t, receiveErrWithin(t, extraErrs))
+				assert.Empty(t, captured.String())
+			}
+			fillers.Wait()
+			assert.Equal(t, tc.wantUpstream, inner.acCalls.Load())
+			assert.Zero(t, inflightCount(cache))
+		})
 	}
 }
 
