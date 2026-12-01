@@ -173,7 +173,7 @@ export interface CantonNttTransferOptions extends Ntt.TransferOptions {
   nonce?: number;
   /**
    * Decimals the caller scaled the amount with. The transfer is refused when the NttManager has other
-   * decimals. Set it whenever the scale came from getTokenDecimals (/v1/managers, unauthenticated).
+   * decimals.
    */
   tokenDecimals?: number;
 }
@@ -222,6 +222,26 @@ function peerAddressHex(
   const hex = encoding.hex.encode(universal.toUint8Array());
   if (/^0+$/.test(hex)) throw new Error(`${what} is the zero address`);
   return hex;
+}
+
+/** Bounds of NttManager.tokenDecimals; the Daml Decimal scale is the upper one */
+const MANAGER_TOKEN_DECIMALS_MIN = 0;
+const MANAGER_TOKEN_DECIMALS_MAX = DAML_DECIMAL_SCALE;
+
+function checkConfiguredTokenDecimals(
+  tokenDecimals: number | undefined
+): number {
+  if (
+    tokenDecimals === undefined ||
+    !Number.isInteger(tokenDecimals) ||
+    tokenDecimals < MANAGER_TOKEN_DECIMALS_MIN ||
+    tokenDecimals > MANAGER_TOKEN_DECIMALS_MAX
+  )
+    throw new Error(
+      `contracts.ntt.tokenDecimals must be an integer from ${MANAGER_TOKEN_DECIMALS_MIN} to ${MANAGER_TOKEN_DECIMALS_MAX} ` +
+        `(the NttManager's tokenDecimals), got ${tokenDecimals}`
+    );
+  return tokenDecimals;
 }
 
 function checkPeerDecimals(decimals: number): void {
@@ -315,6 +335,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   readonly guardianGovernance: string;
   /** The configured manager address, lowercase hex */
   readonly managerAddress: string;
+  /** contracts.ntt.tokenDecimals: the scale of every amount this client takes or returns */
+  readonly tokenDecimals: number;
   readonly nttPackageIds: readonly string[];
   readonly corePackageIds: readonly string[];
   readonly options: CantonNttOptions;
@@ -335,6 +357,9 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       );
     this.guardianGovernance = parseCantonPartyId(contracts.coreBridge);
     this.managerAddress = hex32(contracts.ntt.manager, "contracts.ntt.manager");
+    this.tokenDecimals = checkConfiguredTokenDecimals(
+      contracts.ntt.tokenDecimals
+    );
     const settings = contracts.ntt.canton ?? {};
     if (settings.reserveCustodian !== undefined)
       parseCantonPartyId(settings.reserveCustodian);
@@ -634,32 +659,21 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * Token decimals: the config's, else the manager summary's; both must agree when both exist. A caller that
-   * scales an amount with it must pass it as the transfer's tokenDecimals. Without config or options.adminParty:
-   * the flow service's /v1/managers answer, unauthenticated.
+   * Token decimals: the configured contracts.ntt.tokenDecimals. Throws when the flow service's /v1/managers
+   * summary names other decimals; a failed summary read leaves the configured value.
    */
   async getTokenDecimals(): Promise<number> {
-    const configured = this.contracts.ntt!.tokenDecimals;
     let served: number | undefined;
     try {
       served = (await this.managerState()).tokenDecimals;
-    } catch (err) {
-      if (configured === undefined) throw err;
+    } catch {
+      return this.tokenDecimals;
     }
-    if (
-      configured !== undefined &&
-      served !== undefined &&
-      configured !== served
-    )
+    if (served !== undefined && served !== this.tokenDecimals)
       throw new Error(
-        `The NttManager has tokenDecimals ${served}, the config ${configured}`
+        `The NttManager has tokenDecimals ${served}, the config ${this.tokenDecimals}`
       );
-    const decimals = configured ?? served;
-    if (decimals === undefined)
-      throw new Error(
-        "No token decimals are configured and the flow service gives none"
-      );
-    return decimals;
+    return this.tokenDecimals;
   }
 
   private configuredPeer<PC extends Chain>(
@@ -789,11 +803,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       mismatches.transceiver = { wormhole: transceiver };
     const token = `${manager.instrumentId.admin}/${manager.instrumentId.id}`;
     if (this.contracts.ntt!.token !== token) mismatches.token = token;
-    const configuredDecimals = this.contracts.ntt!.tokenDecimals;
-    if (
-      configuredDecimals !== undefined &&
-      configuredDecimals !== manager.tokenDecimals
-    )
+    if (this.tokenDecimals !== manager.tokenDecimals)
       mismatches.tokenDecimals = manager.tokenDecimals;
     return Object.keys(mismatches).length > 0 ? mismatches : null;
   }
@@ -1435,15 +1445,11 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     const flow = await this.verifiedFlow("transfer", {});
     const { manager } = flow;
     if (manager.paused) throw new NttAnchorError("the NttManager is paused");
-    // amount is in the manager's tokenDecimals; a config, platform default or /v1/managers scale that differs
-    // would move a multiple. manager comes from the blob this command discloses.
-    const configuredDecimals = this.contracts.ntt!.tokenDecimals;
-    if (
-      configuredDecimals !== undefined &&
-      configuredDecimals !== manager.tokenDecimals
-    )
+    // amount is in the manager's tokenDecimals; a config or caller scale that differs would move a multiple.
+    // manager comes from the blob this command discloses.
+    if (this.tokenDecimals !== manager.tokenDecimals)
       throw new NttAnchorError(
-        `the NttManager has tokenDecimals ${manager.tokenDecimals}, the config ${configuredDecimals}`
+        `the NttManager has tokenDecimals ${manager.tokenDecimals}, the config ${this.tokenDecimals}`
       );
     if (
       callerDecimals !== undefined &&
