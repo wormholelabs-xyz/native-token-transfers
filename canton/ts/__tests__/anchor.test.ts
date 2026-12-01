@@ -1,4 +1,4 @@
-import { CORE_PACKAGE_ID_0_12_3 } from "@wormhole-foundation/sdk-canton";
+import { CORE_PACKAGE_ID } from "@wormhole-foundation/sdk-canton";
 import type { NttAnchorPolicy, NttFlow } from "../src/index.js";
 import {
   NTT_PACKAGE_ID_0_7_0,
@@ -18,7 +18,7 @@ function policyOf(deployment: "burning" | "locking"): NttAnchorPolicy {
     managerAddress: SETUP[deployment].managerAddress,
     reserveCustodian: SETUP[deployment].reserveCustodian,
     nttPackageIds: [NTT_PACKAGE_ID_0_7_0],
-    corePackageIds: [CORE_PACKAGE_ID_0_12_3],
+    corePackageIds: [CORE_PACKAGE_ID],
     instrument: {
       admin: SETUP[deployment].instrumentAdmin,
       id: SETUP[deployment].instrumentId,
