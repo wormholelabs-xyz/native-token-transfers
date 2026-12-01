@@ -142,7 +142,7 @@ describe("choice arguments", () => {
       }
     ).ExerciseCommand.choiceArgument;
 
-  it("builds Transfer with the CLI's fields and expectedManagerAddress", () => {
+  it("builds Transfer with the CLI's fields, expectedManagerAddress and expectedRecipientManagerAddress", () => {
     const argument = recorded(SANDBOX.lockTransfer.envelope);
     expect(Object.keys(argument).sort()).toEqual(
       [
@@ -159,6 +159,7 @@ describe("choice arguments", () => {
         "feeAllocation",
         "extraArgs",
         "expectedManagerAddress",
+        "expectedRecipientManagerAddress",
       ].sort()
     );
     const rebuilt = transferArgument({
@@ -176,6 +177,8 @@ describe("choice arguments", () => {
         (entry) => entry.role === "custodian TransferPreapproval"
       )!.contractId,
       expectedManagerAddress: SETUP.locking.managerAddress,
+      expectedRecipientManagerAddress:
+        "000000000000000000000000b1ff5e8b2c1f3a6d0a9b1c2d3e4f5a6b7c8d9e0f",
     });
     expect(rebuilt).toEqual(argument);
     expect(() =>

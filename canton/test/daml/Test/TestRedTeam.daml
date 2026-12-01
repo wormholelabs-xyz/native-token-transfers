@@ -302,6 +302,7 @@ data OutboundTransfer = OutboundTransfer with
     consistencyLevel       : Int
     inputHoldingCids       : [ContractId Holding]
     expectedManagerAddress : Optional NttManagerAddress  -- None: the manager's own address
+    expectedRecipientManagerAddress : Optional NttManagerAddress  -- None: the manager's peer for the recipient chain
 
 outboundTransferOf : Int -> [ContractId Holding] -> OutboundTransfer
 outboundTransferOf rawAmount inputHoldingCids = OutboundTransfer with
@@ -310,6 +311,7 @@ outboundTransferOf rawAmount inputHoldingCids = OutboundTransfer with
   nonce = 0
   consistencyLevel = 0
   expectedManagerAddress = None
+  expectedRecipientManagerAddress = None
 
 transferAttempt
   : RedTeamEnv -> Party -> ContractId NttManager -> OutboundTransfer
@@ -336,6 +338,7 @@ transferAttempt env user managerCid outbound = do
       feeAllocation = None
       extraArgs = receiverPreapprovalArgs custodianPreapprovalCid
       expectedManagerAddress = fromOptional mgr.managerAddress outbound.expectedManagerAddress
+      expectedRecipientManagerAddress = fromOptional testPeerManagerAddress outbound.expectedRecipientManagerAddress
 
 -- | @user@ locks freshly minted issuer coins worth @rawAmount@ wire units.
 lockFrom : RedTeamEnv -> Party -> ContractId NttManager -> Int -> Script ()

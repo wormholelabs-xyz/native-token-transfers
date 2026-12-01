@@ -24,6 +24,7 @@ import {
   parseTransferNonceU32,
   type CantonPartyId,
 } from "../types.js";
+import { chainLegIdentity } from "../transfer-route.js";
 import { parseTransferVaa } from "../vaa.js";
 import {
   FLOW_SERVICE_URL,
@@ -32,7 +33,12 @@ import {
   SETUP,
   sandboxRegistryJson,
 } from "./fixtures/sandbox.js";
-import { TEST_NTT_PACKAGE_ID } from "./fixtures/registry.js";
+import {
+  TEST_NTT_PACKAGE_ID,
+  retiredCanburnRegistryJson,
+} from "./fixtures/registry.js";
+import { encoding } from "@wormhole-foundation/sdk-base";
+import { toUniversal } from "@wormhole-foundation/sdk-definitions";
 
 type Reply = { status?: number; json: unknown } | { error: Error };
 
@@ -140,6 +146,8 @@ function sendInput(
     rawAmount: parseRawAmount(rawAmount),
     tokenDecimals: context.deployment.chains.Canton!.decimals,
     recipient: ETH_RECIPIENT,
+    destinationManager: chainLegIdentity(context.deployment, "Ethereum")
+      .manager,
     transferNonce: parseTransferNonceU32(7),
   };
 }
@@ -210,6 +218,39 @@ describe("registry -> SDK config", () => {
   });
 });
 
+describe("destination manager", () => {
+  test.each(["Ethereum", "Solana"] as const)(
+    "the registry's %s manager is the universal address the SDK computes from the native one",
+    (chain) => {
+      const registryJson = retiredCanburnRegistryJson();
+      const deployment = requireDeployment(
+        validateRegistry(registryJson),
+        "canburn"
+      );
+      const nativeManager: string =
+        registryJson.deployments.canburn.chains[chain].manager;
+      expect(chainLegIdentity(deployment, chain).manager as string).toBe(
+        encoding.hex.encode(toUniversal(chain, nativeManager).toUint8Array())
+      );
+    }
+  );
+
+  test("cantonSend refuses a registry destination manager that is not the Canton peer, before submitting", async () => {
+    const context = setup({ deployment: "sbxburn" });
+    await expect(
+      cantonSend(
+        context.clients,
+        {
+          ...sendInput(context),
+          destinationManager: parseHex32("ab".repeat(32)),
+        },
+        { dryRun: false }
+      )
+    ).rejects.toThrow(/not the selected destination manager abab/);
+    expect(context.submits()).toHaveLength(0);
+  });
+});
+
 describe("cantonSend", () => {
   test("body: actAs == [user], no readAs, disclosures in flow order, holding of the instrument, the CLI's command id", async () => {
     const context = setup({ deployment: "sbxburn" });
@@ -246,6 +287,10 @@ describe("cantonSend", () => {
     expect(argument.expectedManagerAddress).toEqual({
       tag: "NttManagerAddress",
       value: SETUP.burning.managerAddress,
+    });
+    expect(argument.expectedRecipientManagerAddress).toEqual({
+      tag: "NttManagerAddress",
+      value: chainLegIdentity(context.deployment, "Ethereum").manager,
     });
     expect(argument.feeAllocation).toBeNull();
     expect(argument.inputHoldingCids).toHaveLength(1);

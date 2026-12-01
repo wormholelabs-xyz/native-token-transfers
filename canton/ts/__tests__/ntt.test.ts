@@ -39,6 +39,11 @@ const ETHEREUM_RECIPIENT = {
   address: new UniversalAddress("00".repeat(31) + "aa"),
 };
 
+/** The Ethereum peer manager the recorded deployments carry */
+const ETHEREUM_PEER_MANAGER = new UniversalAddress(
+  "000000000000000000000000b1ff5e8b2c1f3a6d0a9b1c2d3e4f5a6b7c8d9e0f"
+);
+
 function holdingsLedger(holdings: unknown) {
   return mockFetch({
     "/v2/state/ledger-end": [{ json: { offset: 100 } }],
@@ -356,6 +361,7 @@ describe("transfer", () => {
     const txs = await collect(
       ntt.transfer(USER, 15_000_000_000n, ETHEREUM_RECIPIENT, {
         queue: false,
+        recipientManager: ETHEREUM_PEER_MANAGER,
         nonce: 7,
       })
     );
@@ -388,7 +394,10 @@ describe("transfer", () => {
     const { fetchFunction } = holdingsLedger(SANDBOX.burnTransfer.holdings);
     const ntt = nttOf("burning", { ledgerFetch: fetchFunction });
     const [tx] = await collect(
-      ntt.transfer(USER, 100_000_000n, ETHEREUM_RECIPIENT, { queue: false })
+      ntt.transfer(USER, 100_000_000n, ETHEREUM_RECIPIENT, {
+        queue: false,
+        recipientManager: ETHEREUM_PEER_MANAGER,
+      })
     );
     const recordedArgument = (
       SANDBOX.burnTransfer.envelope.commands[0] as {
@@ -427,6 +436,7 @@ describe("transfer", () => {
       collect(
         locking.transfer(USER, 12_345_678_901n, ETHEREUM_RECIPIENT, {
           queue: false,
+          recipientManager: ETHEREUM_PEER_MANAGER,
         })
       )
     ).rejects.toThrow(
@@ -440,6 +450,7 @@ describe("transfer", () => {
           { chain: "Solana", address: new UniversalAddress("11".repeat(32)) },
           {
             queue: false,
+            recipientManager: ETHEREUM_PEER_MANAGER,
           }
         )
       )
@@ -450,6 +461,7 @@ describe("transfer", () => {
       collect(
         locking.transfer(USER, 10_000_000_000n, ETHEREUM_RECIPIENT, {
           queue: false,
+          recipientManager: ETHEREUM_PEER_MANAGER,
           automatic: true,
         })
       )
@@ -462,6 +474,7 @@ describe("transfer", () => {
           ETHEREUM_RECIPIENT,
           {
             queue: false,
+            recipientManager: ETHEREUM_PEER_MANAGER,
           }
         )
       )
@@ -470,6 +483,7 @@ describe("transfer", () => {
       collect(
         locking.transfer(USER, 10_000_000_000n, ETHEREUM_RECIPIENT, {
           queue: false,
+          recipientManager: ETHEREUM_PEER_MANAGER,
           nonce: -1,
         })
       )
@@ -487,6 +501,7 @@ describe("transfer", () => {
           ETHEREUM_RECIPIENT,
           {
             queue: false,
+            recipientManager: ETHEREUM_PEER_MANAGER,
           }
         )
       )
@@ -504,7 +519,10 @@ describe("transfer", () => {
         nttOf("burning", {
           ledgerFetch: fetchFunction,
           overrides: { tokenDecimals: 10 },
-        }).transfer(USER, 100_000_000n, ETHEREUM_RECIPIENT, { queue: false })
+        }).transfer(USER, 100_000_000n, ETHEREUM_RECIPIENT, {
+          queue: false,
+          recipientManager: ETHEREUM_PEER_MANAGER,
+        })
       )
     ).rejects.toThrow(
       /the NttManager has tokenDecimals 8, the config 10; nothing has been submitted/
@@ -521,7 +539,11 @@ describe("transfer", () => {
           USER,
           10_000_000_000n,
           ETHEREUM_RECIPIENT,
-          { queue: false, tokenDecimals: 10 }
+          {
+            queue: false,
+            recipientManager: ETHEREUM_PEER_MANAGER,
+            tokenDecimals: 10,
+          }
         )
       )
     ).rejects.toThrow(
@@ -540,7 +562,10 @@ describe("transfer", () => {
         nttOf("burning", {
           ledgerFetch: lyingSummary.fetchFunction,
           flowSource: recordedFlowSource(lying),
-        }).transfer(USER, 100_000_000n, ETHEREUM_RECIPIENT, { queue: false })
+        }).transfer(USER, 100_000_000n, ETHEREUM_RECIPIENT, {
+          queue: false,
+          recipientManager: ETHEREUM_PEER_MANAGER,
+        })
       )
     ).rejects.toThrow(
       /layer 2: \/v1\/managers has tokenDecimals 10, the NttManager 8/
@@ -554,6 +579,7 @@ describe("transfer", () => {
           .fetchFunction,
       }).transfer(USER, 100_000_000n, ETHEREUM_RECIPIENT, {
         queue: false,
+        recipientManager: ETHEREUM_PEER_MANAGER,
         tokenDecimals: 8,
       })
     );
@@ -859,6 +885,39 @@ describe("release coverage", () => {
     expect(served()).toBe(2);
   });
 
+  it("refuses a destination manager other than the peer's, and a missing one, before reading holdings", async () => {
+    const { fetchFunction, requests } = holdingsLedger(
+      SANDBOX.lockTransfer.holdings
+    );
+    const locking = nttOf("locking", { ledgerFetch: fetchFunction });
+    await expect(
+      collect(
+        locking.transfer(USER, 10_000_000_000n, ETHEREUM_RECIPIENT, {
+          queue: false,
+          recipientManager: new UniversalAddress("ab".repeat(32)),
+        })
+      )
+    ).rejects.toThrow(
+      /peer for Ethereum is manager 000000000000000000000000b1ff5e8b2c1f3a6d0a9b1c2d3e4f5a6b7c8d9e0f, not the selected destination manager abab/
+    );
+    await expect(
+      collect(
+        locking.transfer(USER, 10_000_000_000n, ETHEREUM_RECIPIENT, {
+          queue: false,
+        } as never)
+      )
+    ).rejects.toThrow(/needs options.recipientManager/);
+    await expect(
+      collect(
+        locking.transfer(USER, 10_000_000_000n, ETHEREUM_RECIPIENT, {
+          queue: false,
+          recipientManager: "b1ff5e8b2c1f3a6d0a9b1c2d3e4f5a6b7c8d9e0f",
+        } as never)
+      )
+    ).rejects.toThrow(/needs options.recipientManager/);
+    expect(requests).toHaveLength(0);
+  });
+
   it("refuses a zero recipient address", async () => {
     await expect(
       collect(
@@ -868,6 +927,7 @@ describe("release coverage", () => {
           { chain: "Ethereum", address: new UniversalAddress("00".repeat(32)) },
           {
             queue: false,
+            recipientManager: ETHEREUM_PEER_MANAGER,
           }
         )
       )

@@ -101,6 +101,7 @@ testNttCoinEndToEndRoundTrip = do
       feeAllocation = None
       extraArgs = emptyExtraArgs
       expectedManagerAddress = mgr'.managerAddress
+      expectedRecipientManagerAddress = bytes32FromTail "bb"
 
   remaining <- query @Coin gg
   [ cid | (cid, c) <- remaining, c.owner == alice ] === []

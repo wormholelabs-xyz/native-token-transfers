@@ -190,6 +190,11 @@ export const SANDBOX = {
                 value:
                   "00469217ffb1fb8a5a6d874618c690c12222848a67ed2820e2f58b5a3c513382",
               },
+              expectedRecipientManagerAddress: {
+                tag: "NttManagerAddress",
+                value:
+                  "000000000000000000000000b1ff5e8b2c1f3a6d0a9b1c2d3e4f5a6b7c8d9e0f",
+              },
             },
           },
         },
@@ -702,6 +707,11 @@ export const SANDBOX = {
                 value:
                   "00469217ffb1fb8a5a6d874618c690c12222848a67ed2820e2f58b5a3c513382",
               },
+              expectedRecipientManagerAddress: {
+                tag: "NttManagerAddress",
+                value:
+                  "000000000000000000000000b1ff5e8b2c1f3a6d0a9b1c2d3e4f5a6b7c8d9e0f",
+              },
             },
             actingParties: [
               "SdkUser-s5-05e8b107::122000f24db4c5bfff508d4729f4daaf98ae935bd57c822f5f5c1d059efd5a58b6c6",
@@ -1073,6 +1083,11 @@ export const SANDBOX = {
                 tag: "NttManagerAddress",
                 value:
                   "26f50a5442bda04fdde78782ebb85daccea4d7265608ed16f22d17c29d6ea6f2",
+              },
+              expectedRecipientManagerAddress: {
+                tag: "NttManagerAddress",
+                value:
+                  "000000000000000000000000b1ff5e8b2c1f3a6d0a9b1c2d3e4f5a6b7c8d9e0f",
               },
             },
           },
@@ -1655,6 +1670,11 @@ export const SANDBOX = {
                 tag: "NttManagerAddress",
                 value:
                   "26f50a5442bda04fdde78782ebb85daccea4d7265608ed16f22d17c29d6ea6f2",
+              },
+              expectedRecipientManagerAddress: {
+                tag: "NttManagerAddress",
+                value:
+                  "000000000000000000000000b1ff5e8b2c1f3a6d0a9b1c2d3e4f5a6b7c8d9e0f",
               },
             },
             actingParties: [

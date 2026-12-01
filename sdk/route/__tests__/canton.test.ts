@@ -4,6 +4,7 @@ import { jest } from "@jest/globals";
 import {
   Network,
   TransferState,
+  UniversalAddress,
   Wormhole,
   amount,
   toUniversal,
@@ -303,12 +304,20 @@ describe("Manual route with a Canton leg", () => {
     expect(destinationAddress).toBe(to);
     // tokenDecimals: the decimals the route scaled the amount with, which the Canton transfer
     // compares with the NttManager it submits against.
-    expect(options).toEqual({
+    expect(options).toMatchObject({
       queue: false,
       automatic: false,
       wrapNative: false,
       tokenDecimals: 8,
     });
+    // recipientManager: the destination manager the route selected, which the Canton transfer pins.
+    const { recipientManager } = options as {
+      recipientManager: UniversalAddress;
+    };
+    expect(recipientManager).toBeInstanceOf(UniversalAddress);
+    expect(
+      recipientManager.equals(toUniversal("Sepolia", SEPOLIA_MANAGER))
+    ).toBe(true);
     // The Canton Ntt got the Canton settings with its contracts.
     expect(source.contracts.at(-1)).toMatchObject({
       ntt: { canton: CANTON_SETTINGS },

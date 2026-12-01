@@ -166,6 +166,10 @@ else
       fetch: fetchFunction,
     });
     const peerChain: Chain = "Ethereum";
+    // The peer manager the setup registers (setup-in.json peerManager)
+    const peerManager = new UniversalAddress(
+      "000000000000000000000000b1ff5e8b2c1f3a6d0a9b1c2d3e4f5a6b7c8d9e0f"
+    );
 
     function contractsOf(
       deployment: DeploymentSetup,
@@ -398,7 +402,7 @@ else
           new CantonAddress(setup.user) as never,
           100_000_000n, // 1.0 at 8 decimals
           { chain: peerChain, address: EVM_RECIPIENT },
-          { queue: false }
+          { queue: false, recipientManager: peerManager }
         )
       );
       named["burnTransferEnvelope"] = txs[0]!.transaction;
@@ -423,7 +427,7 @@ else
             new CantonAddress(setup.user) as never,
             12_345_678_901n, // 1.2345678901 at 10 decimals; the wire carries 8
             { chain: peerChain, address: EVM_RECIPIENT },
-            { queue: false }
+            { queue: false, recipientManager: peerManager }
           )
         )
       ).rejects.toThrow(
@@ -437,7 +441,7 @@ else
           new CantonAddress(setup.user) as never,
           15_000_000_000n, // 1.5 at 10 decimals
           { chain: peerChain, address: EVM_RECIPIENT },
-          { queue: false, nonce: 7 }
+          { queue: false, nonce: 7, recipientManager: peerManager }
         )
       );
       named["lockTransferEnvelope"] = txs[0]!.transaction;
@@ -568,6 +572,7 @@ else
           destination,
           {
             queue: false,
+            recipientManager: peerManager,
           }
         )
       );
@@ -578,6 +583,7 @@ else
           destination,
           {
             queue: false,
+            recipientManager: peerManager,
           }
         )
       );
@@ -617,7 +623,7 @@ else
               chain: peerChain,
               address: EVM_RECIPIENT,
             },
-            { queue: false }
+            { queue: false, recipientManager: peerManager }
           )
         );
       // A service that answers every flow with the burning deployment's.
@@ -712,7 +718,7 @@ else
             new CantonAddress(setup.user) as never,
             100_000_000n,
             destination,
-            { queue: false }
+            { queue: false, recipientManager: peerManager }
           )
         )
       ).rejects.toThrow(/the NttManager is paused/);
@@ -729,7 +735,7 @@ else
             new CantonAddress(setup.user) as never,
             100_000_000n,
             destination,
-            { queue: false }
+            { queue: false, recipientManager: peerManager }
           )
         )
       );
@@ -805,7 +811,7 @@ else
           new CantonAddress(setup.user) as never,
           100_000_000n,
           { chain: sui, address: new UniversalAddress("00".repeat(31) + "5e") },
-          { queue: false }
+          { queue: false, recipientManager: peerManager }
         )
       );
       await signer.signAndSend(txs);
