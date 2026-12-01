@@ -222,7 +222,20 @@ A failed core contract read gives one of these responses:
 | A connection error, another status, or an answer that fails a check | 502    | `core disclosure service error`              |
 
 The service does not send a core request again. The client sends the flow
-request again. `/v1/readyz` does not call the core disclosure service.
+request again.
+
+`/v1/readyz` does not call the core disclosure service. It checks only the
+ledger end of the participant. When the core disclosure service is down,
+`/v1/readyz` stays ready and the registry routes keep working. The flow
+routes that need core contracts return an error. The status is 502 for a
+connection error, 504 for a timeout, and 503 when the core disclosure
+service returns 503.
+
+One core disclosure service reads as one `guardianGovernance` party. This
+party is its `--cantonReadAsParty`. Its routes take no `gg` parameter. Run
+one core disclosure service for each Wormhole deployment. Point this service
+at the core disclosure service of the same deployment. A manager under
+another `gg` gets 502.
 
 The `transceiver Emitter` of `set-peer` and `transfer` comes from the active
 contracts of the participant. The core disclosure service does not serve
