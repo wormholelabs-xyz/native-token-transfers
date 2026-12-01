@@ -26,11 +26,6 @@ import (
 	"sync"
 )
 
-const (
-	tailCoinTransferInstruction = "Token.CIP0056.CoinTransfer:CoinTransferInstruction"
-	tailCoinAllocation          = "Token.CIP0056.CoinAllocation:CoinAllocation"
-)
-
 // transferPreapprovalContextKey is CoinTransfer.daml transferPreapprovalContextKey. The value is
 // an AnyValue AV_ContractId (lookupTransferPreapprovalCid).
 const (
@@ -413,20 +408,6 @@ type allocationFactoryChoiceArguments struct {
 			Receiver     string               `json:"receiver"`
 			Amount       json.Number          `json:"amount"`
 			InstrumentID *requestInstrumentID `json:"instrumentId"`
-		} `json:"transferLeg"`
-	} `json:"allocation"`
-}
-
-// --- Daml-JSON decode shapes ---
-
-type daCoinTransferInstruction struct {
-	InstrumentId daInstrumentId `json:"instrumentId"`
-}
-
-type daCoinAllocation struct {
-	Allocation struct {
-		TransferLeg struct {
-			InstrumentId daInstrumentId `json:"instrumentId"`
 		} `json:"transferLeg"`
 	} `json:"allocation"`
 }

@@ -151,9 +151,15 @@ func isCacheMiss(result any, fetchErr error) bool {
 // inflightCall lets concurrent callers for one key share a single upstream result. result and err
 // are written before done is closed.
 type inflightCall struct {
-	done   chan struct{}
-	result any
-	err    error
+	done        chan struct{}
+	cancelFetch context.CancelFunc
+	result      any
+	err         error
+
+	// Guarded by cachingACS.mu.
+	waiterCount int
+	abandoned   bool // the last waiter left before the fetch finished
+	finished    bool
 }
 
 // cachingACS serves repeat reads from memory for ttl.
@@ -178,7 +184,7 @@ type cachingACS struct {
 
 	mu       sync.Mutex
 	entries  map[string]cacheEntry
-	inflight map[string]*inflightCall
+	inflight map[string]*inflightCall // at most maxInflightFetches
 }
 
 func newCachingACS(inner acsClient, ttl time.Duration) *cachingACS {
@@ -194,8 +200,8 @@ func newCachingACS(inner acsClient, ttl time.Duration) *cachingACS {
 }
 
 // loadOrFetch returns key's cached answer, joins the call already fetching it, or starts the
-// fetch. The fetch runs under a service-owned deadline: each caller's cancel ends only its own
-// wait. Each caller stops waiting when its own ctx ends.
+// fetch. The fetch runs under a service-owned deadline while at least one caller waits. Each
+// caller stops waiting when its own ctx ends; when the last one leaves, the fetch is canceled.
 func (cache *cachingACS) loadOrFetch(ctx context.Context, key string, fetch func(context.Context) (any, error)) (any, error) {
 	cache.mu.Lock()
 	if cached, ok := cache.entries[key]; ok && cache.now().Before(cached.expires) {
@@ -203,21 +209,31 @@ func (cache *cachingACS) loadOrFetch(ctx context.Context, key string, fetch func
 		return cached.result, cached.err
 	}
 	if call, ok := cache.inflight[key]; ok {
+		if call.abandoned {
+			panic("disclosure-service: abandoned flight still in the inflight map")
+		}
+		call.waiterCount++
 		cache.mu.Unlock()
-		return awaitInflightCall(ctx, call)
+		return cache.awaitInflightCall(ctx, key, call)
 	}
-	call := &inflightCall{done: make(chan struct{})}
+	if inflightCount := len(cache.inflight); inflightCount >= maxInflightFetches {
+		cache.mu.Unlock()
+		cache.logger.Printf("disclosure-service: %d upstream fetches in flight reach the cap %d: a new fetch is shed", inflightCount, maxInflightFetches)
+		return nil, fmt.Errorf("%w: %d upstream fetches in flight", errUpstreamBusy, inflightCount)
+	}
+	fetchCtx, cancelFetch := context.WithTimeout(context.Background(), cache.fetchTimeout)
+	call := &inflightCall{done: make(chan struct{}), cancelFetch: cancelFetch, waiterCount: 1}
 	cache.inflight[key] = call
 	cache.mu.Unlock()
 
-	go cache.runInflightFetch(key, call, fetch)
-	return awaitInflightCall(ctx, call)
+	go cache.runInflightFetch(fetchCtx, key, call, fetch)
+	return cache.awaitInflightCall(ctx, key, call)
 }
 
-// runInflightFetch runs fetch under fetchTimeout. The deferred cleanup also runs on a panic.
-func (cache *cachingACS) runInflightFetch(key string, call *inflightCall, fetch func(context.Context) (any, error)) {
-	fetchCtx, cancel := context.WithTimeout(context.Background(), cache.fetchTimeout)
-	defer cancel()
+// runInflightFetch runs fetch under fetchCtx. The deferred cleanup also runs on a panic. An
+// abandoned call's answer is dropped: its key is free, or held by a newer call.
+func (cache *cachingACS) runInflightFetch(fetchCtx context.Context, key string, call *inflightCall, fetch func(context.Context) (any, error)) {
+	defer call.cancelFetch()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			call.result = nil
@@ -225,17 +241,59 @@ func (cache *cachingACS) runInflightFetch(key string, call *inflightCall, fetch 
 			cache.logger.Printf("disclosure-service: upstream fetch %q panic: %q\n%s", key, fmt.Sprint(recovered), debug.Stack())
 		}
 		cache.mu.Lock()
-		if cache.inflight[key] != call {
-			panic("disclosure-service: inflight entry replaced while its fetch ran")
-		}
-		delete(cache.inflight, key)
-		if isCacheableFetchResult(call.err) {
-			cache.storeLocked(key, call.result, call.err)
+		call.finished = true
+		if call.abandoned {
+			if cache.inflight[key] == call {
+				panic("disclosure-service: abandoned flight still in the inflight map")
+			}
+		} else {
+			if cache.inflight[key] != call {
+				panic("disclosure-service: inflight entry replaced while its fetch ran")
+			}
+			delete(cache.inflight, key)
+			if isCacheableFetchResult(call.err) {
+				cache.storeLocked(key, call.result, call.err)
+			}
 		}
 		cache.mu.Unlock()
 		close(call.done)
 	}()
 	call.result, call.err = fetch(fetchCtx)
+}
+
+// awaitInflightCall waits for call's answer or the end of ctx, then leaves call.
+func (cache *cachingACS) awaitInflightCall(ctx context.Context, key string, call *inflightCall) (any, error) {
+	select {
+	case <-call.done:
+		cache.leaveInflightCall(key, call)
+		return call.result, call.err
+	case <-ctx.Done():
+		cache.leaveInflightCall(key, call)
+		return nil, ctx.Err()
+	}
+}
+
+// leaveInflightCall removes one waiter. The last waiter of an unfinished call cancels its fetch
+// and frees its key.
+func (cache *cachingACS) leaveInflightCall(key string, call *inflightCall) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if call.waiterCount < 1 {
+		panic("disclosure-service: inflight call left by more waiters than joined it")
+	}
+	call.waiterCount--
+	if call.waiterCount > 0 || call.finished {
+		return
+	}
+	if call.abandoned {
+		panic("disclosure-service: inflight call abandoned twice")
+	}
+	if cache.inflight[key] != call {
+		panic("disclosure-service: unfinished inflight call is not in the inflight map")
+	}
+	call.abandoned = true
+	delete(cache.inflight, key)
+	call.cancelFetch()
 }
 
 // storeLocked caches one fetch answer. A miss gets the shorter ttl, and is left out when misses
@@ -270,15 +328,6 @@ func (cache *cachingACS) countLiveMissesLocked() int {
 
 func isCacheableFetchResult(fetchErr error) bool {
 	return !errors.Is(fetchErr, errUpstreamBusy) && !errors.Is(fetchErr, errUpstreamFetchPanicked)
-}
-
-func awaitInflightCall(ctx context.Context, call *inflightCall) (any, error) {
-	select {
-	case <-call.done:
-		return call.result, call.err
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
 }
 
 // sweepLocked drops expired entries once the map reaches its cap, then drops arbitrary entries

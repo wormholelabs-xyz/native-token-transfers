@@ -84,16 +84,6 @@ func registryCoinArg(owner, instrumentAdmin, instrumentID, amount string) string
 	return fmt.Sprintf(`{"instrumentId":{"admin":%q,"id":%q},"owner":%q,"amount":%q}`, instrumentAdmin, instrumentID, owner, amount)
 }
 
-func registryInstructionArg(instrumentAdmin, instrumentID string) string {
-	return fmt.Sprintf(`{"instrumentId":{"admin":%q,"id":%q},"sender":%q,"receiver":%q,"amount":"1.0000000000","requestedAt":"2026-11-18T09:00:00Z","executeBefore":"2026-11-19T09:00:00Z"}`,
-		instrumentAdmin, instrumentID, registryTestAlice, registryTestBob)
-}
-
-func registryAllocationArg(instrumentAdmin, instrumentID string) string {
-	return fmt.Sprintf(`{"allocation":{"settlement":{"executor":%q,"settlementRef":{"id":"trade-1","cid":null},"requestedAt":"2026-11-18T09:00:00Z","allocateBefore":"2026-11-19T09:00:00Z","settleBefore":"2026-11-20T09:00:00Z","meta":{"values":{}}},"transferLegId":"leg-1","transferLeg":{"sender":%q,"receiver":%q,"amount":"1.0000000000","instrumentId":{"admin":%q,"id":%q},"meta":{"values":{}}}}}`,
-		registryTestExecutor, registryTestAlice, registryTestBob, instrumentAdmin, instrumentID)
-}
-
 func registryTestFixtures() flowFixtures {
 	return flowFixtures{
 		tailNttManager: jsonArray(
@@ -117,14 +107,6 @@ func registryTestFixtures() flowFixtures {
 		tailTransferPreapproval: jsonArray(
 			registryContractJSON(tailTransferPreapproval, cidBobPreapprovalA, "cHJlQQ==", preapprovalArg(registryTestBob, registryTestGG, instrumentA)),
 			registryContractJSON(tailTransferPreapproval, cidBobPreapprovalB, "cHJlQg==", preapprovalArg(registryTestBob, registryTestGG, instrumentB)),
-		),
-		tailCoinTransferInstruction: jsonArray(
-			registryContractJSON(tailCoinTransferInstruction, cidInstructionA, "aW5zdEE=", registryInstructionArg(registryTestGG, instrumentA)),
-			registryContractJSON(tailCoinTransferInstruction, cidInstructionIssuer, "aW5zdFQ=", registryInstructionArg(registryTestIssuer, instrumentThirdParty)),
-		),
-		tailCoinAllocation: jsonArray(
-			registryContractJSON(tailCoinAllocation, cidAllocationA, "YWxsb2NB", registryAllocationArg(registryTestGG, instrumentA)),
-			registryContractJSON(tailCoinAllocation, cidAllocationIssuer, "YWxsb2NU", registryAllocationArg(registryTestIssuer, instrumentThirdParty)),
 		),
 	}
 }
