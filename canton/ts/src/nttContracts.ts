@@ -52,6 +52,7 @@ export const NTT_CHOICES = {
   Mint: "Mint",
   SetPaused: "SetPaused",
   SetPeer: "SetPeer",
+  ProposeAdminTransfer: "ProposeAdminTransfer",
   AcceptAdminTransfer: "AcceptAdminTransfer",
 } as const;
 
@@ -114,8 +115,7 @@ export const NTT_MANAGER_LAYOUT: LfType = lfType.record("NttManager", [
     }),
   ],
   ["paused", lfType.bool],
-  ["factoryEpoch", lfType.int64],
-  ["peerEpoch", lfType.int64],
+  ["configEpoch", lfType.int64],
 ]);
 
 /** Wormhole.Ntt.Ledger.LockedLedger */
@@ -132,8 +132,10 @@ export const ADMIN_TRANSFER_PROPOSAL_LAYOUT: LfType = lfType.record(
   "AdminTransferProposal",
   [
     ["admin", lfType.party],
+    ["guardianGovernance", lfType.party],
     ["newAdmin", lfType.party],
     ["managerAddress", lfType.bytes("NttManagerAddress")],
+    ["configEpoch", lfType.int64],
   ]
 );
 
@@ -217,6 +219,8 @@ export interface NttManagerView {
     contractId: string;
   };
   paused: boolean;
+  /** Bumped by every peer, factory and admin change; standing authorizations pin it */
+  configEpoch: bigint;
 }
 
 /**
@@ -337,6 +341,12 @@ export function decodeNttManager(json: unknown): NttManagerView {
       contractId: decodeContractId(factory["value"]),
     },
     paused: manager["paused"],
+    configEpoch: intInRange(
+      manager["configEpoch"],
+      "NttManager.configEpoch",
+      0n,
+      2n ** 63n - 1n
+    ),
   };
 }
 
@@ -374,11 +384,14 @@ export function decodeLockedLedger(json: unknown): LockedLedgerView {
 
 /** The AdminTransferProposal fields */
 export interface AdminTransferProposalView {
-  /** The proposing (then current) admin; the proposal's only signatory */
+  /** The proposing (then current) admin; a signatory with guardianGovernance */
   admin: string;
+  guardianGovernance: string;
   newAdmin: string;
   /** Lowercase hex */
   managerAddress: string;
+  /** The manager's configEpoch at proposal time */
+  configEpoch: bigint;
 }
 
 /** Decodes an AdminTransferProposal create argument (JSON Ledger API form) */
@@ -388,11 +401,18 @@ export function decodeAdminTransferProposal(
   const proposal = objectOf(json, "AdminTransferProposal");
   return {
     admin: decodeParty(proposal["admin"]),
+    guardianGovernance: decodeParty(proposal["guardianGovernance"]),
     newAdmin: decodeParty(proposal["newAdmin"]),
     managerAddress: hex32(
       proposal["managerAddress"],
       "NttManagerAddress",
       "AdminTransferProposal.managerAddress"
+    ),
+    configEpoch: intInRange(
+      proposal["configEpoch"],
+      "AdminTransferProposal.configEpoch",
+      0n,
+      2n ** 63n - 1n
     ),
   };
 }
@@ -706,18 +726,9 @@ export function setPeerArgument(input: SetPeerArgumentInput): DamlJson {
   };
 }
 
-/** The create argument of an AdminTransferProposal */
-export function adminTransferProposalArgument(
-  input: AdminTransferProposalView
-): DamlJson {
-  return {
-    admin: encodeParty(input.admin),
-    newAdmin: encodeParty(input.newAdmin),
-    managerAddress: encodeBytes(
-      "NttManagerAddress",
-      input.managerAddress
-    ) as unknown as DamlJson,
-  };
+/** NttManager.ProposeAdminTransfer; the manager stamps its own configEpoch */
+export function proposeAdminTransferArgument(newAdmin: string): DamlJson {
+  return { newAdmin: encodeParty(newAdmin) };
 }
 
 export interface AcceptAdminTransferArgumentInput {

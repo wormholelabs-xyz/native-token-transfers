@@ -18,14 +18,13 @@
 -- > TransceiverInit: prefix(4) = 0x9c23bd3b ‖ nttManagerAddress(32) ‖ mode(1) ‖ tokenAddress(32) ‖ decimals(1)
 -- > Consumed only by the off-chain accountant.
 -- >
--- > NTT governance action 1 (AcceptAdminToGovernance): module(32) ‖ action(1)=1 ‖ chain(2) ‖ managerAddress(32) ‖ factoryEpoch(8) — 75 bytes.
+-- > NTT governance action 1 (AcceptAdminToGovernance): module(32) ‖ action(1)=1 ‖ chain(2) ‖ managerAddress(32) ‖ configEpoch(8) — 75 bytes.
 -- > NTT governance action 2 (RegisterBurnMintManager): module(32) ‖ action(1)=2 ‖ chain(2) ‖ registrationBinding(32) ‖ tokenDecimals(1) — 68 bytes.
--- > NTT governance action 3 (RotateToCanonicalFactory): module(32) ‖ action(1)=3 ‖ chain(2) ‖ managerAddress(32) ‖ factoryEpoch(8) — 75 bytes.
+-- > NTT governance action 3 (RotateToCanonicalFactory): module(32) ‖ action(1)=3 ‖ chain(2) ‖ managerAddress(32) ‖ configEpoch(8) — 75 bytes.
 -- > NTT governance action 4 (SetPeerByGovernance): module(32) ‖ action(1)=4
--- >   ‖ chain(2) ‖ managerAddress(32) ‖ peerEpoch(8) ‖ peerChain(2)
+-- >   ‖ chain(2) ‖ managerAddress(32) ‖ configEpoch(8) ‖ peerChain(2)
 -- >   ‖ peerManagerAddress(32) ‖ peerTransceiverAddress(32) ‖ peerDecimals(1) — 142 bytes.
--- >   peerEpoch follows managerAddress like action 1's factoryEpoch: part of the
--- >   identity/freshness prefix, not the peer-specific tail.
+-- > Actions 1, 3 and 4 pin the manager's configEpoch at the same offset.
 --
 -- Decoders 'error' on a bad prefix, a short buffer, or trailing bytes.
 module Wormhole.Ntt.Payload where
@@ -173,7 +172,7 @@ decodeWormholeTransceiverMessage payload = case runGet getWormholeTransceiverMes
 nttGovernanceModule : HexBytes
 nttGovernanceModule = parseHexTextOrAbort "00000000000000000000000000000000000000000000000000000000004e7474"
 
--- | Quorum accepts the admin role of @(managerAddress, factoryEpoch)@ into
+-- | Quorum accepts the admin role of @(managerAddress, configEpoch)@ into
 -- @guardianGovernance@; see 'Wormhole.Ntt.Manager.AcceptAdminTransferByVaa'.
 nttGovernanceAcceptAdminAction : Int
 nttGovernanceAcceptAdminAction = 1
@@ -198,7 +197,7 @@ data NttGovernanceAction
   = AcceptAdminToGovernance with
       chain          : Int      -- uint16: Wormhole chain id
       managerAddress : NttManagerAddress
-      factoryEpoch   : Int      -- uint64: the vetted (managerAddress, factoryEpoch) pair
+      configEpoch    : Int      -- uint64: the manager's configEpoch the quorum vetted
   | RegisterBurnMintManager with
       chain               : Int                     -- uint16: Wormhole chain id
       registrationBinding : NttRegistrationBinding  -- nttRegistrationBindingFor of the root, gg, admin and nonce
@@ -206,11 +205,11 @@ data NttGovernanceAction
   | RotateToCanonicalFactory with
       chain          : Int      -- uint16: Wormhole chain id
       managerAddress : NttManagerAddress
-      factoryEpoch   : Int      -- uint64: the vetted (managerAddress, factoryEpoch) pair
+      configEpoch    : Int      -- uint64: the manager's configEpoch the quorum vetted
   | SetPeerByGovernance with
       chain                  : Int      -- uint16: Wormhole chain id
       managerAddress         : NttManagerAddress
-      peerEpoch              : Int      -- uint64: the manager's current peerEpoch when the quorum signed
+      configEpoch            : Int      -- uint64: the manager's configEpoch the quorum vetted
       peerChain              : Int      -- uint16
       peerManagerAddress     : NttManagerAddress
       peerTransceiverAddress : EmitterAddress
@@ -225,30 +224,30 @@ encodeNttGovernance action = parseHexBytesAsOrAbort (nttGovernancePacketBytes ac
 
 nttGovernancePacketBytes : NttGovernanceAction -> HexBytes
 nttGovernancePacketBytes = \case
-  AcceptAdminToGovernance chain managerAddress factoryEpoch ->
+  AcceptAdminToGovernance chain managerAddress configEpoch ->
     nttGovernanceModule
       <> intToHexByte nttGovernanceAcceptAdminAction
       <> intToBytesN chain 2
       <> hexBytesOf managerAddress
-      <> intToBytesN factoryEpoch 8
+      <> intToBytesN configEpoch 8
   RegisterBurnMintManager chain registrationBinding tokenDecimals ->
     nttGovernanceModule
       <> intToHexByte nttGovernanceRegisterBurnMintManagerAction
       <> intToBytesN chain 2
       <> hexBytesOf registrationBinding
       <> intToHexByte tokenDecimals
-  RotateToCanonicalFactory chain managerAddress factoryEpoch ->
+  RotateToCanonicalFactory chain managerAddress configEpoch ->
     nttGovernanceModule
       <> intToHexByte nttGovernanceRotateToCanonicalFactoryAction
       <> intToBytesN chain 2
       <> hexBytesOf managerAddress
-      <> intToBytesN factoryEpoch 8
-  SetPeerByGovernance chain managerAddress peerEpoch peerChain peerManagerAddress peerTransceiverAddress peerDecimals ->
+      <> intToBytesN configEpoch 8
+  SetPeerByGovernance chain managerAddress configEpoch peerChain peerManagerAddress peerTransceiverAddress peerDecimals ->
     nttGovernanceModule
       <> intToHexByte nttGovernanceSetPeerAction
       <> intToBytesN chain 2
       <> hexBytesOf managerAddress
-      <> intToBytesN peerEpoch 8
+      <> intToBytesN configEpoch 8
       <> intToBytesN peerChain 2
       <> hexBytesOf peerManagerAddress
       <> hexBytesOf peerTransceiverAddress
@@ -266,25 +265,25 @@ getNttGovernance = do
       case actionId of
         1 -> do
           managerAddress <- getBytes32As
-          factoryEpoch <- getUint64
-          pure AcceptAdminToGovernance with chain, managerAddress, factoryEpoch
+          configEpoch <- getUint64
+          pure AcceptAdminToGovernance with chain, managerAddress, configEpoch
         2 -> do
           registrationBinding <- getBytes32As
           tokenDecimals <- getUint8
           pure RegisterBurnMintManager with chain, registrationBinding, tokenDecimals
         3 -> do
           managerAddress <- getBytes32As
-          factoryEpoch <- getUint64
-          pure RotateToCanonicalFactory with chain, managerAddress, factoryEpoch
+          configEpoch <- getUint64
+          pure RotateToCanonicalFactory with chain, managerAddress, configEpoch
         4 -> do
           managerAddress <- getBytes32As
-          peerEpoch <- getUint64
+          configEpoch <- getUint64
           peerChain <- getUint16
           peerManagerAddress <- getBytes32As
           peerTransceiverAddress <- getBytes32As
           peerDecimals <- getUint8
           pure SetPeerByGovernance with
-            chain, managerAddress, peerEpoch, peerChain
+            chain, managerAddress, configEpoch, peerChain
             peerManagerAddress, peerTransceiverAddress, peerDecimals
         _ -> abort ("unsupported action " <> show actionId)
 

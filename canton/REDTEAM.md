@@ -17,30 +17,33 @@ The `NttGovernance` root has a separate custody party, `nttCustody`.
 
 ## Results
 
-| ID  | Attack                                                                                                                                                          | Test                                                                 | Result               |
-| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- | -------------------- |
-| A3  | Replay a consumed VAA on `Release` and `Mint`: same manager, other executor, other manager, other replay trie, other mode                                       | `testRedTeamReplayRejected`                                          | Held                 |
-| A4  | Commit a non-canonical factory through `SetFactoryByVaa` and `RegisterManagerByVaa`                                                                             | `testRedTeamGovernanceForgeriesRejected`                             | Held                 |
-| A5  | Lock or burn a forged holding, a holding of another owner, a holding of another instrument, one coin two times                                                  | `testRedTeamLyingHoldingsRejected`                                   | Held                 |
-| A10 | Release more than the ledger balance, from a sibling pot, after `ConsolidateCustody`, after a drain                                                             | `testRedTeamLedgerOverdrawRejected`                                  | Held                 |
-| A11 | Wrong target chain, zero amount, dust, decimals overflow, maximum amount, wrong emitter, wrong source manager, wrong guardian set, foreign key, wrong recipient | `testRedTeamInboundEdgeCasesRejected`                                | Held                 |
-| A12 | Governance VAAs with a wrong emitter chain, emitter address, guardian set, epoch, manager, chain, or action; replay; stale epoch after a rotation               | `testRedTeamGovernanceForgeriesRejected`                             | Held                 |
-| A13 | A relayer or a stranger moves the admin role, a peer, the ledger, or custody; gg alone sets a peer                                                              | `testRedTeamUnauthorizedMovesRejected`                               | Held                 |
-| N1  | Registry code mints a gg-administered instrument after the quorum accepts custody                                                                               | `testRedTeamQuorumCustodyRegistryCannotMintBridgedInstrument`        | Fixed (F1)           |
-| N1a | Under quorum custody, registry code forges a transfer from another transceiver or sets a peer on another gg-adminned manager                                    | `testRedTeamQuorumCustodyRegistryCannotUseGovernanceAuthority`       | Fixed (F1)           |
-| N1b | A root, manager, registration, or hand-off makes gg a custodian, `nttCustody` an admin, or `gg` the `nttCustody` of a manager                                   | `testRedTeamReserveCustodianIsNeverGuardianGovernance`               | Held                 |
-| N1c | A hand-off moves a pooled sibling reserve; a registry takes or delivers an incorrect hand-off amount                                                            | `testRedTeamAdminTransferMovesOnlyTheLedgerBalance`                  | Fixed (F1 follow-up) |
-| N2  | A third-party relayer delivers a release on a production registry                                                                                               | `testRedTeamThirdPartyRelayerReleasesOnCoinRegistry`                 | Fixed (F2)           |
-| N2a | Registry takes an incorrect custodian outflow, misroutes change, or answers Pending; duplicate pot                                                              | `testRedTeamThirdPartyReleaseRejectsInexactCustodianOutflow`         | Held                 |
-| O1  | A former operator creates or archives an NTT root, a manager, or a ledger that names the real `gg`                                                              | `TestNttOperatorIndependence:testFormerOperatorHasNoNttPower`        | Held                 |
-| O2  | Redeem one inbound VAA two times: same deployment, a foreign trie, a sibling deployment, an admin-claimed root                                                  | `TestNttOperatorIndependence:testInboundVaaRedeemsOncePerDeployment` | Held                 |
-| N2b | Registry reports a bad deposit or change: wrong owner or instrument, locked, unsigned, duplicate, or an input                                                   | `testRedTeamRegistryMisreportedHoldingsRejected`                     | Held                 |
-| N3  | Outbound wire fields one step outside the range, 63-character or 65-character addresses, and boundary values                                                    | `testRedTeamTransferWireFieldBounds`                                 | Fixed (F3)           |
-| N4  | A third-party relayer releases Canton Coin from an aged custody pot                                                                                             | LocalNet, `NTT_RELEASE_AFTER_ROUNDS=5 ntt_lock_unlock.sh`            | Held                 |
-| N5  | The DSO expires an idle custody pot of Canton Coin as dust                                                                                                      | Splice 0.10.2 source                                                 | Open (F4)            |
-| N6  | A lock/unlock admin alone publishes on its gg-owned `Emitter`, sets a burn/mint factory, hands the admin role to gg, or registers a burn/mint deployment        | `testRedTeamLockUnlockAdminCannotUseGgAuthority`                     | Held                 |
-| N7  | Claim one (`gg`, namespace) pair two times, or claim with a wrong claimed-roots node                                                                            | `testRegistrationClaimsTheDeploymentPairOnce`                        | Held                 |
-| N7a | Two first geneses of one `gg` make two trees; one registration registers two times                                                                              | `testTwoFirstGenesesInOneTransactionMakeTwoClaimedRootsTrees`        | Open (guardian rule) |
+| ID   | Attack                                                                                                                                                          | Test                                                                 | Result               |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- | -------------------- |
+| A3   | Replay a consumed VAA on `Release` and `Mint`: same manager, other executor, other manager, other replay trie, other mode                                       | `testRedTeamReplayRejected`                                          | Held                 |
+| A4   | Commit a non-canonical factory through `SetFactoryByVaa` and `RegisterManagerByVaa`                                                                             | `testRedTeamGovernanceForgeriesRejected`                             | Held                 |
+| A5   | Lock or burn a forged holding, a holding of another owner, a holding of another instrument, one coin two times                                                  | `testRedTeamLyingHoldingsRejected`                                   | Held                 |
+| A10  | Release more than the ledger balance, from a sibling pot, after `ConsolidateCustody`, after a drain                                                             | `testRedTeamLedgerOverdrawRejected`                                  | Held                 |
+| A11  | Wrong target chain, zero amount, dust, decimals overflow, maximum amount, wrong emitter, wrong source manager, wrong guardian set, foreign key, wrong recipient | `testRedTeamInboundEdgeCasesRejected`                                | Held                 |
+| A12  | Governance VAAs with a wrong emitter chain, emitter address, guardian set, epoch, manager, chain, or action; replay; stale epoch after a rotation               | `testRedTeamGovernanceForgeriesRejected`                             | Held                 |
+| A13  | A relayer or a stranger moves the admin role, a peer, the ledger, or custody; gg alone sets a peer                                                              | `testRedTeamUnauthorizedMovesRejected`                               | Held                 |
+| N1   | Registry code mints a gg-administered instrument after the quorum accepts custody                                                                               | `testRedTeamQuorumCustodyRegistryCannotMintBridgedInstrument`        | Fixed (F1)           |
+| N1a  | Under quorum custody, registry code forges a transfer from another transceiver or sets a peer on another gg-adminned manager                                    | `testRedTeamQuorumCustodyRegistryCannotUseGovernanceAuthority`       | Fixed (F1)           |
+| N1b  | A root, manager, registration, or hand-off makes gg a custodian, `nttCustody` an admin, or `gg` the `nttCustody` of a manager                                   | `testRedTeamReserveCustodianIsNeverGuardianGovernance`               | Held                 |
+| N1c  | A hand-off moves a pooled sibling reserve; a registry takes or delivers an incorrect hand-off amount                                                            | `testRedTeamAdminTransferMovesOnlyTheLedgerBalance`                  | Fixed (F1 follow-up) |
+| N2   | A third-party relayer delivers a release on a production registry                                                                                               | `testRedTeamThirdPartyRelayerReleasesOnCoinRegistry`                 | Fixed (F2)           |
+| N2a  | Registry takes an incorrect custodian outflow, misroutes change, or answers Pending; duplicate pot                                                              | `testRedTeamThirdPartyReleaseRejectsInexactCustodianOutflow`         | Held                 |
+| O1   | A former operator creates or archives an NTT root, a manager, or a ledger that names the real `gg`                                                              | `TestNttOperatorIndependence:testFormerOperatorHasNoNttPower`        | Held                 |
+| O2   | Redeem one inbound VAA two times: same deployment, a foreign trie, a sibling deployment, an admin-claimed root                                                  | `TestNttOperatorIndependence:testInboundVaaRedeemsOncePerDeployment` | Held                 |
+| N2b  | Registry reports a bad deposit or change: wrong owner or instrument, locked, unsigned, duplicate, or an input                                                   | `testRedTeamRegistryMisreportedHoldingsRejected`                     | Held                 |
+| N3   | Outbound wire fields one step outside the range, 63-character or 65-character addresses, and boundary values                                                    | `testRedTeamTransferWireFieldBounds`                                 | Fixed (F3)           |
+| N4   | A third-party relayer releases Canton Coin from an aged custody pot                                                                                             | LocalNet, `NTT_RELEASE_AFTER_ROUNDS=5 ntt_lock_unlock.sh`            | Held                 |
+| N5   | The DSO expires an idle custody pot of Canton Coin as dust                                                                                                      | Splice 0.10.2 source                                                 | Open (F4)            |
+| N6   | A lock/unlock admin alone publishes on its gg-owned `Emitter`, sets a burn/mint factory, hands the admin role to gg, or registers a burn/mint deployment        | `testRedTeamLockUnlockAdminCannotUseGgAuthority`                     | Held                 |
+| N7   | Claim one (`gg`, namespace) pair two times, or claim with a wrong claimed-roots node                                                                            | `testRegistrationClaimsTheDeploymentPairOnce`                        | Held                 |
+| N7a  | Two first geneses of one `gg` make two trees; one registration registers two times                                                                              | `testTwoFirstGenesesInOneTransactionMakeTwoClaimedRootsTrees`        | Open (guardian rule) |
+| F-12 | The new admin accepts a proposal from an earlier tenure after the role comes back                                                                               | `TestConfigEpoch:testStaleProposalRejectedAfterAdminRoundTrip`       | Fixed (config epoch) |
+| F-9  | A relayer submits a peer VAA from before an admin round trip                                                                                                    | `TestConfigEpoch:testStalePeerVaaRejectedAfterAdminRoundTrip`        | Fixed (config epoch) |
+| F-6  | A relayer submits a handoff VAA across tenures or after a peer change in one tenure                                                                             | `TestConfigEpoch:testHandoffVaaRejectedAcrossTenures`                | Fixed (config epoch) |
 
 A4 note: the harness cannot make a `CoinFactory` from a different package version.
 The test package can depend on one `token-cip0056` DAR only.
@@ -80,7 +83,7 @@ It can also change each manager whose admin is gg.
 1. Register a burn/mint deployment C with the canonical gg `CoinFactory`.
 2. As registry admin R, create `SenderAuthorityRegistryFactory`. This registry mints C's instrument with the authority of the sender.
 3. As R, register a lock/unlock deployment with this factory.
-4. As R, create an `AdminTransferProposal` to gg.
+4. As R, propose the admin role to gg (`ProposeAdminTransfer`).
 5. As a relayer, submit `AcceptAdminTransferByVaa` with a valid `AcceptAdminToGovernance` VAA.
 6. As R, create two `RegistryHolding` contracts with `owner = gg`.
 7. As R, submit `ConsolidateCustody` with these two holdings.
@@ -183,10 +186,9 @@ contracts, these attacks become possible:
   tree has no record of it.
 - An emitter with the earlier emitter address and sequence 0 publishes a
   second message with an earlier message ID.
-- A withheld `SetPeerByVaa` VAA succeeds when `peerEpoch` starts at 0 again.
-  For example, it sets a replaced peer again.
-- A withheld `AcceptAdminTransferByVaa` or `SetFactoryByVaa` VAA succeeds
-  when `factoryEpoch` starts at 0 again.
+- A withheld `SetPeerByVaa`, `AcceptAdminTransferByVaa` or `SetFactoryByVaa`
+  VAA succeeds when `configEpoch` starts at 0 again. For example, it sets a
+  replaced peer again.
 - A paused manager that moves with `paused` false starts transfers, releases
   and mints again. Its admin did not exercise `SetPaused` to start them.
 - A higher `LockedLedger` balance releases the reserves of other
@@ -409,6 +411,28 @@ Thus only an idle pot ages.
 3. The merge makes a new pot from the current round.
 
 A call with only the pot does not refresh it, because that call does not make a transfer.
+
+## Configuration epoch (F-12, F-9, F-6)
+
+### Cause
+
+`TransferAdmin` changed `admin` and kept each freshness value. A proposal named
+only parties and the manager address. The handoff VAA pinned only the factory
+epoch. After a round trip of the admin role, an old proposal or an old VAA was
+valid again. In one tenure, the admin could change a peer after the quorum
+signed the handoff.
+
+### Fix
+
+The manager has one `configEpoch`. Each `SetPeer`, `SetFactory`,
+`SetFactoryByVaa` and `TransferAdmin` increases it by 1. Only
+`ProposeAdminTransfer` creates an `AdminTransferProposal`, with the current
+`configEpoch` and with `gg` as a signatory. The accept-admin, rotate and
+set-peer actions pin `configEpoch` at the same wire position as before.
+
+Operator rule: the quorum signs a governance VAA for the current
+`configEpoch` only. A VAA for a future epoch can become valid after an
+unrelated change.
 
 ## Observations with no finding
 

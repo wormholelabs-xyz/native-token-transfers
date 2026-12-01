@@ -179,8 +179,7 @@ state:
   sequence. The watcher derives the emitter address from the registrar, the
   owner and the emitter id.
 - NTT `NttManager`. Each manager holds its namespace, manager id, manager
-  address, transceiver emitter id, peers, `peerEpoch`, `factoryEpoch` and
-  `paused`.
+  address, transceiver emitter id, peers, `configEpoch` and `paused`.
 - NTT `LockedLedger`. Its balance is the release limit of a lock/unlock
   deployment.
 - Core `FeeWithdrawalAuthorization`. An active authorization does not move
@@ -197,9 +196,9 @@ possible:
 - A new emitter with the earlier emitter address and sequence 0 publishes a
   second message with an earlier message ID. A new emitter with another
   emitter address loses its peers on the other chains.
-- A `peerEpoch` or `factoryEpoch` that starts at 0 lets a withheld
-  governance VAA succeed. Nobody submitted that VAA, so the carried trie has
-  no record of it. For example, it can set a replaced peer again.
+- A `configEpoch` that starts at 0 lets a withheld governance VAA or a stale
+  `AdminTransferProposal` succeed. Nobody submitted that VAA, so the carried
+  trie has no record of it. For example, it can set a replaced peer again.
 - A paused manager that moves with `paused` false starts transfers, releases
   and mints again. Its admin did not exercise `SetPaused` to start them.
 - A lower `LockedLedger` balance stops releases. A higher balance lets one
@@ -214,7 +213,7 @@ these records into the new contracts:
 - the consumed pair digests;
 - the owner, the emitter id and the sequence of each emitter, with the same
   emitter address formula and tag in the new core version;
-- the identity fields, the peers, the two epochs and `paused` of each
+- the identity fields, the peers, `configEpoch` and `paused` of each
   manager;
 - the balance of each `LockedLedger`.
 
@@ -290,7 +289,7 @@ applies to each registration.
 `AcceptAdminTransferByVaa`, `SetPeerByVaa` and `SetFactoryByVaa` do not use
 this record. Each of them consumes its VAA in the `gg` replay trie of the
 deployment (`VerifyAndConsumeVAA`). The trie keeps each digest, and the
-`factoryEpoch` or `peerEpoch` in the VAA must equal the current value.
+`configEpoch` in the VAA must equal the current value.
 
 ### Genesis
 
@@ -810,7 +809,7 @@ the peer table of a gg-adminned deployment by vote, instead of a live `admin`
 action. The old admin hands the role to `guardianGovernance` (see "Custody follows the
 admin" below). `SetPeerByVaa` has `controller executor` and is nonconsuming.
 It takes NTT governance action 4, a 142-byte packet:
-`module(32) ‖ action(1)=4 ‖ chain(2) ‖ managerAddress(32) ‖ peerEpoch(8) ‖
+`module(32) ‖ action(1)=4 ‖ chain(2) ‖ managerAddress(32) ‖ configEpoch(8) ‖
 peerChain(2) ‖ peerManagerAddress(32) ‖ peerTransceiverAddress(32) ‖
 peerDecimals(1)`. It runs the same check ladder as
 `AcceptAdminTransferByVaa`:
@@ -825,9 +824,11 @@ peerDecimals(1)`. It runs the same check ladder as
 - The standard emitter chain and address match.
 - The target chain and `managerAddress` match.
 
-`peerEpoch` mirrors `factoryEpoch` of action 1. It must equal the current
-`peerEpoch` of the manager. Every `SetPeer` increases it. Thus a withheld or
-superseded peer VAA never reinstates a peer that a later edit replaced.
+`configEpoch` has the same position as in actions 1 and 3. It must equal the
+current `configEpoch` of the manager. Each `SetPeer`, `SetFactory`,
+`SetFactoryByVaa` and `TransferAdmin` increases it by 1. Thus a withheld or
+superseded VAA never reinstates a peer that a later edit replaced, and a VAA
+from an earlier admin tenure stays invalid.
 
 `SetPeerByVaa` also requires `admin == guardianGovernance` before it nests a
 `SetPeer` exercise with the parsed peer values. The nested exercise has
@@ -966,8 +967,11 @@ owns the reserve outright. Users trust it as they trust a custodial bridge.
 Wallets must show who the admin is.
 
 `TransferAdmin` hands over the role, normally as propose-accept. The current
-admin leaves a standing `AdminTransferProposal`. The new admin accepts at its
-own pace and names the committed factory that it vetted. The ledger balance
+admin exercises `ProposeAdminTransfer`. The manager creates the standing
+`AdminTransferProposal` with its current `configEpoch`, and `gg` signs it from
+the manager. Each peer, factory or admin change increases `configEpoch`. Then
+the proposal is stale. The new admin accepts at its own pace and names the
+committed factory that it vetted. The ledger balance
 moves to the new `reserveCustodian`. The rest of the pot stays with the old
 custodian, because the pot can hold the reserves of other deployments of the
 same custodian (`ConsolidateCustody`). The registry must take exactly the
@@ -1029,6 +1033,10 @@ Before the admin handoff runs, the deployment is still admin-trust. The
 registering admin controls `SetPeer`, whoever authorized the registration.
 Guardians that intend a fully quorum-owned deployment from genesis must sign
 the registration VAA and the handoff VAA in the same ceremony.
+
+**Operator rule: sign for the current epoch.** The quorum signs a governance
+VAA for the current `configEpoch` of the manager only. A VAA for a future
+epoch can become valid after an unrelated change.
 
 **Why the partition is by owner.** Isolation between deployments follows from
 ownership. It does not follow from accounting or holding topology.

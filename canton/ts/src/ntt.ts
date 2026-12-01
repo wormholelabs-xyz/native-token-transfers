@@ -106,7 +106,7 @@ import {
   NTT_MANAGER_LAYOUT,
   NTT_TEMPLATES,
   acceptAdminTransferArgument,
-  adminTransferProposalArgument,
+  proposeAdminTransferArgument,
   decodeNttManager,
   decodeTransferResult,
   mintArgument,
@@ -1191,10 +1191,11 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * First half of the two-step admin transfer: creates an AdminTransferProposal signed by the current admin
-   * (payer, else options.adminParty). Nothing changes until the new admin accepts with acceptOwnership. A proposal
-   * to guardianGovernance is the custody opt-in; it completes only with AcceptAdminTransferByVaa. The proposal
-   * stays until accepted or retracted, and goes stale when the admin changes.
+   * First half of the two-step admin transfer: the current admin (payer, else options.adminParty) exercises
+   * ProposeAdminTransfer, which creates an AdminTransferProposal at the manager's configEpoch. Nothing changes
+   * until the new admin accepts with acceptOwnership. A proposal to guardianGovernance is the custody opt-in; it
+   * completes only with AcceptAdminTransferByVaa. The proposal stays until accepted or retracted, and goes stale
+   * with any peer, factory or admin change.
    */
   async *setOwner(
     newOwner: AccountAddress<C>,
@@ -1215,16 +1216,12 @@ export class CantonNtt<N extends Network, C extends CantonChains>
         throw new Error(
           `The custody party ${newAdmin} cannot hold the admin role`
         );
-      // The proposal's package is the manager's, so AcceptAdminTransfer fetches it as is.
-      const { packageId } = parseCantonTemplateId(contract.templateId);
       const command: CantonCommand = {
-        CreateCommand: {
-          templateId: `${packageId}:${NTT_TEMPLATES.AdminTransferProposal}`,
-          createArguments: adminTransferProposalArgument({
-            admin,
-            newAdmin,
-            managerAddress: this.managerAddress,
-          }),
+        ExerciseCommand: {
+          templateId: contract.templateId,
+          contractId: contract.contractId,
+          choice: NTT_CHOICES.ProposeAdminTransfer,
+          choiceArgument: proposeAdminTransferArgument(newAdmin),
         },
       };
       return buildCommandEnvelope({
@@ -1259,7 +1256,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       const proposal = checkAdminTransferProposal(contract, this.nttPackageIds);
       if (
         proposal.managerAddress === this.managerAddress &&
-        proposal.newAdmin === newAdmin
+        proposal.newAdmin === newAdmin &&
+        proposal.guardianGovernance === this.guardianGovernance
       )
         proposals.push({ proposal, contract });
     }
@@ -1284,14 +1282,21 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       policy
     );
     const { manager } = flow;
-    const current = proposals.filter(
+    const byCurrentAdmin = proposals.filter(
       ({ proposal }) => proposal.admin === manager.admin
     );
-    if (current.length === 0)
+    if (byCurrentAdmin.length === 0)
       throw new Error(
         proposals.length === 0
           ? `${newAdmin} sees no AdminTransferProposal for NttManager ${this.managerAddress}; its admin ${manager.admin} creates one with setOwner. Nothing has been submitted`
           : `The AdminTransferProposals ${newAdmin} sees for NttManager ${this.managerAddress} are from ${[...new Set(proposals.map(({ proposal }) => proposal.admin))].join(", ")}, not from its admin ${manager.admin}; they are stale. Nothing has been submitted`
+      );
+    const current = byCurrentAdmin.filter(
+      ({ proposal }) => proposal.configEpoch === manager.configEpoch
+    );
+    if (current.length === 0)
+      throw new Error(
+        `The AdminTransferProposals ${newAdmin} sees for NttManager ${this.managerAddress} are from configEpoch ${[...new Set(byCurrentAdmin.map(({ proposal }) => proposal.configEpoch))].join(", ")}, not from its current configEpoch ${manager.configEpoch}; they are stale. Its admin ${manager.admin} proposes again with setOwner. Nothing has been submitted`
       );
     if (newAdmin === manager.nttCustody)
       throw new Error(

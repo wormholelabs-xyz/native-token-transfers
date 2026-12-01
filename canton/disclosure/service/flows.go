@@ -107,6 +107,7 @@ type daNttManager struct {
 	TokenDecimals        json.Number            `json:"tokenDecimals"`
 	Factory              daNttFactory           `json:"factory"`
 	Paused               bool                   `json:"paused"`
+	ConfigEpoch          json.Number            `json:"configEpoch"`
 }
 
 type daLockedLedger struct {
@@ -158,6 +159,7 @@ type daAdminTransferProposal struct {
 	Admin          partyID                `json:"admin"`
 	NewAdmin       partyID                `json:"newAdmin"`
 	ManagerAddress nttManagerAddressValue `json:"managerAddress"`
+	ConfigEpoch    json.Number            `json:"configEpoch"`
 }
 
 type daCoinFactory struct {
@@ -534,14 +536,16 @@ func findPreapproval(entries []decodedEntry[daPreapproval], owner partyID, instr
 	}
 }
 
-// findAdminTransferProposal mirrors AcceptAdminTransferByVaa's three proposal asserts: admin,
-// newAdmin == guardianGovernance, and managerAddress. Zero matches goes to the "missing" list;
-// two or more is a 500.
+// findAdminTransferProposal mirrors AcceptAdminTransferByVaa's four proposal asserts: admin,
+// newAdmin == guardianGovernance, managerAddress and configEpoch. Zero matches goes to the
+// "missing" list; two or more is a 500.
 func findAdminTransferProposal(entries []decodedEntry[daAdminTransferProposal], manager daNttManager) (decodedEntry[daAdminTransferProposal], bool, error) {
 	match, matchCount := matchOne(entries, func(entry decodedEntry[daAdminTransferProposal]) bool {
 		return entry.value.Admin == manager.Admin &&
 			entry.value.NewAdmin == manager.GuardianGovernance &&
-			entry.value.ManagerAddress == manager.ManagerAddress
+			entry.value.ManagerAddress == manager.ManagerAddress &&
+			entry.value.ConfigEpoch != "" &&
+			entry.value.ConfigEpoch == manager.ConfigEpoch
 	})
 	switch {
 	case matchCount == 0:
