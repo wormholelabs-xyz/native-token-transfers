@@ -454,6 +454,24 @@ The decoder rejects wire decimals above 8. This check is stricter than the
 EVM reference, which accepts any uint8. Each reference manager trims to at
 most 8 decimals, so a conforming peer never sends more.
 
+## Registration with gg as the initial admin (F-8)
+
+### Cause
+
+The registration VAA did not cover `nextId`, and the manager address depends
+on `nextId`. The separate handoff VAA named the manager address. A racing
+registration changed the address and broke the presigned handoff. A
+gg-adminned burn/mint deployment also had no relayer for `SetFactoryByVaa`,
+because its controller was `admin`.
+
+### Fix
+
+The `RegisterBurnMintManager` payload has an `initialAdmin` byte. With 1,
+`RegisterManagerByVaa` creates the manager with `admin = guardianGovernance`.
+The manager address, the namespace and the fees still bind to the registering
+party. `SetFactoryByVaa` has `controller executor`. Lock/unlock
+`RegisterManager` stays `controller admin`. Tests: `TestRegisterGgAdmin`.
+
 ## Observations with no finding
 
 - `ConsolidateCustody` is permissionless. A caller can merge the pot of a sibling deployment with the same admin into one pot. The ledger caps still hold. The sibling hint then points to an archived holding, and the sibling must use explicit holdings or a new consolidation.
