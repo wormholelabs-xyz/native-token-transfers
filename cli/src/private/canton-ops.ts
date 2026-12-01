@@ -212,6 +212,8 @@ export interface CantonSendInput {
   /** The decimals rawAmount is in; the SDK refuses the transfer when the NttManager has others */
   tokenDecimals: number;
   recipient: Hex32;
+  /** The destination leg's manager in the registry; the Canton peer for destinationChain must equal it */
+  destinationManager: Hex32;
   transferNonce: TransferNonceU32;
 }
 
@@ -247,6 +249,9 @@ export async function cantonSend(
         queue: false,
         nonce: input.transferNonce,
         tokenDecimals: input.tokenDecimals,
+        recipientManager: new UniversalAddress(
+          hex32ToBytes(input.destinationManager)
+        ),
       }
     )
   );

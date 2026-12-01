@@ -146,7 +146,9 @@ Anyone can register a lock/unlock deployment, and `guardianGovernance` signs eve
 `reserveCustodian` must also sign the manager, thus the tokens of a send can only go into custody of
 that party. A send also passes the registry manager address as the `Transfer` argument
 `expectedManagerAddress` (`ntt` 0.7.0 and later). The ledger rejects the send when the named
-`NttManager` has another manager address. A redeem has no such argument. `Release` and `Mint` pay only
+`NttManager` has another manager address. The send also passes the registry manager of the
+destination leg as `expectedRecipientManagerAddress` (`ntt` 0.8.0 and later). The SDK and the ledger
+reject the send when the Canton peer for the destination chain has another manager address. A redeem has no such argument. `Release` and `Mint` pay only
 the recipient that the VAA names, and a different manager rejects the VAA.
 
 A lock or release through the token-cip0056 `CoinFactory` settles only with the receiver's

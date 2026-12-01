@@ -99,6 +99,9 @@ Version 0.7.x changes these values:
 - `Transfer` has the argument `expectedManagerAddress : NttManagerAddress`.
   The choice aborts unless it equals the `managerAddress` of the manager (see
   "Send").
+- `Transfer` has the argument
+  `expectedRecipientManagerAddress : NttManagerAddress`. The choice aborts
+  unless it equals the peer manager for `recipientChain` (see "Send").
 - The binding of a `RegisterBurnMintManager` VAA carries the tag
   `wormhole:ntt-registration:v2`. It is the keccak256 hash of the tag, the
   `rootIdentity`, `gg` (length-prefixed party text), the registering admin
@@ -714,11 +717,20 @@ core `RegisterEmitter` pins its registry in the same way, with
 `expectedGuardianGovernance` (`TestNtt:testTransferRejectsUnexpectedManager`,
 `TestRedTeam:testRedTeamTransferWireFieldBounds`).
 
+The user also names the destination deployment with the argument
+`expectedRecipientManagerAddress`. `Transfer` aborts unless the peer manager
+for `recipientChain` equals this value. The abort text is "ntt: peer manager
+for the recipient chain is not the expected destination manager". Thus a
+stale or wrong peer cannot send the tokens to a destination manager that the
+user did not select. The SDK option is `recipientManager`. The CLI and the
+manual route pass the destination manager of their own configuration
+(`TestDestinationManagerPin`).
+
 `Transfer` takes these arguments: `user`, `transceiverEmitterCid`,
 `coreStateCid`, `ledgerCid` (lock/unlock only), `recipientChain`,
 `recipientAddress`, `rawAmount`, `nonce`, `consistencyLevel`,
-`inputHoldingCids`, `feeAllocation`, `extraArgs` and
-`expectedManagerAddress`.
+`inputHoldingCids`, `feeAllocation`, `extraArgs`, `expectedManagerAddress`
+and `expectedRecipientManagerAddress`.
 
 ## Accountant broadcasts (bundled into `SetPeer` / `RegisterManager`)
 

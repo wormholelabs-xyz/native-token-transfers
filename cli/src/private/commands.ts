@@ -226,7 +226,12 @@ async function runSend(sendArguments: SendArguments): Promise<void> {
     );
     const result = await cantonSend(
       buildCantonClients(registry),
-      { ...sendParameters, transferNonce, tokenDecimals: source.decimals },
+      {
+        ...sendParameters,
+        transferNonce,
+        tokenDecimals: source.decimals,
+        destinationManager: destination.manager,
+      },
       options
     );
     if (result)
