@@ -45,9 +45,10 @@ function env(key: string): string {
 }
 
 // The Canton leg of the deployment. The token is the CIP-0056 instrument "<admin>/<id>"; the
-// manager and the transceiver are 64-hex addresses. A Canton transfer needs the reserve
-// custodian; the flow service URL and the pinned package ids are needed until the SDK has
-// defaults for the network.
+// manager and the transceiver are 64-hex addresses. tokenDecimals is required: it is the
+// NttManager's tokenDecimals, the scale of every Canton amount. A Canton transfer needs the
+// reserve custodian; the flow service URL and the pinned package ids are needed until the SDK
+// has defaults for the network.
 const CANTON_TOKEN = "<instrument admin party>/<instrument id>";
 const CANTON_TOKEN_DECIMALS = 8;
 const CANTON_NTT: NttRoute.TokenConfig = {
