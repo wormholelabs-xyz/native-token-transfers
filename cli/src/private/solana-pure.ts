@@ -54,7 +54,7 @@ export interface SolanaStatusRpc {
   getSignatureConfirmationStatus(
     signature: string
   ): Promise<{ confirmationStatus: string; failed: boolean } | undefined>;
-  getBlockHeight(): Promise<number>;
+  getFinalizedBlockHeight(): Promise<number>;
 }
 
 export interface SolanaConfirmationBounds {
@@ -87,25 +87,49 @@ function isConfirmedStatus(
   );
 }
 
+/** Set by any present status read, in any poll; an observed signature can still land. */
+interface SolanaSignatureObservation {
+  signatureWasObserved: boolean;
+}
+
+async function readObservedSignatureStatus(
+  rpc: SolanaStatusRpc,
+  signature: string,
+  observation: SolanaSignatureObservation
+) {
+  const status = await rpc.getSignatureConfirmationStatus(signature);
+  if (status) observation.signatureWasObserved = true;
+  return status;
+}
+
 async function readSolanaPollOutcome(
   rpc: SolanaStatusRpc,
   signature: string,
-  lastValidBlockHeight: number
+  lastValidBlockHeight: number,
+  observation: SolanaSignatureObservation
 ): Promise<SolanaPollOutcome> {
-  const status = await rpc.getSignatureConfirmationStatus(signature);
+  const status = await readObservedSignatureStatus(rpc, signature, observation);
   if (status?.failed) return "failedOnChain";
   if (isConfirmedStatus(status)) return "confirmed";
-  if ((await rpc.getBlockHeight()) <= lastValidBlockHeight) return "pending";
+  if ((await rpc.getFinalizedBlockHeight()) <= lastValidBlockHeight)
+    return "pending";
   // The status and height reads can reach different nodes: read the status again.
-  const recheckedStatus = await rpc.getSignatureConfirmationStatus(signature);
+  const recheckedStatus = await readObservedSignatureStatus(
+    rpc,
+    signature,
+    observation
+  );
   if (recheckedStatus?.failed) return "failedOnChain";
   if (isConfirmedStatus(recheckedStatus)) return "confirmed";
-  return recheckedStatus ? "presentButUnconfirmedAfterLimit" : "expired";
+  return observation.signatureWasObserved
+    ? "presentButUnconfirmedAfterLimit"
+    : "expired";
 }
 
 /**
- * Ends on confirmation, on a confirmed absence after lastValidBlockHeight, or at the wall-clock
- * cap. A read error continues the poll; a poll that ends without an answer is "unknown".
+ * Ends on confirmation, on an absence in every status read once the finalized block height passes
+ * lastValidBlockHeight, or at the wall-clock cap. A read error continues the poll; a poll that
+ * ends without an answer is "unknown".
  */
 export async function waitForSolanaConfirmation(
   rpc: SolanaStatusRpc,
@@ -119,13 +143,17 @@ export async function waitForSolanaConfirmation(
     Math.ceil(bounds.wallClockCapMs / Math.max(1, bounds.pollIntervalMs)) + 1
   );
   let lastReadErrorText: string | undefined;
+  const observation: SolanaSignatureObservation = {
+    signatureWasObserved: false,
+  };
   for (let pollNumber = 1; pollNumber <= maxPolls; pollNumber++) {
     let outcome: SolanaPollOutcome;
     try {
       outcome = await readSolanaPollOutcome(
         rpc,
         signature,
-        lastValidBlockHeight
+        lastValidBlockHeight,
+        observation
       );
     } catch (err) {
       lastReadErrorText = (err as Error).message;
@@ -135,6 +163,8 @@ export async function waitForSolanaConfirmation(
     if (outcome === "failedOnChain")
       throw new Error(`${signature} failed on chain`);
     if (outcome === "expired") {
+      // Redundant with readSolanaPollOutcome: an observed signature is never safe to retry.
+      if (observation.signatureWasObserved) break;
       throw new SolanaTransactionExpiredError(signature, lastValidBlockHeight);
     }
     if (outcome === "presentButUnconfirmedAfterLimit") break;
