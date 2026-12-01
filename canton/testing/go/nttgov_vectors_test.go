@@ -1,13 +1,15 @@
 // Vector tooling for the VAA-gated NTT governance actions
-// (RegisterManagerByVaa, SetFactoryByVaa): encode/sign helpers and pinned
+// (RegisterManagerByVaa, SetFactoryByVaa, SetPeerByVaa): encode/sign helpers and pinned
 // payload fixtures matching the Daml hex in Test.TestNtt. Plain `go test`, no build tag.
 //
 // Wire format (Wormhole.Ntt.Payload):
 //
 //	governance packet: module(32) "Ntt" left-padded ‖ action(1) ‖ chain(2) ‖ <action-specific>
-//	  action 1 (accept-admin):        managerAddress(32) ‖ factoryEpoch(8)        -- 75B payload
+//	  action 1 (accept-admin):        managerAddress(32) ‖ configEpoch(8)         -- 75B payload
 //	  action 2 (register-burn-mint):  registrationBinding(32) ‖ tokenDecimals(1)  -- 68B payload
-//	  action 3 (rotate-factory):      managerAddress(32) ‖ factoryEpoch(8)        -- 75B payload
+//	  action 3 (rotate-factory):      managerAddress(32) ‖ configEpoch(8)         -- 75B payload
+//	  action 4 (set-peer):            managerAddress(32) ‖ configEpoch(8) ‖ peerChain(2)
+//	                                  ‖ peerManager(32) ‖ peerTransceiver(32) ‖ peerDecimals(1) -- 142B payload
 //
 // VAA body: timestamp 1700000000, nonce 0, consistencyLevel 0, guardian set
 // index 0, single devnet-guardian signature at index 0.
@@ -61,13 +63,13 @@ func be64(v uint64) []byte {
 
 // encodeAcceptAdminPayload mirrors Wormhole.Ntt.Payload.encodeNttGovernance's
 // AcceptAdminToGovernance branch: module ‖ action(1)=1 ‖ chain(2) ‖
-// managerAddress(32) ‖ factoryEpoch(8) -- 75 bytes.
-func encodeAcceptAdminPayload(chain uint16, managerAddress [32]byte, factoryEpoch uint64) []byte {
+// managerAddress(32) ‖ configEpoch(8) -- 75 bytes.
+func encodeAcceptAdminPayload(chain uint16, managerAddress [32]byte, configEpoch uint64) []byte {
 	p := nttGovernanceModuleBytes()
 	p = append(p, 0x01)
 	p = append(p, be16(chain)...)
 	p = append(p, managerAddress[:]...)
-	p = append(p, be64(factoryEpoch)...)
+	p = append(p, be64(configEpoch)...)
 	return p
 }
 
@@ -85,12 +87,37 @@ func encodeRegisterBurnMintManagerPayload(chain uint16, registrationBinding [32]
 
 // encodeRotateToCanonicalFactoryPayload mirrors the RotateToCanonicalFactory
 // branch: identical layout to accept-admin's, under action(1)=3 -- 75 bytes.
-func encodeRotateToCanonicalFactoryPayload(chain uint16, managerAddress [32]byte, factoryEpoch uint64) []byte {
+func encodeRotateToCanonicalFactoryPayload(chain uint16, managerAddress [32]byte, configEpoch uint64) []byte {
 	p := nttGovernanceModuleBytes()
 	p = append(p, 0x03)
 	p = append(p, be16(chain)...)
 	p = append(p, managerAddress[:]...)
-	p = append(p, be64(factoryEpoch)...)
+	p = append(p, be64(configEpoch)...)
+	return p
+}
+
+// setPeerAction holds the action-4 fields after the manager address.
+type setPeerAction struct {
+	configEpoch     uint64
+	peerChain       uint16
+	peerManager     [32]byte
+	peerTransceiver [32]byte
+	peerDecimals    uint8
+}
+
+// encodeSetPeerPayload mirrors the SetPeerByGovernance branch: module ‖
+// action(1)=4 ‖ chain(2) ‖ managerAddress(32) ‖ configEpoch(8) ‖ peerChain(2) ‖
+// peerManager(32) ‖ peerTransceiver(32) ‖ peerDecimals(1) -- 142 bytes.
+func encodeSetPeerPayload(chain uint16, managerAddress [32]byte, action setPeerAction) []byte {
+	p := nttGovernanceModuleBytes()
+	p = append(p, 0x04)
+	p = append(p, be16(chain)...)
+	p = append(p, managerAddress[:]...)
+	p = append(p, be64(action.configEpoch)...)
+	p = append(p, be16(action.peerChain)...)
+	p = append(p, action.peerManager[:]...)
+	p = append(p, action.peerTransceiver[:]...)
+	p = append(p, action.peerDecimals)
 	return p
 }
 
@@ -256,10 +283,10 @@ type nttGovVector struct {
 	sequence       uint64
 }
 
-// nttGovVectors is every RegisterManagerByVaa/SetFactoryByVaa Daml fixture
-// this package's tests need, keyed by the Daml constant name they back.
-// Sequence numbers only need to be distinct per fixture; 101+/201+ avoid the
-// acceptAdmin* range (1-8) in Test.TestNtt.
+// nttGovVectors is every RegisterManagerByVaa/SetFactoryByVaa/SetPeerByVaa Daml
+// fixture this package's tests need, keyed by the Daml constant name they back.
+// Sequence numbers only need to be distinct per fixture; 101+/201+/301+ avoid
+// the acceptAdmin* range (1-8) in Test.TestNtt.
 func nttGovVectors(t *testing.T) []nttGovVector {
 	t.Helper()
 	std := govEmitterAddress()
@@ -313,7 +340,51 @@ func nttGovVectors(t *testing.T) []nttGovVector {
 			emitterAddress: std,
 			sequence:       202,
 		},
+		{
+			name:           "setPeerHappyVAA",
+			payload:        encodeSetPeerPayload(72, b32Tail(0xaa), chain3Peer),
+			emitterChain:   govEmitterChain,
+			emitterAddress: std,
+			sequence:       301,
+		},
+		{
+			name:           "setPeerWrongChainVAA",
+			payload:        encodeSetPeerPayload(2, b32Tail(0xaa), chain3Peer),
+			emitterChain:   govEmitterChain,
+			emitterAddress: std,
+			sequence:       302,
+		},
+		{
+			name:           "setPeerWrongManagerVAA",
+			payload:        encodeSetPeerPayload(72, b32Tail(0xab), chain3Peer),
+			emitterChain:   govEmitterChain,
+			emitterAddress: std,
+			sequence:       303,
+		},
+		{
+			name:           "setPeerWrongEmitterChainVAA",
+			payload:        encodeSetPeerPayload(72, b32Tail(0xaa), chain3Peer),
+			emitterChain:   2,
+			emitterAddress: std,
+			sequence:       304,
+		},
+		{
+			name:           "setPeerWrongEmitterAddressVAA",
+			payload:        encodeSetPeerPayload(72, b32Tail(0xaa), chain3Peer),
+			emitterChain:   govEmitterChain,
+			emitterAddress: b32Tail(0x05),
+			sequence:       305,
+		},
 	}
+}
+
+// chain3Peer is the peer the set-peer fixtures add to the fixed manager at configEpoch 0.
+var chain3Peer = setPeerAction{
+	configEpoch:     0,
+	peerChain:       3,
+	peerManager:     b32Tail(0xdd),
+	peerTransceiver: b32Tail(0xee),
+	peerDecimals:    9,
 }
 
 // TestNttGovVectorsPinned pins every fixture above against its known-good hex
@@ -327,6 +398,11 @@ func TestNttGovVectorsPinned(t *testing.T) {
 		"registerDecimalsOutOfRangeVAA":  "01000000000100d83ef9c4c90ebdc32d319d4884c34be30817b5cabe225b9e4dc2e10dbd6abdab0b26085fe9b1db23fd0763b9a113a9971c4fd4587bb5a56bb7da1ee8472ce14b016553f100000000000001000000000000000000000000000000000000000000000000000000000000000400000000000000690000000000000000000000000000000000000000000000000000000000004e747402004800000000000000000000000000000000000000000000000000000000000000aa0b",
 		"rotateHappyVAA":                 "0100000000010088d597b295742eac595a92f786ca1e54aeab7d4f46b4eb6b0027e93a8e3a532e4afa355bd84afb6af7b7a413288697d88783c239f51b5a66c389fd62fb4ca810016553f100000000000001000000000000000000000000000000000000000000000000000000000000000400000000000000c90000000000000000000000000000000000000000000000000000000000004e747403004800000000000000000000000000000000000000000000000000000000000000aa0000000000000000",
 		"rotateWrongEpochVAA":            "01000000000100e50b6e1c58de444c05edbfed65204f385ef1f6414aebd2eb85f06a4492efc5d20051b05a16a72012467f3daacf00dde5183dc1066ec6519fa99ee5adfe4aad0f016553f100000000000001000000000000000000000000000000000000000000000000000000000000000400000000000000ca0000000000000000000000000000000000000000000000000000000000004e747403004800000000000000000000000000000000000000000000000000000000000000aa0000000000000001",
+		"setPeerHappyVAA":                "010000000001004153f5cdea49b55b990af26a28e619d9f087d4ab807c35e4bb264584b3093a72647a28596bf6b633c13cc9eb1faa4a2253e7e169142f35d9bf5ee371a96ad8ef006553f1000000000000010000000000000000000000000000000000000000000000000000000000000004000000000000012d0000000000000000000000000000000000000000000000000000000000004e747404004800000000000000000000000000000000000000000000000000000000000000aa0000000000000000000300000000000000000000000000000000000000000000000000000000000000dd00000000000000000000000000000000000000000000000000000000000000ee09",
+		"setPeerWrongChainVAA":           "01000000000100f2b659bffdf7984b4afb60aece853ffaa3af6a91360b535a6cc96d1394aa2fca626b959a3094a3b78592d609e1aa8acf9e3d7764815368d9a0472abaa1f7e2ad006553f1000000000000010000000000000000000000000000000000000000000000000000000000000004000000000000012e0000000000000000000000000000000000000000000000000000000000004e747404000200000000000000000000000000000000000000000000000000000000000000aa0000000000000000000300000000000000000000000000000000000000000000000000000000000000dd00000000000000000000000000000000000000000000000000000000000000ee09",
+		"setPeerWrongManagerVAA":         "01000000000100404f716d22fcc4b06b8fe377030962a744805ff7d183cd26bebdcec758a3e68513edf79882e8a76c4c98d30c07c9712265702b8d2fc6f87efbcd98042a356c8a006553f1000000000000010000000000000000000000000000000000000000000000000000000000000004000000000000012f0000000000000000000000000000000000000000000000000000000000004e747404004800000000000000000000000000000000000000000000000000000000000000ab0000000000000000000300000000000000000000000000000000000000000000000000000000000000dd00000000000000000000000000000000000000000000000000000000000000ee09",
+		"setPeerWrongEmitterChainVAA":    "0100000000010083fad60da7032afbbf0863cb55b12d5b752d1e596a6db3bf3b918d4e56ede3ff3ca7f8f67136158df11445de16bb55430a92b63f28dd8b5223d1e9e228eae59c016553f100000000000002000000000000000000000000000000000000000000000000000000000000000400000000000001300000000000000000000000000000000000000000000000000000000000004e747404004800000000000000000000000000000000000000000000000000000000000000aa0000000000000000000300000000000000000000000000000000000000000000000000000000000000dd00000000000000000000000000000000000000000000000000000000000000ee09",
+		"setPeerWrongEmitterAddressVAA":  "01000000000100bb24373230000b92c3383cf30212b8769a6f72802d8dd80360f1b020f9d01f230da8eecc4110083bb87e74889f0677641be9cc878832c90438d5ec33be47e935006553f100000000000001000000000000000000000000000000000000000000000000000000000000000500000000000001310000000000000000000000000000000000000000000000000000000000004e747404004800000000000000000000000000000000000000000000000000000000000000aa0000000000000000000300000000000000000000000000000000000000000000000000000000000000dd00000000000000000000000000000000000000000000000000000000000000ee09",
 	}
 	for _, v := range nttGovVectors(t) {
 		v := v

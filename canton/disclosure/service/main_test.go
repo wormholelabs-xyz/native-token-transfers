@@ -529,9 +529,12 @@ func jsonArray(items ...string) string {
 // testNttManagerID is the NttManager fixture managerId, as the JSON Ledger API writes a Daml Int.
 const testNttManagerID = "5"
 
+// testConfigEpoch is the configEpoch of the NttManager fixture and of its proposals.
+const testConfigEpoch = "1"
+
 func nttManagerArg(admin, gg, nttCustody, reserveCustodian, namespace, managerAddress string, transceiverEmitterID int, instrumentAdmin, instrumentID, tokenConfig, factoryTag, factoryCid string) string {
 	return fmt.Sprintf(
-		`{"admin":%q,"guardianGovernance":%q,"nttCustody":%q,"reserveCustodian":%q,"namespace":%q,"managerAddress":{"tag":"NttManagerAddress","value":%q},"managerId":"`+testNttManagerID+`","transceiverEmitterId":%d,"instrumentId":{"admin":%q,"id":%q},"tokenConfig":%q,"factory":{"tag":%q,"value":%q}}`,
+		`{"admin":%q,"guardianGovernance":%q,"nttCustody":%q,"reserveCustodian":%q,"namespace":%q,"managerAddress":{"tag":"NttManagerAddress","value":%q},"managerId":"`+testNttManagerID+`","transceiverEmitterId":%d,"instrumentId":{"admin":%q,"id":%q},"tokenConfig":%q,"factory":{"tag":%q,"value":%q},"configEpoch":"`+testConfigEpoch+`"}`,
 		admin, gg, nttCustody, reserveCustodian, namespace, managerAddress, transceiverEmitterID, instrumentAdmin, instrumentID, tokenConfig, factoryTag, factoryCid,
 	)
 }
@@ -570,7 +573,7 @@ func preapprovalArg(owner, instrumentAdmin, instrumentID string) string {
 }
 
 func adminTransferProposalArg(admin, newAdmin, managerAddress string) string {
-	return fmt.Sprintf(`{"admin":%q,"newAdmin":%q,"managerAddress":{"tag":"NttManagerAddress","value":%q}}`, admin, newAdmin, managerAddress)
+	return fmt.Sprintf(`{"admin":%q,"newAdmin":%q,"managerAddress":{"tag":"NttManagerAddress","value":%q},"configEpoch":"`+testConfigEpoch+`"}`, admin, newAdmin, managerAddress)
 }
 
 func coinFactoryArg(admin string) string {
@@ -1055,12 +1058,15 @@ func TestFindPreapproval(t *testing.T) {
 }
 
 func TestFindAdminTransferProposal(t *testing.T) {
-	manager := daNttManager{Admin: "admin::1", GuardianGovernance: "gg::1", ManagerAddress: nttManagerAddressValue{nttManagerAddressHexText: strings.Repeat("aa", 32)}}
-	proposal := func(contractID string, admin, newAdmin partyID, managerAddress nttManagerAddressValue) decodedEntry[daAdminTransferProposal] {
+	manager := daNttManager{Admin: "admin::1", GuardianGovernance: "gg::1", ManagerAddress: nttManagerAddressValue{nttManagerAddressHexText: strings.Repeat("aa", 32)}, ConfigEpoch: "3"}
+	proposalAt := func(contractID string, admin, newAdmin partyID, managerAddress nttManagerAddressValue, configEpoch json.Number) decodedEntry[daAdminTransferProposal] {
 		return decodedEntry[daAdminTransferProposal]{
 			entry: acsEntry{ContractID: contractID},
-			value: daAdminTransferProposal{Admin: admin, NewAdmin: newAdmin, ManagerAddress: managerAddress},
+			value: daAdminTransferProposal{Admin: admin, NewAdmin: newAdmin, ManagerAddress: managerAddress, ConfigEpoch: configEpoch},
 		}
+	}
+	proposal := func(contractID string, admin, newAdmin partyID, managerAddress nttManagerAddressValue) decodedEntry[daAdminTransferProposal] {
+		return proposalAt(contractID, admin, newAdmin, managerAddress, manager.ConfigEpoch)
 	}
 	exact := proposal("prop-exact", manager.Admin, manager.GuardianGovernance, manager.ManagerAddress)
 	cases := []struct {
@@ -1074,6 +1080,9 @@ func TestFindAdminTransferProposal(t *testing.T) {
 		{"admin wrong", []decodedEntry[daAdminTransferProposal]{proposal("p", "stranger::1", manager.GuardianGovernance, manager.ManagerAddress)}, false, "", 0},
 		{"newAdmin wrong", []decodedEntry[daAdminTransferProposal]{proposal("p", manager.Admin, "stranger::1", manager.ManagerAddress)}, false, "", 0},
 		{"managerAddress wrong", []decodedEntry[daAdminTransferProposal]{proposal("p", manager.Admin, manager.GuardianGovernance, nttManagerAddressValue{nttManagerAddressHexText: strings.Repeat("bb", 32)})}, false, "", 0},
+		{"configEpoch earlier", []decodedEntry[daAdminTransferProposal]{proposalAt("p", manager.Admin, manager.GuardianGovernance, manager.ManagerAddress, "2")}, false, "", 0},
+		{"configEpoch missing", []decodedEntry[daAdminTransferProposal]{proposalAt("p", manager.Admin, manager.GuardianGovernance, manager.ManagerAddress, "")}, false, "", 0},
+		{"earlier epoch plus current", []decodedEntry[daAdminTransferProposal]{proposalAt("p", manager.Admin, manager.GuardianGovernance, manager.ManagerAddress, "2"), exact}, true, "prop-exact", 0},
 		{"stranger plus real", []decodedEntry[daAdminTransferProposal]{proposal("p", "stranger::1", manager.GuardianGovernance, manager.ManagerAddress), exact}, true, "prop-exact", 0},
 		{"none", nil, false, "", 0},
 		{"two exact is 500", []decodedEntry[daAdminTransferProposal]{exact, exact}, false, "", http.StatusInternalServerError},

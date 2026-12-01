@@ -696,8 +696,8 @@ testRedTeamGovernanceForgeriesRejected = do
   mintD <- deployBurnMint env adminD
   managerC <- managerOf env mintC
   managerD <- managerOf env mintD
-  let rotate chain managerAddress factoryEpoch =
-        RotateToCanonicalFactory with chain, managerAddress, factoryEpoch
+  let rotate chain managerAddress configEpoch =
+        RotateToCanonicalFactory with chain, managerAddress, configEpoch
       setFactoryByVaa managerCid newFactory vaaBytes = do
         mgr <- managerOf env managerCid
         replayNodeCid <- replayNodeFor env mgr (inboundCallBy env relayer relayer) vaaBytes
@@ -715,39 +715,37 @@ testRedTeamGovernanceForgeriesRejected = do
       governanceEmitter = defaultGovernanceContract
   checkAttacksRejected
     [ AttackCase "rotate from a non-governance emitter chain" "wrong emitter chain" $
-        signedFrom peerChainId governanceEmitter 0 1 (rotate cantonChainId managerC.managerAddress 0)
+        signedFrom peerChainId governanceEmitter 0 1 (rotate cantonChainId managerC.managerAddress managerC.configEpoch)
           >>= setFactoryByVaa mintC managerC.factory
     , AttackCase "rotate from a non-governance emitter address" "wrong emitter address" $
-        signedFrom solanaGovernanceChainId (bytes32FromTail "05") 0 2 (rotate cantonChainId managerC.managerAddress 0)
+        signedFrom solanaGovernanceChainId (bytes32FromTail "05") 0 2 (rotate cantonChainId managerC.managerAddress managerC.configEpoch)
           >>= setFactoryByVaa mintC managerC.factory
     , AttackCase "rotate under an unknown guardian set" "unknown guardian set index" $
-        signedFrom solanaGovernanceChainId governanceEmitter 1 3 (rotate cantonChainId managerC.managerAddress 0)
+        signedFrom solanaGovernanceChainId governanceEmitter 1 3 (rotate cantonChainId managerC.managerAddress managerC.configEpoch)
           >>= setFactoryByVaa mintC managerC.factory
-    , AttackCase "rotate with a future epoch" "wrong factory epoch" $
-        governanceVaa env 4 (rotate cantonChainId managerC.managerAddress 1)
+    , AttackCase "rotate with a future epoch" "wrong config epoch" $
+        governanceVaa env 4 (rotate cantonChainId managerC.managerAddress (managerC.configEpoch + 1))
           >>= setFactoryByVaa mintC managerC.factory
     , AttackCase "rotate addressed to another manager" "wrong manager address" $
-        governanceVaa env 5 (rotate cantonChainId managerD.managerAddress 0)
+        governanceVaa env 5 (rotate cantonChainId managerD.managerAddress managerD.configEpoch)
           >>= setFactoryByVaa mintC managerC.factory
     , AttackCase "rotate for another chain" "wrong target chain" $
-        governanceVaa env 6 (rotate 99 managerC.managerAddress 0)
+        governanceVaa env 6 (rotate 99 managerC.managerAddress managerC.configEpoch)
           >>= setFactoryByVaa mintC managerC.factory
     , AttackCase "accept-admin action relayed as a rotation" "not a rotate-to-canonical-factory action" $
-        governanceVaa env 7 (AcceptAdminToGovernance with chain = cantonChainId, managerAddress = managerC.managerAddress, factoryEpoch = 0)
+        governanceVaa env 7 (AcceptAdminToGovernance with chain = cantonChainId, managerAddress = managerC.managerAddress, configEpoch = managerC.configEpoch)
           >>= setFactoryByVaa mintC managerC.factory
     , AttackCase "valid rotation to the admin's own CoinFactory" "factory's admin does not match this deployment's guardianGovernance" $ do
         adminFactoryCid <- submit adminC do createCmd CoinFactory with admin = adminC
-        governanceVaa env 8 (rotate cantonChainId managerC.managerAddress 0)
+        governanceVaa env 8 (rotate cantonChainId managerC.managerAddress managerC.configEpoch)
           >>= setFactoryByVaa mintC (BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory adminFactoryCid))
     ]
 
   -- A genuine rotation bumps the epoch; its VAA and older accept-admin VAAs go stale.
-  rotationVaa <- governanceVaa env 9 (rotate cantonChainId managerC.managerAddress 0)
+  rotationVaa <- governanceVaa env 9 (rotate cantonChainId managerC.managerAddress managerC.configEpoch)
   setFactoryByVaa mintC managerC.factory rotationVaa >>= expectAccepted "canonical rotation"
   [(mintC', _)] <- filter (\(_, mgr) -> mgr.managerAddress == managerC.managerAddress) <$> query @NttManager env.gg
-  proposalCid <- submit adminC do
-    createCmd AdminTransferProposal with
-      admin = adminC, newAdmin = env.gg, managerAddress = managerC.managerAddress
+  proposalCid <- submit adminC do exerciseCmd mintC' ProposeAdminTransfer with newAdmin = env.gg
   let acceptByVaa vaaBytes = do
         mgr <- managerOf env mintC'
         replayNodeCid <- replayNodeFor env mgr (inboundCallBy env relayer relayer) vaaBytes
@@ -762,12 +760,12 @@ testRedTeamGovernanceForgeriesRejected = do
             extraArgs = emptyExtraArgs
   checkAttacksRejected
     [ AttackCase "rotation VAA replayed" "digest already consumed" $ setFactoryByVaa mintC' managerC.factory rotationVaa
-    , AttackCase "accept-admin signed for the superseded factory epoch" "wrong factory epoch" $
-        governanceVaa env 10 (AcceptAdminToGovernance with chain = cantonChainId, managerAddress = managerC.managerAddress, factoryEpoch = 0)
+    , AttackCase "accept-admin signed for the superseded factory epoch" "wrong config epoch" $
+        governanceVaa env 10 (AcceptAdminToGovernance with chain = cantonChainId, managerAddress = managerC.managerAddress, configEpoch = managerC.configEpoch)
           >>= acceptByVaa
     , AttackCase "set-peer relayed on a deployment the quorum does not admin" "not governance-adminned" $ do
         vaaBytes <- governanceVaa env 11 SetPeerByGovernance with
-          chain = cantonChainId, managerAddress = managerD.managerAddress, peerEpoch = 1
+          chain = cantonChainId, managerAddress = managerD.managerAddress, configEpoch = managerD.configEpoch
           peerChain = 5, peerManagerAddress = bytes32FromTail "e1", peerTransceiverAddress = bytes32FromTail "e2", peerDecimals = 8
         replayNodeCid <- replayNodeFor env managerD (inboundCallBy env relayer relayer) vaaBytes
         transceiverEmitterCid <- resolveEmitter env.gg managerD.transceiverEmitterId
@@ -913,20 +911,15 @@ testRedTeamUnauthorizedMovesRejected = do
             extraArgs = emptyExtraArgs
     , AttackCase "mallory locks from the custody pot" "transfer input not owned by sender" $
         transferAttempt env mallory lockA (outboundTransferOf 100000000 [potA])
-    , AttackCase "mallory accepts her own proposal for the deployment" "requires one of the stakeholders" $ do
-        proposalCid <- submit mallory do
-          createCmd AdminTransferProposal with admin = mallory, newAdmin = mallory, managerAddress = managerA.managerAddress
+    , AttackCase "mallory creates her own proposal for the deployment" "requires authorizers" $
         fmap (const ()) <$> trySubmit (withReads env [mallory] []) do
-          exerciseCmd proposalCid AcceptAdminTransfer with
-            managerCid = lockA
-            ledgerCid = Some ledgerA
-            vettedFactory = managerA.factory
-            extraArgs = emptyExtraArgs
+          createCmd AdminTransferProposal with
+            admin = mallory, guardianGovernance = env.gg, newAdmin = mallory
+            managerAddress = managerA.managerAddress, configEpoch = managerA.configEpoch
     , AttackCase "relayer completes a non-quorum handoff by VAA" "new admin is not the guardian trust anchor" $ do
-        proposalCid <- submit admin do
-          createCmd AdminTransferProposal with admin, newAdmin = mallory, managerAddress = managerA.managerAddress
+        proposalCid <- submit (withReads env [admin] []) do exerciseCmd lockA ProposeAdminTransfer with newAdmin = mallory
         vaaBytes <- governanceVaa env 2 AcceptAdminToGovernance with
-          chain = cantonChainId, managerAddress = managerA.managerAddress, factoryEpoch = 0
+          chain = cantonChainId, managerAddress = managerA.managerAddress, configEpoch = managerA.configEpoch
         replayNodeCid <- replayNodeFor env managerA (inboundCallBy env relayer relayer) vaaBytes
         fmap (const ()) <$> trySubmit (withReads env [relayer] [admin]) do
           exerciseCmd lockA AcceptAdminTransferByVaa with
@@ -1050,11 +1043,9 @@ acceptQuorumCustody : RedTeamEnv -> Party -> ContractId NttManager -> Int -> Scr
 acceptQuorumCustody env relayer managerCid sequence = do
   custodyPreapprovalCid <- transferPreapprovalOf env env.nttCustody
   mgr <- managerOf env managerCid
-  proposalCid <- submit mgr.admin do
-    createCmd AdminTransferProposal with
-      admin = mgr.admin, newAdmin = env.gg, managerAddress = mgr.managerAddress
+  proposalCid <- submit (withReads env [mgr.admin] []) do exerciseCmd managerCid ProposeAdminTransfer with newAdmin = env.gg
   acceptVaa <- governanceVaa env sequence AcceptAdminToGovernance with
-    chain = cantonChainId, managerAddress = mgr.managerAddress, factoryEpoch = mgr.factoryEpoch
+    chain = cantonChainId, managerAddress = mgr.managerAddress, configEpoch = mgr.configEpoch
   replayNodeCid <- replayNodeFor env mgr (inboundCallBy env relayer relayer) acceptVaa
   (ledgerCid, _) <- ledgerOf env mgr.managerAddress
   (managerCid', _) <- submit (withReads env [relayer] [mgr.admin]) do

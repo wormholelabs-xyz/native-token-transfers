@@ -6,8 +6,8 @@ import {
   ADMIN_TRANSFER_PROPOSAL_LAYOUT,
   LOCKED_LEDGER_LAYOUT,
   NTT_MANAGER_LAYOUT,
-  adminTransferProposalArgument,
   decodeAdminTransferProposal,
+  proposeAdminTransferArgument,
   decodeReplayNode,
   replayNodeRecordsDigest,
   setPausedArgument,
@@ -52,6 +52,7 @@ describe("NttManager layout (ntt 0.7.1)", () => {
       managerId: 1n,
       factory: { tag: "TransferFactoryCid" },
       paused: false,
+      configEpoch: 1n,
     });
     expect(manager.peers.get(2)?.decimals).toBe(18);
   });
@@ -86,6 +87,13 @@ describe("NttManager layout (ntt 0.7.1)", () => {
     expect(() =>
       decodeNttManager({ ...payload, factory: { tag: "Other", value: "00" } })
     ).toThrow(/unknown constructor/);
+    const { configEpoch: _configEpoch, ...withoutEpoch } = payload;
+    expect(() => decodeNttManager(withoutEpoch)).toThrow(
+      /NttManager.configEpoch/
+    );
+    expect(() => decodeNttManager({ ...payload, configEpoch: "-1" })).toThrow(
+      /NttManager.configEpoch: expected 0 to/
+    );
   });
 });
 
@@ -444,9 +452,31 @@ describe("AdminTransferProposal layout and the admin choice arguments", () => {
     expect(fromBlob).toEqual(active.createArgument);
     expect(decodeAdminTransferProposal(fromBlob)).toEqual({
       admin: SETUP.owned.admin,
+      guardianGovernance: SETUP.guardianGovernance,
       newAdmin: SETUP.other,
       managerAddress: SETUP.owned.managerAddress,
+      configEpoch: 1n,
     });
+  });
+
+  it("refuses a proposal without a configEpoch or with a negative one", () => {
+    const active = (
+      SANDBOX.accept.acs as Array<{
+        contractEntry: {
+          JsActiveContract: { createdEvent: { createArgument: unknown } };
+        };
+      }>
+    )[0]!.contractEntry.JsActiveContract.createdEvent.createArgument as Record<
+      string,
+      unknown
+    >;
+    const { configEpoch: _configEpoch, ...withoutEpoch } = active;
+    expect(() => decodeAdminTransferProposal(withoutEpoch)).toThrow(
+      /AdminTransferProposal.configEpoch/
+    );
+    expect(() =>
+      decodeAdminTransferProposal({ ...active, configEpoch: "-1" })
+    ).toThrow(/AdminTransferProposal.configEpoch: expected 0 to/);
   });
 
   it("builds SetPaused, SetPeer and the proposal as the ledger accepted them", () => {
@@ -490,18 +520,8 @@ describe("AdminTransferProposal layout and the admin choice arguments", () => {
         payer: setPeer.payer,
       })
     ).toThrow(/positive uint16/);
-    expect(
-      adminTransferProposalArgument({
-        admin: SETUP.owned.admin,
-        newAdmin: SETUP.other,
-        managerAddress: SETUP.owned.managerAddress,
-      })
-    ).toEqual(
-      (
-        SANDBOX.setOwner.envelope.commands[0] as {
-          CreateCommand: { createArguments: unknown };
-        }
-      ).CreateCommand.createArguments
+    expect(proposeAdminTransferArgument(SETUP.other)).toEqual(
+      exercised(SANDBOX.setOwner.envelope)
     );
   });
 });

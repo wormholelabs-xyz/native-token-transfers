@@ -374,7 +374,7 @@ testVectorTransceiverInitExactLength =
 
 ----------------------------------------------------------------------
 -- NTT governance action 4 (SetPeerByGovernance) vector: module(32) ‖
--- action(1)=04 ‖ chain(2) ‖ managerAddress(32) ‖ peerEpoch(8) ‖ peerChain(2) ‖
+-- action(1)=04 ‖ chain(2) ‖ managerAddress(32) ‖ configEpoch(8) ‖ peerChain(2) ‖
 -- peerManagerAddress(32) ‖ peerTransceiverAddress(32) ‖ peerDecimals(1),
 -- 142 bytes. No reference implementation (Canton-only action); pins the wire
 -- format byte-for-byte so a guardian-signed VAA and this decoder never drift.
@@ -384,7 +384,7 @@ vecSetPeerAction : NttGovernanceAction
 vecSetPeerAction = SetPeerByGovernance with
     chain = 72
     managerAddress = parseHexValue (replicateHex 31 <> "aa")
-    peerEpoch = 5
+    configEpoch = 5
     peerChain = 2
     peerManagerAddress = parseHexValue (replicateHex 31 <> "bb")
     peerTransceiverAddress = parseHexValue (replicateHex 31 <> "cc")
