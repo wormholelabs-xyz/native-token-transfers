@@ -59,7 +59,6 @@ docker_build(
         "./evm/lib",
         "./evm/src",
         "./evm/script",
-        "./canton/multi-package.yaml",
         "./canton/dars",
         "./canton/ntt",
         "./canton/test",

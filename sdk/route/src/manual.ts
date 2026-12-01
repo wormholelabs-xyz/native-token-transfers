@@ -39,22 +39,55 @@ type Q = routes.Quote<Op, Vp>;
 
 type R = NttRoute.ManualTransferReceipt;
 
+/** A Canton source leg: its contracts and the party that sent the transfer */
+type CantonSource = { contracts: NttRoute.Contracts; sender: string };
+
+/** The Canton Ntt reads the message id of a transfer's update as a party (CantonNtt.getMessageId) */
+type MessageIdReader = {
+  getMessageId(txid: string, readAs: string): Promise<WormholeMessageId>;
+};
+
+/**
+ * The message id of a Canton transfer, read from its update on the participant. With the source
+ * leg (a receipt of initiate has it), the update is read as the sender party, which a token that
+ * acts as the sender may do. Without it (resume has only the transaction id), the Canton core's
+ * parseTransaction reads the update as the parties of CantonPlatformOptions.readAs, else as any
+ * party, which needs a token with the CanReadAsAnyParty right.
+ */
+async function cantonMessageId<N extends Network>(
+  wh: Wormhole<N>,
+  chain: Chain,
+  txid: string,
+  source?: CantonSource
+): Promise<WormholeMessageId> {
+  const fromChain = wh.getChain(chain);
+  if (source) {
+    const ntt = (await fromChain.getProtocol("Ntt", {
+      ntt: source.contracts,
+    })) as unknown as Partial<MessageIdReader>;
+    if (typeof ntt.getMessageId === "function")
+      return ntt.getMessageId(txid, source.sender);
+  }
+  const [msg] = await fromChain.parseTransaction(txid);
+  if (!msg)
+    throw new Error(`No Wormhole message found in Canton update ${txid}`);
+  return msg;
+}
+
 /**
  * The VAA of a source transaction. For Canton the message id is read from the update on the
- * participant (the Canton core's parseTransaction, which reads the update as any party), not
- * looked up by transaction id on Wormholescan.
+ * participant (see cantonMessageId), not looked up by transaction id on Wormholescan.
  */
 async function transferVaa<N extends Network>(
   wh: Wormhole<N>,
   chain: Chain,
   txid: string,
-  timeout?: number
+  timeout?: number,
+  cantonSource?: CantonSource
 ) {
   if (!NttRoute.isCanton(chain))
     return wh.getVaa(txid, "Ntt:WormholeTransfer", timeout);
-  const [msg] = await wh.getChain(chain).parseTransaction(txid);
-  if (!msg)
-    throw new Error(`No Wormhole message found in Canton update ${txid}`);
+  const msg = await cantonMessageId(wh, chain, txid, cantonSource);
   return wh.getVaa(msg, "Ntt:WormholeTransfer", timeout);
 }
 
@@ -236,13 +269,19 @@ export class NttManualRoute<N extends Network>
     const recipient = NttRoute.isCanton(to.chain)
       ? canonicalAddress(to)
       : undefined;
-    const params: Vp =
-      recipient !== undefined && recipient.includes("::")
-        ? {
-            ...quote.params,
-            normalizedParams: { ...quote.params.normalizedParams, recipient },
-          }
-        : quote.params;
+    const params: Vp = {
+      ...quote.params,
+      normalizedParams: {
+        ...quote.params.normalizedParams,
+        ...(recipient !== undefined && recipient.includes("::")
+          ? { recipient }
+          : {}),
+        // A Canton sender is a party; track reads the transfer's update as it.
+        ...(NttRoute.isCanton(fromChain.chain)
+          ? { sender: signer.address() }
+          : {}),
+      },
+    };
 
     const ntt = await fromChain.getProtocol("Ntt", {
       ntt: params.normalizedParams.sourceContracts,
@@ -368,13 +407,9 @@ export class NttManualRoute<N extends Network>
               wormhole: whTransceiver,
             },
           },
-          destinationContracts: {
-            token: dstInfo.token,
-            manager: dstInfo.manager,
-            transceiver: {
-              wormhole: dstInfo.transceiver["wormhole"]!,
-            },
-          },
+          // The whole config entry: a Canton destination needs its `canton` settings and
+          // tokenDecimals to build the Ntt client that tracks and redeems the transfer.
+          destinationContracts: dstInfo,
         },
       },
     };
@@ -412,7 +447,16 @@ export class NttManualRoute<N extends Network>
   public override async *track(receipt: R, timeout?: number) {
     if (isSourceInitiated(receipt) || isSourceFinalized(receipt)) {
       const { txid } = receipt.originTxs[receipt.originTxs.length - 1]!;
-      const vaa = await transferVaa(this.wh, receipt.from, txid, timeout);
+      const { sourceContracts, sender } = receipt.params.normalizedParams;
+      const vaa = await transferVaa(
+        this.wh,
+        receipt.from,
+        txid,
+        timeout,
+        sender !== undefined
+          ? { contracts: sourceContracts, sender }
+          : undefined
+      );
       if (!vaa) throw new Error("No VAA found for transaction: " + txid);
 
       const msgId: WormholeMessageId = {

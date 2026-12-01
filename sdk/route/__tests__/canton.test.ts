@@ -6,6 +6,7 @@ import {
   TransferState,
   Wormhole,
   amount,
+  toUniversal,
 } from "@wormhole-foundation/sdk-connect";
 import * as routes from "@wormhole-foundation/sdk-connect/routes";
 import type { ChainsConfig, Signer } from "@wormhole-foundation/sdk-connect";
@@ -31,6 +32,8 @@ const CANTON_TOKEN = `${GG}/wormhole-ntt:${"cd".repeat(32)}`;
 const CANTON_MANAGER = "aa".repeat(32);
 const CANTON_TRANSCEIVER = "bb".repeat(32);
 const SEPOLIA_TOKEN = "0x738141EFf659625F2eAD4feECDfCD94155C67f18";
+const SEPOLIA_MANAGER = "0x649fF7B32C2DE771043ea105c4aAb2D724497238";
+const SEPOLIA_TRANSCEIVER = "0x06413c42e913327Bc9a08B7C1E362BAE7C0b9598";
 const SEPOLIA_RECIPIENT = "0x9b2A3B92b1D86938D3Ed37B0519952C227bA6D09";
 const CANTON_SETTINGS: NttRoute.CantonSettings = {
   reserveCustodian: CUSTODIAN,
@@ -57,13 +60,8 @@ function config(cantonDecimals?: number): NttRoute.Config {
         {
           chain: "Sepolia",
           token: SEPOLIA_TOKEN,
-          manager: "0x649fF7B32C2DE771043ea105c4aAb2D724497238",
-          transceiver: [
-            {
-              type: "wormhole",
-              address: "0x06413c42e913327Bc9a08B7C1E362BAE7C0b9598",
-            },
-          ],
+          manager: SEPOLIA_MANAGER,
+          transceiver: [{ type: "wormhole", address: SEPOLIA_TRANSCEIVER }],
           tokenDecimals: 18,
         },
       ],
@@ -103,11 +101,21 @@ function fakeNtt(
     tokenDecimals?: number;
     approved?: boolean;
     executed?: boolean;
+    /** What getMessageId (the Canton Ntt has it) answers */
+    messageId?: unknown;
   } = {}
 ): FakeNtt {
   const calls: FakeNtt["calls"] = [];
   const contracts: unknown[] = [];
   const ntt = {
+    ...(options.messageId !== undefined
+      ? {
+          getMessageId: async (...args: unknown[]) => {
+            calls.push({ method: "getMessageId", args });
+            return options.messageId;
+          },
+        }
+      : {}),
     getTokenDecimals: async () => options.tokenDecimals ?? 8,
     getRateLimitDuration: async () => 0n,
     getCurrentInboundCapacity: async () => 0n,
@@ -255,8 +263,9 @@ describe("Manual route with a Canton leg", () => {
     expect(source.contracts.at(-1)).toMatchObject({
       ntt: { canton: CANTON_SETTINGS },
     });
-    // A transfer out of Canton records no recipient.
+    // A transfer out of Canton records no recipient, and the sender party for tracking.
     expect(receipt.params.normalizedParams.recipient).toBeUndefined();
+    expect(receipt.params.normalizedParams.sender).toBe(ALICE);
   });
 
   it("Sepolia -> Canton: records the recipient party, and the redeem names it when the signer is another party", async () => {
@@ -290,6 +299,7 @@ describe("Manual route with a Canton leg", () => {
       Wormhole.chainAddress("Canton", ALICE)
     );
     expect(receipt.params.normalizedParams.recipient).toBe(ALICE);
+    expect(receipt.params.normalizedParams.sender).toBeUndefined();
 
     // The redeem by another party (an executor) carries the recipient.
     const attested = {
@@ -359,7 +369,89 @@ describe("Manual route with a Canton leg", () => {
     ]);
   });
 
-  it("tracks a transfer out of Canton by the message id of its update, not by Wormholescan's transaction index", async () => {
+  it("tracks a transfer out of Canton by reading its update as the sender party of the receipt", async () => {
+    const req = await request("Canton");
+    const rt = new route(wh);
+    const validated = await rt.validate(req, { amount: "1" });
+    if (!validated.valid) throw validated.error;
+    const params = validated.params as NttRoute.ValidatedParams;
+    const messageId = {
+      chain: "Canton",
+      emitter: { toString: () => CANTON_TRANSCEIVER },
+      sequence: 7n,
+    };
+    const txid = "1220" + "ef".repeat(32);
+    const source = fakeNtt({ messageId });
+    const getProtocol = jest
+      .spyOn(canton, "getProtocol")
+      .mockImplementation(source.getProtocol as never);
+    // The generic read has no reading party: it needs a token that reads as any party.
+    const parse = jest.spyOn(canton, "parseTransaction");
+    const getVaa = jest
+      .spyOn(wh, "getVaa")
+      .mockResolvedValue(attestedVaa("Canton"));
+    jest
+      .spyOn(sepolia, "getProtocol")
+      .mockImplementation(fakeNtt().getProtocol as never);
+    const receipt = {
+      from: "Canton",
+      to: "Sepolia",
+      state: TransferState.SourceInitiated,
+      originTxs: [{ chain: "Canton", txid }],
+      params: {
+        ...params,
+        normalizedParams: { ...params.normalizedParams, sender: ALICE },
+      },
+    } as unknown as NttRoute.ManualTransferReceipt;
+    const first = await rt.track(receipt).next();
+    expect(first.value?.state).toBe(TransferState.Attested);
+    expect(source.calls).toEqual([
+      { method: "getMessageId", args: [txid, ALICE] },
+    ]);
+    expect(getProtocol).toHaveBeenCalledWith("Ntt", {
+      ntt: params.normalizedParams.sourceContracts,
+    });
+    expect(parse).not.toHaveBeenCalled();
+    expect(getVaa).toHaveBeenCalledWith(
+      messageId,
+      "Ntt:WormholeTransfer",
+      undefined
+    );
+  });
+
+  it("resume keeps the Canton settings and the decimals of a Canton destination", async () => {
+    const rt = new route(wh);
+    const vaa = {
+      emitterChain: "Sepolia",
+      emitterAddress: toUniversal("Sepolia", SEPOLIA_TRANSCEIVER),
+      sequence: 7n,
+      payload: {
+        sourceNttManager: toUniversal("Sepolia", SEPOLIA_MANAGER),
+        nttManagerPayload: {
+          payload: {
+            recipientChain: "Canton",
+            trimmedAmount: { amount: 100_000_000n, decimals: 8 },
+            sourceToken: toUniversal("Sepolia", SEPOLIA_TOKEN),
+          },
+        },
+      },
+    };
+    jest.spyOn(wh, "getVaa").mockResolvedValue(vaa as never);
+    const receipt = await rt.resume({ chain: "Sepolia", txid: "0x01" });
+    expect(receipt.to).toBe("Canton");
+    expect(receipt.state).toBe(TransferState.Attested);
+    // Without the Canton settings the destination Ntt cannot be built, so the transfer could
+    // be neither tracked nor redeemed.
+    expect(receipt.params.normalizedParams.destinationContracts).toMatchObject({
+      token: CANTON_TOKEN,
+      manager: CANTON_MANAGER,
+      tokenDecimals: 8,
+      transceiver: { wormhole: CANTON_TRANSCEIVER },
+      canton: CANTON_SETTINGS,
+    });
+  });
+
+  it("without a sender in the receipt, tracks a transfer out of Canton through the core's parseTransaction", async () => {
     const req = await request("Canton");
     const rt = new route(wh);
     const validated = await rt.validate(req, { amount: "1" });
