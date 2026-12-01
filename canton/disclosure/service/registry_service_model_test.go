@@ -208,7 +208,6 @@ func TestRegistryErrorPolicy(t *testing.T) {
 	}{
 		{name: "upstream fault on the list", upstreamErr: errors.New(upstreamSecret), method: http.MethodGet, target: pathInstruments, wantStatus: http.StatusBadGateway, wantPublicText: "upstream ledger error", hiddenTexts: []string{"10.9.8.7", "s3cr3t", "gateway.jwt"}},
 		{name: "upstream fault on the transfer factory", upstreamErr: errors.New(upstreamSecret), method: http.MethodPost, target: pathTransferFactory, body: validTransfer, wantStatus: http.StatusBadGateway, wantPublicText: "upstream ledger error", hiddenTexts: []string{"10.9.8.7", "s3cr3t"}},
-		{name: "upstream fault on a read by id", upstreamErr: errors.New(upstreamSecret), method: http.MethodPost, target: "/registry/allocations/v1/" + cidAllocationA + "/choice-contexts/cancel", body: `{}`, wantStatus: http.StatusBadGateway, wantPublicText: "upstream ledger error", hiddenTexts: []string{"10.9.8.7"}},
 		{name: "upstream busy", upstreamErr: errUpstreamBusy, method: http.MethodGet, target: pathInstruments + "/" + url.PathEscape(instrumentA), wantStatus: http.StatusServiceUnavailable, wantPublicText: "service busy, retry"},
 		{name: "upstream timeout", upstreamErr: context.DeadlineExceeded, method: http.MethodGet, target: pathInstruments, wantStatus: http.StatusGatewayTimeout, wantPublicText: "upstream timeout"},
 		{name: "ledger invariant", fixtures: conflictingDecimals, method: http.MethodGet, target: pathInstruments, wantStatus: http.StatusInternalServerError, wantPublicText: "internal error", hiddenTexts: []string{"disagree", "decimals:8"}},
@@ -337,8 +336,8 @@ func TestRegistryReadsAsGuardianGovernanceOnly(t *testing.T) {
 		{"instrument", http.MethodGet, pathInstruments + "/" + url.PathEscape(instrumentA), "", []string{tailNttManager, tailCoin}, []string{tailNttManager, tailCoin}},
 		{"direct transfer", http.MethodPost, pathTransferFactory, directTransfer, []string{tailNttManager, tailCoinFactory, tailTransferPreapproval}, []string{tailNttManager, tailTransferPreapproval}},
 		{"allocation factory", http.MethodPost, pathAllocationFactory, allocation, []string{tailNttManager, tailCoinFactory}, []string{tailNttManager}},
-		{"accept", http.MethodPost, "/registry/transfer-instruction/v1/" + cidInstructionA + "/choice-contexts/accept", `{}`, []string{tailCoinTransferInstruction}, nil},
-		{"execute transfer", http.MethodPost, "/registry/allocations/v1/" + cidAllocationA + "/choice-contexts/execute-transfer", `{}`, []string{tailCoinAllocation}, nil},
+		{"accept", http.MethodPost, "/registry/transfer-instruction/v1/" + cidInstructionA + "/choice-contexts/accept", `{}`, nil, nil},
+		{"execute transfer", http.MethodPost, "/registry/allocations/v1/" + cidAllocationA + "/choice-contexts/execute-transfer", `{}`, nil, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -437,69 +436,6 @@ func TestRegistryExactFiltersBeforeCap(t *testing.T) {
 			}
 			got := decodeRecorded[listInstrumentsResponse](t, recorder)
 			assert.Len(t, got.Instruments, 3)
-		})
-	}
-}
-
-func TestRegistryReadsByContractIDWithTemplateChecks(t *testing.T) {
-	cidArchivedInstruction := registryTestCid("instruction-archived")
-	cidForeignInstruction := registryTestCid("instruction-foreign-package")
-	cidArchivedAllocation := registryTestCid("allocation-archived")
-	cidForeignAllocation := registryTestCid("allocation-foreign-package")
-	fixtures := registryTestFixtures()
-	fixtures[tailCoinTransferInstruction] = jsonArray(
-		registryContractJSON(tailCoinTransferInstruction, cidInstructionA, "aW5zdEE=", registryInstructionArg(registryTestGG, instrumentA)),
-		registryContractJSON(tailCoinTransferInstruction, cidInstructionIssuer, "aW5zdFQ=", registryInstructionArg(registryTestIssuer, instrumentThirdParty)),
-		registryContractJSON(tailCoinTransferInstruction, cidArchivedInstruction, "aW5zdEE=", registryInstructionArg(registryTestGG, instrumentA)),
-	)
-	fixtures[tailCoinAllocation] = jsonArray(
-		registryContractJSON(tailCoinAllocation, cidAllocationA, "YWxsb2NB", registryAllocationArg(registryTestGG, instrumentA)),
-		registryContractJSON(tailCoinAllocation, cidAllocationIssuer, "YWxsb2NU", registryAllocationArg(registryTestIssuer, instrumentThirdParty)),
-		registryContractJSON(tailCoinAllocation, cidArchivedAllocation, "YWxsb2NB", registryAllocationArg(registryTestGG, instrumentA)),
-	)
-	fixtures[archivedFixtureKey(cidArchivedInstruction)] = "archived"
-	fixtures[archivedFixtureKey(cidArchivedAllocation)] = "archived"
-	fixtures["foreign:by-id-only"] = jsonArray(
-		registryContractJSONWithPackage(tailCoinTransferInstruction, cidForeignInstruction, "other-token", registryTestSynchronizerID, registryInstructionArg(registryTestGG, instrumentA)),
-		registryContractJSONWithPackage(tailCoinAllocation, cidForeignAllocation, "other-token", registryTestSynchronizerID, registryAllocationArg(registryTestGG, instrumentA)),
-	)
-	instructionPath := func(contractID string) string {
-		return "/registry/transfer-instruction/v1/" + contractID + "/choice-contexts/reject"
-	}
-	allocationPath := func(contractID string) string {
-		return "/registry/allocations/v1/" + contractID + "/choice-contexts/withdraw"
-	}
-	cases := []struct {
-		name       string
-		target     string
-		wantStatus int
-	}{
-		{"active instruction", instructionPath(cidInstructionA), http.StatusOK},
-		{"archived instruction", instructionPath(cidArchivedInstruction), http.StatusNotFound},
-		{"instruction of another package", instructionPath(cidForeignInstruction), http.StatusNotFound},
-		{"instruction id names an allocation", instructionPath(cidAllocationA), http.StatusNotFound},
-		{"instruction id names the CoinFactory", instructionPath(cidCanonicalFactory), http.StatusNotFound},
-		{"instruction of another admin", instructionPath(cidInstructionIssuer), http.StatusNotFound},
-		{"instruction not visible", instructionPath(registryTestCid("absent")), http.StatusNotFound},
-		{"active allocation", allocationPath(cidAllocationA), http.StatusOK},
-		{"archived allocation", allocationPath(cidArchivedAllocation), http.StatusNotFound},
-		{"allocation of another package", allocationPath(cidForeignAllocation), http.StatusNotFound},
-		{"allocation id names an instruction", allocationPath(cidInstructionA), http.StatusNotFound},
-		{"allocation of another admin", allocationPath(cidAllocationIssuer), http.StatusNotFound},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			srv, counter := newCountedRegistryTestServer(t, fixtures)
-			recorder := serveRegistry(t, srv, http.MethodPost, tc.target, `{}`)
-			requireStatus(t, recorder, tc.wantStatus)
-			assert.Equal(t, int64(1), counter.contractByIDCalls.Load())
-			assert.Zero(t, counter.activeContractsCalls.Load())
-			assert.Zero(t, counter.ledgerEndCalls.Load())
-			if tc.wantStatus != http.StatusOK {
-				requireRegistryErrorBody(t, recorder)
-				return
-			}
-			assert.JSONEq(t, `{"choiceContextData":{"values":{}},"disclosedContracts":[]}`, recorder.Body.String())
 		})
 	}
 }

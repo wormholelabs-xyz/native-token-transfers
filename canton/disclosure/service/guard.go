@@ -56,6 +56,10 @@ const (
 	maxNegativeCacheEntries = maxCacheEntries / 4
 )
 
+// maxInflightFetches caps the cache's live flights. Each live flight has a waiter, and each waiter
+// is an inbound request or the one readiness check, so a full map is a service bug.
+const maxInflightFetches = maxConcurrentInboundRequests + 1
+
 // ---------------------------------------------------------------------------
 // Concurrency bound
 // ---------------------------------------------------------------------------
