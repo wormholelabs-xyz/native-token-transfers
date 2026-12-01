@@ -697,9 +697,11 @@ func (srv *server) assembleTransferFactory(ctx context.Context, registry *regist
 // handleTransferInstructionChoiceContext serves accept, reject and withdraw for a
 // CoinTransferInstruction. The choice bodies (CoinTransfer.daml:77-88) only create Coins, and
 // each controller is a stakeholder: the context is empty.
+//
+// SECURITY: the reply is the same for every well-formed id. A read as gg would show a caller
+// whether a private contract is active. The ledger checks the contract at exercise time.
 func (srv *server) handleTransferInstructionChoiceContext(w http.ResponseWriter, r *http.Request) {
-	registry, ok := srv.beginRegistryRequest(w, r)
-	if !ok {
+	if _, ok := srv.beginRegistryRequest(w, r); !ok {
 		return
 	}
 	choice := r.PathValue("choice")
@@ -707,24 +709,13 @@ func (srv *server) handleTransferInstructionChoiceContext(w http.ResponseWriter,
 		srv.writeRegistryError(w, r, newFlowError(http.StatusNotFound, "unknown transfer instruction choice %q", truncateForError(choice)))
 		return
 	}
-	instructionID, err := parseContractIDText("transferInstructionId", r.PathValue("transferInstructionId"))
-	if err != nil {
+	if _, err := parseContractIDText("transferInstructionId", r.PathValue("transferInstructionId")); err != nil {
 		srv.writeRegistryError(w, r, err)
 		return
 	}
 	var request getChoiceContextRequest
 	if err := decodeRegistryRequestObject(w, r, &request); err != nil {
 		srv.writeRegistryError(w, r, err)
-		return
-	}
-	instruction, err := fetchRegistryContractByID[daCoinTransferInstruction](r.Context(), srv, registry, tailCoinTransferInstruction, instructionID)
-	if err != nil {
-		srv.writeRegistryError(w, r, err)
-		return
-	}
-	if instruction.value.InstrumentId.Admin != registry.adminParty {
-		srv.logger.Printf("disclosure-service: registry: 404 for CoinTransferInstruction %q: instrument admin %q", string(instructionID), string(instruction.value.InstrumentId.Admin))
-		srv.writeRegistryError(w, r, registryContractNotFound(tailCoinTransferInstruction))
 		return
 	}
 	choiceContext := emptyChoiceContext()
@@ -780,9 +771,11 @@ func (srv *server) handleAllocationFactory(w http.ResponseWriter, r *http.Reques
 // handleAllocationChoiceContext serves execute-transfer, withdraw and cancel for a CoinAllocation.
 // The choice bodies (CoinAllocation.daml:22-36) only create Coins, and each controller is a
 // stakeholder: the context is empty.
+//
+// SECURITY: the reply is the same for every well-formed id. A read as gg would show a caller
+// whether a private contract is active. The ledger checks the contract at exercise time.
 func (srv *server) handleAllocationChoiceContext(w http.ResponseWriter, r *http.Request) {
-	registry, ok := srv.beginRegistryRequest(w, r)
-	if !ok {
+	if _, ok := srv.beginRegistryRequest(w, r); !ok {
 		return
 	}
 	choice := r.PathValue("choice")
@@ -790,24 +783,13 @@ func (srv *server) handleAllocationChoiceContext(w http.ResponseWriter, r *http.
 		srv.writeRegistryError(w, r, newFlowError(http.StatusNotFound, "unknown allocation choice %q", truncateForError(choice)))
 		return
 	}
-	allocationID, err := parseContractIDText("allocationId", r.PathValue("allocationId"))
-	if err != nil {
+	if _, err := parseContractIDText("allocationId", r.PathValue("allocationId")); err != nil {
 		srv.writeRegistryError(w, r, err)
 		return
 	}
 	var request getChoiceContextRequest
 	if err := decodeRegistryRequestObject(w, r, &request); err != nil {
 		srv.writeRegistryError(w, r, err)
-		return
-	}
-	allocation, err := fetchRegistryContractByID[daCoinAllocation](r.Context(), srv, registry, tailCoinAllocation, allocationID)
-	if err != nil {
-		srv.writeRegistryError(w, r, err)
-		return
-	}
-	if allocation.value.Allocation.TransferLeg.InstrumentId.Admin != registry.adminParty {
-		srv.logger.Printf("disclosure-service: registry: 404 for CoinAllocation %q: instrument admin %q", string(allocationID), string(allocation.value.Allocation.TransferLeg.InstrumentId.Admin))
-		srv.writeRegistryError(w, r, registryContractNotFound(tailCoinAllocation))
 		return
 	}
 	choiceContext := emptyChoiceContext()

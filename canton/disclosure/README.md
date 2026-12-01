@@ -366,6 +366,12 @@ The cache key holds the parameter values of the request: `manager`,
   wait 2 s and get 503.
 - The cache holds 512 entries. Many new values push out the useful entries.
 
+Callers of one key share one upstream read. When the last caller stops
+waiting, the service cancels the read. Each read in progress thus has a
+caller: an inbound request or the readiness check. The cache permits 65
+reads in progress. Above this cap, the request gets 503 and the service
+writes a log line.
+
 The service keeps a read by contract ID that finds no contract for 1 s or
 less. These entries use 128 of the 512 entries or fewer. When 128 are in
 use, the service does not keep the next one.
@@ -404,9 +410,8 @@ The service reads each template as one role only:
 | `--guardian-governance-party` | `gg` (`guardianGovernance`) | `NttManager`, `LockedLedger`, `CoreState`, `Emitter`, `ReplayNode`, `NttGovernance`, `EmitterRegistry`, `ReplayRootRegistry`, `CoinFactory`, `DepositPreapproval`, `AdminTransferProposal`, `TransferPreapproval` |
 | `--ntt-custody-party`         | `nttCustody`                | The custody pots, and `TransferPreapproval`                                                                                                                                                                       |
 
-The registry API reads `NttManager`, `CoinFactory`, `Coin`,
-`TransferPreapproval`, `CoinTransferInstruction` and `CoinAllocation` as `gg`
-only. `gg` is a stakeholder of each of these templates.
+The registry API reads `NttManager`, `CoinFactory`, `Coin` and
+`TransferPreapproval` as `gg` only. `gg` is a stakeholder of each of these templates.
 
 The two parties must be different. `gg` signs `ReplayRootRegistry` (core
 0.9.0), so the service serves the `register` flow with the `gg` reader. The
@@ -677,10 +682,9 @@ The registry API uses the same read rules as the flow routes:
 - It reads the receiver `TransferPreapproval` with exact filters on `owner`,
   `instrumentId.admin` and `instrumentId.id`. The cap is 8 matches. Above
   the cap, the transfer is an `offer`.
-- It reads the committed `CoinFactory`, a `CoinTransferInstruction` and a
-  `CoinAllocation` by contract ID.
+- It reads the committed `CoinFactory` by contract ID.
 - It checks the package name and the template of each contract that it
-  reads. A contract ID of a different template or package gets 404.
+  reads.
 - All contracts of one choice context are on one synchronizer.
 - `GET /registry/metadata/v1/instruments/{instrumentId}` returns 404 for an
   instrument with no entry in the instruments file, before an upstream call.
@@ -774,8 +778,9 @@ The wallet gives `choiceContextData` as `extraArgs.context` of the choice.
 The choices on a `CoinTransferInstruction` and a `CoinAllocation` only create
 `Coin` contracts. Each controller is a stakeholder of the contract
 (`CoinTransfer.daml:63-64`, `CoinAllocation.daml:16-17`). Thus these contexts
-are empty. The service makes sure that the contract exists and that `gg`
-administers its instrument.
+are empty. The service gives the same empty context for each hex contract ID
+and reads no contract. Thus the reply shows no ledger state of the contract.
+The ledger checks the contract when the wallet exercises the choice.
 
 ### Errors
 
@@ -787,7 +792,7 @@ the detail for that request ID. The response does not contain upstream text.
 | Status        | Cause                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 400           | The query has a repeated parameter, an unknown parameter, or a parameter of the wrong type. `pageToken` is not a `nextPageToken` of this service. The body is not a JSON object, or it is larger than 64 KiB. A field has the wrong type, or a required field is missing. The value of `expectedAdmin`, `instrumentId.admin`, `sender`, or `receiver` is not a party id `<hint>::1220<64 lowercase hex>`. `expectedAdmin` is not `instrumentId.admin`. A contract ID is not hex. The amount is not a positive `Decimal`. |
-| 404           | The instrument is not in the instrument set. The instrument admin is not `gg`. The contract ID is not an active `CoinTransferInstruction` or `CoinAllocation` of `token-cip0056` for a `gg` instrument. The registry API is off.                                                                                                                                                                                                                                                                                         |
+| 404           | The instrument is not in the instrument set. The instrument admin is not `gg`. The choice name is not a choice of the template. The registry API is off.                                                                                                                                                                                                                                                                                                                                                                 |
 | 414           | The query string is larger than 1024 bytes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | 500           | The ledger data breaks an invariant, for example two `tokenDecimals` values for one instrument, or a choice context on two synchronizers.                                                                                                                                                                                                                                                                                                                                                                                |
 | 502, 503, 504 | The upstream participant failed, a read passed a bound, the service shed the load, or the upstream timed out.                                                                                                                                                                                                                                                                                                                                                                                                            |

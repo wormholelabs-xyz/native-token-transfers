@@ -12,18 +12,16 @@ import (
 
 // registryTemplateByTail is the package-qualified name of each template the registry API reads.
 var registryTemplateByTail = map[string]string{
-	tailNttManager:              "#ntt:Wormhole.Ntt.Manager:NttManager",
-	tailCoinFactory:             "#token-cip0056:Token.CIP0056.CoinFactory:CoinFactory",
-	tailCoin:                    "#token-cip0056:Token.CIP0056.Coin:Coin",
-	tailTransferPreapproval:     "#token-cip0056:Token.CIP0056.CoinTransfer:TransferPreapproval",
-	tailCoinTransferInstruction: "#token-cip0056:Token.CIP0056.CoinTransfer:CoinTransferInstruction",
-	tailCoinAllocation:          "#token-cip0056:Token.CIP0056.CoinAllocation:CoinAllocation",
+	tailNttManager:          "#ntt:Wormhole.Ntt.Manager:NttManager",
+	tailCoinFactory:         "#token-cip0056:Token.CIP0056.CoinFactory:CoinFactory",
+	tailCoin:                "#token-cip0056:Token.CIP0056.Coin:Coin",
+	tailTransferPreapproval: "#token-cip0056:Token.CIP0056.CoinTransfer:TransferPreapproval",
 }
 
 // registryReaderParties is the only reader party of every registry read: the registry admin.
 //
-// SECURITY: gg is a stakeholder of each registry template (NttManager, CoinFactory, Coin,
-// CoinTransferInstruction, CoinAllocation as signatory; TransferPreapproval as observer).
+// SECURITY: gg is a stakeholder of each registry template (NttManager, CoinFactory, Coin as
+// signatory; TransferPreapproval as observer).
 func (srv *server) registryReaderParties(registry *registryConfig) []partyID {
 	guardianGovernance := srv.opts.readerParties.guardianGovernance
 	if guardianGovernance == "" {
