@@ -167,7 +167,14 @@ registerManagerAs env admin coSigners instrumentId tokenConfig factory =
 registerManagerAttempt
   : RedTeamEnv -> Party -> [Party] -> InstrumentId -> NttTokenConfig -> NttFactory
   -> Script (Either SubmitError (ContractId NttManager))
-registerManagerAttempt env admin coSigners instrumentId tokenConfig factory = do
+registerManagerAttempt env admin coSigners instrumentId tokenConfig factory =
+  registerManagerAttemptWithDecimals env admin coSigners instrumentId tokenConfig factory 8
+
+-- | 'registerManagerAttempt' for a token of @tokenDecimals@ decimals.
+registerManagerAttemptWithDecimals
+  : RedTeamEnv -> Party -> [Party] -> InstrumentId -> NttTokenConfig -> NttFactory -> Int
+  -> Script (Either SubmitError (ContractId NttManager))
+registerManagerAttemptWithDecimals env admin coSigners instrumentId tokenConfig factory tokenDecimals = do
   [(govCid, _)] <- query @NttGovernance env.gg
   (emitterRegistryCid, _, replayRootRegistryCid, _) <- coreRegistries env.gg
   (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg govCid instrumentId admin
@@ -181,7 +188,7 @@ registerManagerAttempt env admin coSigners instrumentId tokenConfig factory = do
       instrumentId
       instrumentNonce = 0
       tokenConfig
-      tokenDecimals = 8
+      tokenDecimals
       factory
       coreStateCid = env.coreStateCid
       consistencyLevel = 0
@@ -380,7 +387,7 @@ signInboundTransfer key inbound = signVaa key VaaSpec with
       sender = bytes32FromTail "01"
       payload = encodeNativeTokenTransfer NativeTokenTransfer with
         decimals = inbound.wireDecimals
-        amount = inbound.wireAmount
+        amount = intToDecimal inbound.wireAmount
         sourceToken = bytes32FromTail "dd"
         recipientAddress = partyAddressFor inbound.recipient
         recipientChain = inbound.recipientChain
@@ -651,11 +658,11 @@ testRedTeamInboundEdgeCasesRejected = do
         release (base 1 1000) with recipientChain = 99
     , AttackCase "zero amount" "zero at this token's decimals" $
         release (base 2 0)
-    , AttackCase "dust below the local decimals" "zero at this token's decimals" $
+    , AttackCase "wire decimals 10 above the trimmed maximum" "wire decimals above 8" $
         release (base 3 5) with wireDecimals = 10
-    , AttackCase "wire decimals overflow" "ArithmeticError" $
+    , AttackCase "wire decimals above 8" "wire decimals above 8" $
         release (base 4 1) with wireDecimals = 255
-    , AttackCase "max wire amount at zero decimals" "ArithmeticError" $
+    , AttackCase "max Int wire amount at zero decimals" "exceeds this deployment's locked balance" $
         release (base 5 9223372036854775807) with wireDecimals = 0
     , AttackCase "emitter is not the peer transceiver" "not the configured peer transceiver" $
         release (base 6 1000) with emitterAddress = bytes32FromTail "c1"
@@ -676,7 +683,7 @@ testRedTeamInboundEdgeCasesRejected = do
         mintAttempt env mintC (inboundCallBy env relayer mallory) vaaBytes
     , AttackCase "mint with a zero amount" "zero at this token's decimals" $
         mint (inboundTransferTo managerC.managerAddress bob 13 0)
-    , AttackCase "mint with wire decimals overflow" "ArithmeticError" $
+    , AttackCase "mint with wire decimals above 8" "wire decimals above 8" $
         mint (inboundTransferTo managerC.managerAddress bob 14 1) with wireDecimals = 255
     ]
   (_, ledger) <- ledgerOf env managerA.managerAddress
@@ -1168,7 +1175,7 @@ testRedTeamQuorumCustodyRegistryCannotUseGovernanceAuthority = do
           sender = bytes32FromTail "01"
           payload = encodeNativeTokenTransfer NativeTokenTransfer with
             decimals = 8
-            amount = 1000000000000000
+            amount = 1000000000000000.0
             sourceToken = victim.tokenAddress
             recipientAddress = bytes32FromTail "ee"
             recipientChain = peerChainId
