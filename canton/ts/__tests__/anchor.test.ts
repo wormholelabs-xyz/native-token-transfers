@@ -1,4 +1,4 @@
-import { CORE_PACKAGE_ID_0_12_3 } from "@wormhole-foundation/sdk-canton";
+import { CORE_PACKAGE_ID } from "@wormhole-foundation/sdk-canton";
 import type { NttAnchorPolicy, NttFlow } from "../src/index.js";
 import {
   NTT_PACKAGE_ID_0_7_0,
@@ -18,7 +18,7 @@ function policyOf(deployment: "burning" | "locking"): NttAnchorPolicy {
     managerAddress: SETUP[deployment].managerAddress,
     reserveCustodian: SETUP[deployment].reserveCustodian,
     nttPackageIds: [NTT_PACKAGE_ID_0_7_0],
-    corePackageIds: [CORE_PACKAGE_ID_0_12_3],
+    corePackageIds: [CORE_PACKAGE_ID],
     instrument: {
       admin: SETUP[deployment].instrumentAdmin,
       id: SETUP[deployment].instrumentId,
@@ -112,7 +112,7 @@ describe("layer 1: pinned package ids", () => {
         ...policyOf("burning"),
         nttPackageIds: ["ab".repeat(32)],
       })
-    ).toThrow(/layer 1: NttManager .* has package 43e1b206.*; pinned: abab/);
+    ).toThrow(/layer 1: NttManager .* has package 6e79a59d.*; pinned: abab/);
   });
 
   it("refuses a core contract of another core package", () => {
@@ -121,7 +121,7 @@ describe("layer 1: pinned package ids", () => {
         ...policyOf("burning"),
         corePackageIds: ["cd".repeat(32)],
       })
-    ).toThrow(/layer 1: transceiver Emitter .* has package 32abbcd2/);
+    ).toThrow(/layer 1: transceiver Emitter .* has package c927dd91/);
   });
 });
 

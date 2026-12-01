@@ -76,14 +76,14 @@ The root `package.json` has an `overrides` entry and a `devDependencies` entry f
 
 | Item                   | `sdk-canton`                                                                               | `sdk-canton-core`                                                                          |
 | ---------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
-| Source repository      | `wormholelabs-xyz/wormhole-sdk-ts`, branch `canton/sdk` (based on tag `6.1.6`)             | The same                                                                                   |
-| Source commit          | `4714c9ac8f2155953897ca585a2035625771c627`                                                 | The same                                                                                   |
+| Source repository      | `wormholelabs-xyz/wormhole-sdk-ts`, branch `canton/sdk-core-0.12.4` (based on tag `6.1.6`) | The same                                                                                   |
+| Source commit          | `9ddf782bd832e165df0e098cdff235a98f74eb6e`                                                 | The same                                                                                   |
 | Source directory       | `platforms/canton`                                                                         | `platforms/canton/protocols/core`                                                          |
 | Packed version         | `6.1.6`                                                                                    | `6.1.6`                                                                                    |
-| Committed file         | tarball sha256: `463d97336531eb8e2ea67f0abf3e4fd13e3abc44af57c25df6a9602c28124305`         | tarball sha256: `28d9ee7faf7ce680dc23e33f03771f8c4b92e74340d52be4ae9fefb3b6134962`         |
-| Content after `gunzip` | tar sha256: `e0cbd434c362fb2799356ce115bfbcec83a202bdb5de9f4d80e0142d88d9041a`             | tar sha256: `37cbcbfe0f0d601bcd51d4fd69a2451118686fef4710fabb9392039411adb2be`             |
-| SHA-512 (base64)       | `13qdAv0KcWC57eUuElPIZlbQ3PCj1/WMls/Uvurc/coB2y1fFNkIzLgZnplcV5Qhf+VNVa7lEKKlOQCBVHio9A==` | `SoEP8viR+lgMOBomjIYSI71sN51i4hCuyD3xVFIpU/3C3YDYe//Bf6EtPovQlWFh/c/5loNgxBtQJafY7STYjw==` |
-| Build tools            | Node.js 26.13.1, npm 12.2.3                                                                | The same                                                                                   |
+| Committed file         | tarball sha256: `b8c7dd9f4c9d3db65ebde5dd214292ee8a17c1505ebaeb2e393db58769843338`         | tarball sha256: `931d0c2ce98066d4f441de8ec1a03b124a10395912eb5358452b3b7d5a14e815`         |
+| Content after `gunzip` | tar sha256: `4b68022a6157c947a87a0b7da48652f024ca36f6daf784710a74566151b5a717`             | tar sha256: `a2a50376c8baf1175ec166e93c8529cb6cd0f2970fc7e67e46d7d737f50d37b2`             |
+| SHA-512 (base64)       | `yBirAAZy1Ic6beyJ84UQtC80Cwdh6HZ7mD5xoy2k6FVeOWjUoPM88nbvp06sli/q2yf8wUlog/ANWj6TGFipJg==` | `PQZg4Md0iCz2yJ0Gn8tVJcsKd9m/pItXdFofUzXJ5kYFYjXZ9M1IAcM/xYNDwFPTFl+8fstJ1IvmQDbJkLq+Qg==` |
+| Build tools            | Node.js 24.22.1, npm 11.19.1                                                               | The same                                                                                   |
 
 Each package has no `install`, `preinstall`, `postinstall` or `prepare` script.
 The source commit is on a branch that is not merged. The `Vendor provenance` workflow checks their sha256 against this table. It does not rebuild these two tarballs.
@@ -92,9 +92,13 @@ The source commit is on a branch that is not merged. The `Vendor provenance` wor
 
 Do these steps in a temporary directory outside this repository.
 
-1. Clone the source repository and check out the source commit. Run `npm ci`.
-2. Run `npm run build` at the repository root.
-3. For each package, copy `package.json` and `dist` from its source directory to an empty directory.
-4. In each copied `package.json`, replace each `"1.20.0"` with `"6.1.6"`. This sets the package version and the versions of the SDK dependencies.
-5. Run `npm pack` in each directory.
-6. Compare the sha256 of each tarball with the table.
+1. Clone the source repository and check out the source commit.
+2. Audit the lockfile: `npm audit --omit=dev`.
+3. Install from the lockfile, without lifecycle scripts: `npm ci --ignore-scripts`.
+4. Check the registry signatures: `npm audit signatures`.
+5. Run `npm run build` at the repository root.
+6. Test each package: `npm test -w platforms/canton` and `npm test -w platforms/canton/protocols/core`.
+7. For each package, copy `package.json` and `dist` from its source directory to an empty directory.
+8. In each copied `package.json`, replace each `"1.20.0"` with `"6.1.6"`. This sets the package version and the versions of the SDK dependencies.
+9. Run `npm pack` in each directory.
+10. Compare the sha256 of each tarball with the table.
