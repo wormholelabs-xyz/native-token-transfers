@@ -22,4 +22,5 @@ export * from "./constants.js";
 export * from "./flowSource.js";
 export * from "./ntt.js";
 export * from "./nttContracts.js";
+export * from "./redeemRejection.js";
 export * from "./transceiver.js";

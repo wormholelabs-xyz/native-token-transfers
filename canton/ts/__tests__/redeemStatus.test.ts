@@ -233,11 +233,17 @@ describe("redeemRejectionProvesDigestConsumed", () => {
       )
     ).toBe(true);
     expect(
-      burning.redeemRejectionProvesDigestConsumed(
+      nttOf("locking").redeemRejectionProvesDigestConsumed(
         replayRejection(),
         RELEASE_VAA
       )
     ).toBe(false);
+    expect(() =>
+      burning.redeemRejectionProvesDigestConsumed(
+        replayRejection(),
+        RELEASE_VAA
+      )
+    ).toThrow(/The VAA is for manager/);
     const otherCore = nttOf("burning", {
       canton: { corePackageIds: { current: "0badc0de".repeat(8) } },
     });

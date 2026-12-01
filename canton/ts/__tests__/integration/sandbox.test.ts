@@ -355,6 +355,9 @@ else
         .catch((err: Error) => err);
       expect(duplicate).toBeInstanceOf(CantonLedgerError);
       expect((duplicate as CantonLedgerError).code).toBe("DUPLICATE_COMMAND");
+      expect(burning.redeemRejectionProvesDigestConsumed(duplicate, vaa)).toBe(
+        true
+      );
       named["mintDuplicateError"] = (duplicate as CantonLedgerError).body.slice(
         0,
         2000
@@ -378,6 +381,9 @@ else
         .signAndSend(byOther)
         .catch((err: Error) => err);
       expect(replay).toBeInstanceOf(CantonLedgerError);
+      expect(burning.redeemRejectionProvesDigestConsumed(replay, vaa)).toBe(
+        true
+      );
       named["mintReplayError"] = (replay as CantonLedgerError).body.slice(
         0,
         2000
@@ -467,6 +473,45 @@ else
       await signer.signAndSend(txs);
       expect((await balance(setup.locking)) - before).toBe(5_000_000_000n);
       redeemedRelease = vaa;
+    });
+
+    it("submits the replay of a Release when the served ReplayNode records the digest, and the ledger refuses it", async () => {
+      // The LockedLedger may no longer cover the release; the served node records the digest, so the SDK
+      // submits and the ledger gives the answer, which proves the digest consumed.
+      if (!redeemedRelease) throw new Error("the Release test did not run");
+      await sleep(FLOW_CACHE_MS);
+      const before = await balance(setup.locking);
+      const otherSigner = new CantonLocalSigner("Canton", ledger, setup.other, {
+        userId: USER_ID,
+      });
+      const byOther = await collect(
+        locking.redeem(
+          [redeemedRelease],
+          new CantonAddress(setup.other) as never,
+          {
+            recipient: setup.user,
+          }
+        )
+      );
+      const replay = await otherSigner
+        .signAndSend(byOther)
+        .catch((err: Error) => err);
+      expect(replay).toBeInstanceOf(CantonLedgerError);
+      expect(
+        locking.redeemRejectionProvesDigestConsumed(replay, redeemedRelease)
+      ).toBe(true);
+      named["releaseReplayError"] = (replay as CantonLedgerError).body.slice(
+        0,
+        2000
+      );
+      // Another rejection of the same command is not proof.
+      expect(
+        locking.redeemRejectionProvesDigestConsumed(
+          new CantonLedgerError("POST", "/v2/commands", 400, "{}", {} as never),
+          redeemedRelease
+        )
+      ).toBe(false);
+      expect(await balance(setup.locking)).toBe(before);
     });
 
     it("refuses a redeem to a recipient without a preapproval, before anything is submitted", async () => {
