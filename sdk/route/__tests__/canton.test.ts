@@ -498,39 +498,26 @@ describe("Manual route with a Canton leg", () => {
     );
   });
 
-  it("without tokenDecimals in the config, the quote and initiate read the manager's", async () => {
-    const plain = wormholeWith(CantonPlatform);
+  it("refuses a config whose Canton leg has no tokenDecimals, before any network read", async () => {
     const unconfigured = nttManualRoute(config());
-    const req = await request("Canton", plain);
-    const rt = new unconfigured(plain);
-    const validated = await rt.validate(req, { amount: "1" });
-    if (!validated.valid) throw validated.error;
-    const source = fakeNtt({ tokenDecimals: 8 });
+    const req = await request("Canton");
+    const rt = new unconfigured(wh);
+    const source = fakeNtt();
     jest
       .spyOn(req.fromChain, "getProtocol")
       .mockImplementation(source.getProtocol as never);
-    jest
-      .spyOn(req.toChain, "getProtocol")
-      .mockImplementation(fakeNtt().getProtocol as never);
-    const quote = await rt.quote(req, validated.params);
-    expect(quote.success).toBe(false);
-    expect((quote as { error: Error }).error.message).toMatch(
-      /has 8 decimals, the transfer request 10/
+    const validated = await rt.validate(req, { amount: "1" });
+    expect(validated.valid).toBe(false);
+    expect((validated as { error: Error }).error.message).toMatch(
+      /The Canton source NTT config has no tokenDecimals; set it to the NttManager's tokenDecimals/
     );
-    // initiate checks again, so a stale quote cannot send 100 times the amount.
-    const forged = {
-      success: true,
-      params: validated.params,
-    } as never;
-    await expect(
-      rt.initiate(
-        req,
-        fakeSigner("Canton", ALICE).signer,
-        forged,
-        Wormhole.chainAddress("Sepolia", SEPOLIA_RECIPIENT)
-      )
-    ).rejects.toThrow(/has 8 decimals, the transfer request 10/);
-    expect(source.calls).toHaveLength(0);
+    expect(source.contracts).toHaveLength(0);
+  });
+
+  it("accepts a config whose Canton leg has tokenDecimals", async () => {
+    const req = await request("Canton");
+    const validated = await new route(wh).validate(req, { amount: "1" });
+    expect(validated.valid).toBe(true);
   });
 });
 
