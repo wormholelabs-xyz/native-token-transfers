@@ -87,7 +87,7 @@ vecRecipient = parseHexValue "feebcafe000000000000000000000000000000000000000000
 vecNtt : NativeTokenTransfer
 vecNtt = NativeTokenTransfer with
     decimals = 7
-    amount = 1234567
+    amount = 1234567.0
     sourceToken = vecSourceToken
     recipientAddress = vecRecipient
     recipientChain = 2
@@ -276,19 +276,14 @@ testTrimToPeerDecimals = do
   -- 158434): the dust the manager's Transfer rejects.
   assert (untrimToDecimals (trimAmountTo 158434 6 3) 6 /= 158434)
 
--- | The wire amount field is a uint64 (0 .. 2^64-1); Daml's Int is signed 64-bit
--- (max 2^63-1, about 9.2e18). Amounts in [2^63, 2^64) are legal on the wire and
--- producible by an EVM/Solana peer, but decoding one on Canton overflows and
--- aborts the transaction. This is fail-closed (undeliverable, never mis-paid)
--- but a wire-compatibility asymmetry: peers must not send amounts at that scale
--- to a Canton deployment.
+-- | The wire amount field is a uint64 (0 .. 2^64-1). It decodes into 'Decimal', so
+-- amounts in [2^63, 2^64), legal on the wire from an EVM or Solana peer, round-trip.
 testAmountUint64Bound : Script ()
 testAmountUint64Bound = do
-  -- The largest amount Canton can carry; one more would not typecheck as an
-  -- Int literal and larger values decoded off the wire overflow at runtime.
-  let maxInt = 9223372036854775807
-  (trimToWireDecimals maxInt 0).amount === maxInt
-  pure ()
+  let maxWire = vecNtt with amount = 18446744073709551615.0
+  decodeNativeTokenTransfer (encodeNativeTokenTransfer maxWire) === maxWire
+  let aboveInt = vecNtt with amount = 9223372036854775808.0
+  decodeNativeTokenTransfer (encodeNativeTokenTransfer aboveInt) === aboveInt
 
 ----------------------------------------------------------------------
 -- TransceiverRegistration vector (evm/test/payloads/transceiver_registration_1.txt,

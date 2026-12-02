@@ -3,6 +3,8 @@
 -- Depends only on the standard library.
 module Wormhole.Ntt.Amount where
 
+import DA.Numeric (cast, castAndRound)
+
 -- | Wire amount: @amount@ integer units at @decimals@ places, at most 'maxTrimmedDecimals'.
 data TrimmedAmount = TrimmedAmount with
     decimals : Int
@@ -12,6 +14,10 @@ data TrimmedAmount = TrimmedAmount with
 -- | NTT trims amounts to at most this many decimals on the wire.
 maxTrimmedDecimals : Int
 maxTrimmedDecimals = 8
+
+-- | Local token decimals are at most the 10 fractional digits of 'Decimal'.
+maxTokenDecimals : Int
+maxTokenDecimals = 10
 
 -- | @10 ^ places@ for @places >= 0@.
 powerOfTen : Int -> Int
@@ -47,12 +53,35 @@ untrimToDecimals trimmed toDecimals =
 -- | Wire amount as 'Decimal'. Exact for @decimals <= 10@ (Daml 'Decimal' scale);
 -- registration enforces that bound on token decimals.
 trimmedToDecimal : TrimmedAmount -> Decimal
-trimmedToDecimal trimmed = intToDecimal trimmed.amount / intToDecimal (powerOfTen trimmed.decimals)
+trimmedToDecimal trimmed = intToDecimal trimmed.amount / tenToThe trimmed.decimals
 
--- | Inbound wire amount as the local token's 'Decimal', rescaled to @tokenDecimals@
--- first so a release or mint never exceeds the token's precision.
-untrimToDecimal : TrimmedAmount -> Int -> Decimal
-untrimToDecimal trimmed tokenDecimals =
-  trimmedToDecimal TrimmedAmount with
-    decimals = tokenDecimals
-    amount = untrimToDecimals trimmed tokenDecimals
+-- | @10 ^ places@ as 'Decimal', for @places@ in 0..10.
+tenToThe : Int -> Decimal
+tenToThe places
+  | places < 0 || places > maxTokenDecimals = error ("ntt: tenToThe of " <> show places <> " places")
+  | otherwise = intToDecimal (powerOfTen places)
+
+-- | @value@ truncated to @places@ fractional digits. Exact for @value >= 0@,
+-- @value < 10^19@ and @places@ in 0..7, the range 'untrimToDecimal' calls it in.
+floorToScale : Int -> Decimal -> Decimal
+floorToScale places value
+  | places < 0 || places >= maxTrimmedDecimals = error ("ntt: floorToScale to " <> show places <> " places")
+  | value < 0.0 = error "ntt: floorToScale of a negative value"
+  | otherwise =
+      let shifted = value * tenToThe places
+          nearest : Numeric 0 = castAndRound shifted
+          floored = if cast nearest <= shifted then nearest else nearest - 1.0
+      in cast floored / tenToThe places
+
+-- | Inbound wire amount (an integer up to @2^64 - 1@ at @wireDecimals@) as the
+-- local token's 'Decimal', truncated to @tokenDecimals@ so a release or mint never
+-- exceeds the token's precision. Every step stays in 'Decimal'.
+untrimToDecimal : Decimal -> Int -> Int -> Decimal
+untrimToDecimal wireAmount wireDecimals tokenDecimals
+  | wireDecimals < 0 || wireDecimals > maxTrimmedDecimals =
+      error ("ntt: wire decimals " <> show wireDecimals <> " outside 0..8")
+  | tokenDecimals < 0 || tokenDecimals > maxTokenDecimals =
+      error ("ntt: token decimals " <> show tokenDecimals <> " outside 0..10")
+  | wireAmount < 0.0 = error "ntt: negative wire amount"
+  | tokenDecimals >= wireDecimals = wireAmount / tenToThe wireDecimals
+  | otherwise = floorToScale tokenDecimals (wireAmount / tenToThe wireDecimals)

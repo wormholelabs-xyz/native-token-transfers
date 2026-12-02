@@ -917,7 +917,7 @@ template NttManager
             pure ()
         let nativeTransfer = NativeTokenTransfer with
               decimals = trimmed.decimals
-              amount = trimmed.amount
+              amount = intToDecimal trimmed.amount
               sourceToken = tokenAddress
               recipientAddress
               recipientChain
@@ -965,8 +965,7 @@ template NttManager
           (tokenConfig == LockUnlock)
         ledger <- resolveLedger this ledgerCid
         nativeTransfer <- verifyInboundTransfer this executor coreStateCid replayNodeCid vaaBytes recipient
-        let wireAmount = TrimmedAmount with decimals = nativeTransfer.decimals, amount = nativeTransfer.amount
-            releaseAmount = untrimToDecimal wireAmount tokenDecimals
+        let releaseAmount = untrimToDecimal nativeTransfer.amount nativeTransfer.decimals tokenDecimals
         assertMsg "ntt: received amount is zero at this token's decimals"
           (releaseAmount > 0.0)
         assertMsg "ntt: release exceeds this deployment's locked balance"
@@ -1064,8 +1063,7 @@ template NttManager
           (preapproval.owner == recipient)
         assertMsg "ntt: deposit pre-approval is for a different instrument"
           (preapproval.instrumentId == instrumentId)
-        let wireAmount = TrimmedAmount with decimals = nativeTransfer.decimals, amount = nativeTransfer.amount
-            mintAmount = untrimToDecimal wireAmount tokenDecimals
+        let mintAmount = untrimToDecimal nativeTransfer.amount nativeTransfer.decimals tokenDecimals
         assertMsg "ntt: received amount is zero at this token's decimals"
           (mintAmount > 0.0)
         burnMintFactoryCid <- requireBurnMintFactory factory

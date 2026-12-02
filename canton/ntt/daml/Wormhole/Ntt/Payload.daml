@@ -32,6 +32,7 @@ module Wormhole.Ntt.Payload where
 import Splice.Api.Token.HoldingV1 (InstrumentId (..))
 
 import Wormhole.Core.Bytes
+import Wormhole.Ntt.Amount (maxTrimmedDecimals)
 import Wormhole.Ntt.Bytes
 import Wormhole.Ntt.Get
 
@@ -60,8 +61,8 @@ wormholeTransceiverPrefix = parseHexTextOrAbort "9945ff10"
 ----------------------------------------------------------------------
 
 data NativeTokenTransfer = NativeTokenTransfer with
-    decimals          : Int      -- uint8: trimmed-amount decimals
-    amount            : Int      -- uint64: trimmed amount
+    decimals          : Int      -- trimmed-amount decimals, 0..8
+    amount            : Decimal  -- uint64 trimmed amount, an integer in 0 .. 2^64 - 1
     sourceToken       : UniversalAddress
     recipientAddress  : UniversalAddress
     recipientChain    : Int      -- uint16: Wormhole chain id
@@ -72,18 +73,34 @@ encodeNativeTokenTransfer : NativeTokenTransfer -> HexBytes
 encodeNativeTokenTransfer transfer =
   nativeTokenTransferPrefix
     <> intToHexByte transfer.decimals
-    <> intToBytesN transfer.amount 8
+    <> uint64DecimalToBytes transfer.amount
     <> hexBytesOf transfer.sourceToken
     <> hexBytesOf transfer.recipientAddress
     <> intToBytesN transfer.recipientChain 2
     <> (if transfer.additionalPayload == mempty then mempty else encodeLengthPrefixed transfer.additionalPayload)
 
--- | 'Either' form of 'decodeNativeTokenTransfer'.
+-- | Big-endian 8 bytes of an integer 'Decimal' in @0 .. 2^64 - 1@; 'error' otherwise.
+uint64DecimalToBytes : Decimal -> HexBytes
+uint64DecimalToBytes amount
+  | amount < 0.0 || amount > maxUint64 = error ("ntt: wire amount " <> show amount <> " is not a uint64")
+  | otherwise =
+      -- amount / 2^32 is below the next integer by at least 2^-32, so truncate gives the high half.
+      let high = truncate (amount / twoToThe32)
+          low = amount - intToDecimal high * twoToThe32
+      in if low < 0.0 || low >= twoToThe32 || intToDecimal (truncate low) /= low
+           then error ("ntt: wire amount " <> show amount <> " is not an integer")
+           else intToBytesN high 4 <> intToBytesN (truncate low) 4
+
+-- | 'Either' form of 'decodeNativeTokenTransfer'. Wire decimals above
+-- 'maxTrimmedDecimals' abort: every reference manager trims to at most 8.
 getNativeTokenTransfer : Get NativeTokenTransfer
 getNativeTokenTransfer = do
   assertPrefix nativeTokenTransferPrefix
   decimals <- getUint8
-  amount <- getUint64
+  if decimals > maxTrimmedDecimals
+    then abort ("wire decimals above 8: " <> show decimals)
+    else pure ()
+  amount <- getUint64AsDecimal
   sourceToken <- getBytes32As
   recipientAddress <- getBytes32As
   recipientChain <- getUint16

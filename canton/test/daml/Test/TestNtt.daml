@@ -298,7 +298,7 @@ testNttCodec : Script ()
 testNttCodec = do
   let ntt = NativeTokenTransfer with
         decimals = 8
-        amount = 1000000
+        amount = 1000000.0
         sourceToken = bytes32FromTail "dd"
         recipientAddress = bytes32FromTail "ee"
         recipientChain = 72
@@ -324,9 +324,9 @@ testNttCodec = do
   untrimToDecimals trimmedAmount 18 === 1234567890000000000
 
   -- Inbound conversion: exact at matching decimals, truncating below them.
-  untrimToDecimal (TrimmedAmount with decimals = 8, amount = 1000000) 8 === 0.01
-  untrimToDecimal (TrimmedAmount with decimals = 8, amount = 123) 6 === 0.000001
-  untrimToDecimal (TrimmedAmount with decimals = 8, amount = 99) 6 === 0.0
+  untrimToDecimal 1000000.0 8 8 === 0.01
+  untrimToDecimal 123.0 8 6 === 0.000001
+  untrimToDecimal 99.0 8 6 === 0.0
   pure ()
 
 -- | Pins the party-address formula against fixed text; the CLI's
