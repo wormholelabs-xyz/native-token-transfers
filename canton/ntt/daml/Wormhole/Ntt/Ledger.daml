@@ -14,18 +14,35 @@
 -- is an observer (visibility only, no authority); 'Wormhole.Ntt.Manager.TransferAdmin'
 -- swaps it via 'SetAdmin' in the same transaction.
 --
--- @custodyHoldingCid@ points at the single consolidated custody holding: locks merge
--- into it, releases spend it and record the change. It is a hint, not a trust anchor:
--- holdings are validated (owner, instrument) at use, and
--- 'Wormhole.Ntt.Manager.ConsolidateCustody' rebuilds it when stale.
+-- @custodyHoldingCids@ lists the reserve holdings this deployment received: from
+-- locks, release change, consolidations, donor top-ups and admin adoption.
+-- 'Release', 'ConsolidateCustody' and 'TransferAdmin' spend only these holdings,
+-- so a sibling deployment of the same custodian stays out of reach. At most
+-- 'maxTrackedCustodyHoldings' entries.
 --
 -- Separate from 'NttManager' so transfers do not consume the manager and its cid
 -- stays stable for disclosure holders.
 module Wormhole.Ntt.Ledger where
 
+import DA.List (unique)
+import DA.Time (RelTime, hours)
 import Splice.Api.Token.HoldingV1 (Holding)
 import Wormhole.Core.Bytes (checkHexValueIsWellFormed)
 import Wormhole.Ntt.Bytes (NttManagerAddress)
+
+-- | Bound on 'LockedLedger.custodyHoldingCids'; a lock or top-up past it merges first.
+maxTrackedCustodyHoldings : Int
+maxTrackedCustodyHoldings = 8
+
+-- | Minimum ledger time between two 'Wormhole.Ntt.Manager.ConsolidateCustody'
+-- runs; bounds the registry fees a stranger can make the reserve pay.
+custodyConsolidationInterval : RelTime
+custodyConsolidationInterval = hours 24
+
+-- | The tracked list is unique and within its bound.
+checkTrackedCustodyHoldings : [ContractId Holding] -> Bool
+checkTrackedCustodyHoldings holdingCids =
+  length holdingCids <= maxTrackedCustodyHoldings && unique holdingCids
 
 template LockedLedger
   with
@@ -34,7 +51,8 @@ template LockedLedger
                                    -- by TransferAdmin
     managerAddress     : NttManagerAddress  -- the owning NttManager
     balance            : Decimal
-    custodyHoldingCid  : Optional (ContractId Holding)  -- hint: the consolidated pot
+    custodyHoldingCids : [ContractId Holding]  -- the tracked reserve holdings
+    lastConsolidatedAt : Optional Time         -- ledger time of the last ConsolidateCustody
   where
     -- gg is the stable signatory; the transferable admin only observes, so a
     -- handoff needs no departing-admin signature. 'Wormhole.Ntt.Governance.RegisterManager'
@@ -47,26 +65,28 @@ template LockedLedger
     -- token-cip0056 version.
     signatory guardianGovernance
     observer admin
-    ensure balance >= 0.0 && checkHexValueIsWellFormed managerAddress
+    ensure balance >= 0.0
+      && checkHexValueIsWellFormed managerAddress
+      && checkTrackedCustodyHoldings custodyHoldingCids
 
     -- | Add a locked amount. Controller is gg: only a choice body with gg authority
     -- (the owning manager's) can update the ledger.
     choice Credit : ContractId LockedLedger
       with
-        amount            : Decimal
-        newCustodyHint    : Optional (ContractId Holding)
+        amount                : Decimal
+        newCustodyHoldingCids : [ContractId Holding]
       controller guardianGovernance
       do
         assertMsg "ntt: ledger credit must be positive" (amount > 0.0)
         create this with
           balance = balance + amount
-          custodyHoldingCid = newCustodyHint
+          custodyHoldingCids = newCustodyHoldingCids
 
     -- | Remove a released amount; rejects more than the balance.
     choice Debit : ContractId LockedLedger
       with
-        amount            : Decimal
-        newCustodyHint    : Optional (ContractId Holding)
+        amount                : Decimal
+        newCustodyHoldingCids : [ContractId Holding]
       controller guardianGovernance
       do
         assertMsg "ntt: ledger debit must be positive" (amount > 0.0)
@@ -74,14 +94,24 @@ template LockedLedger
           (amount <= balance)
         create this with
           balance = balance - amount
-          custodyHoldingCid = newCustodyHint
+          custodyHoldingCids = newCustodyHoldingCids
 
-    -- | Repoint the custody hint, balance unchanged; repair after consolidation or registry reorganization.
-    choice SetCustodyHint : ContractId LockedLedger
+    -- | Replace the tracked holdings, balance unchanged: admin hand-off, top-up, adoption.
+    choice SetCustodyHoldings : ContractId LockedLedger
       with
-        newCustodyHint : Optional (ContractId Holding)
+        newCustodyHoldingCids : [ContractId Holding]
       controller guardianGovernance
-      do create this with custodyHoldingCid = newCustodyHint
+      do create this with custodyHoldingCids = newCustodyHoldingCids
+
+    -- | Replace the tracked holdings with the merged ones and stamp the consolidation time.
+    choice RecordConsolidation : ContractId LockedLedger
+      with
+        newCustodyHoldingCids : [ContractId Holding]
+        consolidatedAt        : Time
+      controller guardianGovernance
+      do create this with
+           custodyHoldingCids = newCustodyHoldingCids
+           lastConsolidatedAt = Some consolidatedAt
 
     -- | Swap the observing admin, atomic with 'TransferAdmin'. The departing admin keeps only states it already saw.
     choice SetAdmin : ContractId LockedLedger

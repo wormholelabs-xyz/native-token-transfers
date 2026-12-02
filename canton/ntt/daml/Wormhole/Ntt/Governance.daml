@@ -358,7 +358,8 @@ registerManagerBody ManagerRegistration{..} = do
         admin = initialAdmin
         managerAddress
         balance = 0.0
-        custodyHoldingCid = None
+        custodyHoldingCids = []
+        lastConsolidatedAt = None
       BurnMint -> pure None
 
     -- One-shot identity broadcast; the returned emitter cid is the live transceiver.

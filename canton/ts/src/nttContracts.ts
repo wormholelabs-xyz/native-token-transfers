@@ -63,13 +63,20 @@ export const FLOW_ROLES = {
   transceiverEmitter: "transceiver Emitter",
   coveringReplayNode: "covering ReplayNode",
   LockedLedger: "LockedLedger",
-  custodyPotHolding: "custody pot Holding",
   committedTransferFactory: "committed TransferFactory",
   committedCanonicalCoinFactory: "committed canonical CoinFactory",
   recipientTransferPreapproval: "recipient TransferPreapproval",
   custodianTransferPreapproval: "custodian TransferPreapproval",
   DepositPreapproval: "DepositPreapproval",
 } as const;
+
+/** Bound on the holdings a LockedLedger tracks (Wormhole.Ntt.Ledger.maxTrackedCustodyHoldings) */
+export const MAX_TRACKED_CUSTODY_HOLDINGS = 8;
+
+/** Flow role of the index-th holding a LockedLedger tracks */
+export function trackedCustodyHoldingRole(index: number): string {
+  return `tracked custody Holding ${index}`;
+}
 
 /** The token-cip0056 context key of a receiver's TransferPreapproval (CoinTransfer.daml) */
 export const TRANSFER_PREAPPROVAL_CONTEXT_KEY =
@@ -124,7 +131,8 @@ export const LOCKED_LEDGER_LAYOUT: LfType = lfType.record("LockedLedger", [
   ["admin", lfType.party],
   ["managerAddress", lfType.bytes("NttManagerAddress")],
   ["balance", lfType.numeric],
-  ["custodyHoldingCid", lfType.optional(lfType.contractId)],
+  ["custodyHoldingCids", lfType.list(lfType.contractId)],
+  ["lastConsolidatedAt", lfType.optional(lfType.timestamp)],
 ]);
 
 /** Wormhole.Ntt.Manager.AdminTransferProposal */
@@ -357,8 +365,8 @@ export interface LockedLedgerView {
   managerAddress: string;
   /** The locked balance in units of 10^-10 (a Daml Decimal) */
   balance: bigint;
-  /** The consolidated custody pot, when the ledger names one */
-  custodyHoldingCid?: string;
+  /** The custody holdings the ledger tracks, at most MAX_TRACKED_CUSTODY_HOLDINGS */
+  custodyHoldingCids: string[];
 }
 
 /** Decodes a LockedLedger create argument (JSON Ledger API form) */
@@ -367,7 +375,13 @@ export function decodeLockedLedger(json: unknown): LockedLedgerView {
   const balance = decodeDecimal(ledger["balance"]);
   if (balance.startsWith("-"))
     throw new Error(`LockedLedger.balance is negative: ${balance}`);
-  const custodyHoldingCid = ledger["custodyHoldingCid"];
+  const trackedJson = ledger["custodyHoldingCids"];
+  if (!Array.isArray(trackedJson))
+    throw new Error("LockedLedger.custodyHoldingCids is not a list");
+  if (trackedJson.length > MAX_TRACKED_CUSTODY_HOLDINGS)
+    throw new Error(
+      `LockedLedger.custodyHoldingCids has ${trackedJson.length} entries, at most ${MAX_TRACKED_CUSTODY_HOLDINGS}`
+    );
   return {
     guardianGovernance: decodeParty(ledger["guardianGovernance"]),
     managerAddress: hex32(
@@ -376,9 +390,7 @@ export function decodeLockedLedger(json: unknown): LockedLedgerView {
       "LockedLedger.managerAddress"
     ),
     balance: holdingAmountRaw(balance, DAML_DECIMAL_SCALE),
-    ...(custodyHoldingCid !== undefined && custodyHoldingCid !== null
-      ? { custodyHoldingCid: decodeContractId(custodyHoldingCid) }
-      : {}),
+    custodyHoldingCids: trackedJson.map((cid) => decodeContractId(cid)),
   };
 }
 
@@ -653,7 +665,7 @@ function inboundArgument(input: InboundArgumentInput): {
   };
 }
 
-/** NttManager.Release (locking mode): spends the custody pot the ledger names */
+/** NttManager.Release (locking mode): spends the custody holdings the ledger tracks */
 export function releaseArgument(
   input: InboundArgumentInput & {
     ledgerCid: string;
@@ -663,7 +675,6 @@ export function releaseArgument(
   return {
     ...inboundArgument(input),
     ledgerCid: encodeContractId(input.ledgerCid),
-    inputHoldingCids: [],
     extraArgs: extraArgs(input.transferPreapprovalCid),
   };
 }

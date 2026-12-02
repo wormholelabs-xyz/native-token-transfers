@@ -22,7 +22,7 @@ The `NttGovernance` root has a separate custody party, `nttCustody`.
 | A3   | Replay a consumed VAA on `Release` and `Mint`: same manager, other executor, other manager, other replay trie, other mode                                | `testRedTeamReplayRejected`                                          | Held                 |
 | A4   | Commit a non-canonical factory through `SetFactoryByVaa` and `RegisterManagerByVaa`                                                                      | `testRedTeamGovernanceForgeriesRejected`                             | Held                 |
 | A5   | Lock or burn a forged holding, a holding of another owner, a holding of another instrument, one coin two times                                           | `testRedTeamLyingHoldingsRejected`                                   | Held                 |
-| A10  | Release more than the ledger balance, from a sibling pot, after `ConsolidateCustody`, after a drain                                                      | `testRedTeamLedgerOverdrawRejected`                                  | Held                 |
+| A10  | Release more than the ledger balance, after a drain                                                                                                      | `testRedTeamLedgerOverdrawRejected`                                  | Held                 |
 | A11  | Wrong target chain, zero amount, decimals above 8, maximum amount, wrong emitter, wrong source manager, wrong guardian set, foreign key, wrong recipient | `testRedTeamInboundEdgeCasesRejected`                                | Held                 |
 | A12  | Governance VAAs with a wrong emitter chain, emitter address, guardian set, epoch, manager, chain, or action; replay; stale epoch after a rotation        | `testRedTeamGovernanceForgeriesRejected`                             | Held                 |
 | A13  | A relayer or a stranger moves the admin role, a peer, the ledger, or custody; gg alone sets a peer                                                       | `testRedTeamUnauthorizedMovesRejected`                               | Held                 |
@@ -31,7 +31,7 @@ The `NttGovernance` root has a separate custody party, `nttCustody`.
 | N1b  | A root, manager, registration, or hand-off makes gg a custodian, `nttCustody` an admin, or `gg` the `nttCustody` of a manager                            | `testRedTeamReserveCustodianIsNeverGuardianGovernance`               | Held                 |
 | N1c  | A hand-off moves a pooled sibling reserve; a registry takes or delivers an incorrect hand-off amount                                                     | `testRedTeamAdminTransferMovesOnlyTheLedgerBalance`                  | Fixed (F1 follow-up) |
 | N2   | A third-party relayer delivers a release on a production registry                                                                                        | `testRedTeamThirdPartyRelayerReleasesOnCoinRegistry`                 | Fixed (F2)           |
-| N2a  | Registry takes an incorrect custodian outflow, misroutes change, or answers Pending; duplicate pot                                                       | `testRedTeamThirdPartyReleaseRejectsInexactCustodianOutflow`         | Held                 |
+| N2a  | Registry takes an incorrect custodian outflow, misroutes change, or answers Pending                                                                      | `testRedTeamThirdPartyReleaseRejectsInexactCustodianOutflow`         | Held                 |
 | O1   | A former operator creates or archives an NTT root, a manager, or a ledger that names the real `gg`                                                       | `TestNttOperatorIndependence:testFormerOperatorHasNoNttPower`        | Held                 |
 | O2   | Redeem one inbound VAA two times: same deployment, a foreign trie, a sibling deployment, an admin-claimed root                                           | `TestNttOperatorIndependence:testInboundVaaRedeemsOncePerDeployment` | Held                 |
 | N2b  | Registry reports a bad deposit or change: wrong owner or instrument, locked, unsigned, duplicate, or an input                                            | `testRedTeamRegistryMisreportedHoldingsRejected`                     | Held                 |
@@ -403,14 +403,14 @@ On LocalNet, the 3.0 CC pot expires at round 789.
 
 ### Mitigation
 
-Each lock merge and each release makes a new pot from the current round.
-Thus only an idle pot ages.
+Each release and each merge makes new holdings from the current round.
+Thus only idle tracked holdings age.
 
-1. Monitor the expiry round of each pot.
-2. Before that round, run `ConsolidateCustody` with the pot and one more custodian holding.
-3. The merge makes a new pot from the current round.
+1. Monitor the expiry round of each tracked holding.
+2. Before that round, any party runs `ConsolidateCustody`. It needs no holding argument and no custodian signature.
+3. The self-transfer makes new holdings from the current round.
 
-A call with only the pot does not refresh it, because that call does not make a transfer.
+`ConsolidateCustody` runs at most once per 24 hours of ledger time.
 
 ## Configuration epoch (F-12, F-9, F-6)
 
@@ -471,6 +471,25 @@ The `RegisterBurnMintManager` payload has an `initialAdmin` byte. With 1,
 The manager address, the namespace and the fees still bind to the registering
 party. `SetFactoryByVaa` has `controller executor`. Lock/unlock
 `RegisterManager` stays `controller admin`. Tests: `TestRegisterGgAdmin`.
+
+## Tracked custody holdings (F-7)
+
+### Cause
+
+Holdings carry no deployment tag. The permissionless `ConsolidateCustody` and
+`Release` took caller-chosen custody holdings. A caller could spend or merge
+the pot of a sibling deployment of the same custodian and make its hint stale.
+
+### Fix
+
+The `LockedLedger` tracks its own custody holdings (at most 8). `Release`,
+`ConsolidateCustody` and `TransferAdmin` spend only this list.
+`ConsolidateCustody` takes no holdings and runs at most once per 24 hours.
+`TopUpCustody` lets any donor transfer its own holdings to the custodian
+inside the choice. `AdoptCustodyHoldings` is `controller admin` and refuses a
+gg-adminned deployment. No path takes a governance VAA: a choice cannot read a
+contract id as text, so a VAA cannot name a holding. Tests:
+`TestTrackedCustody`.
 
 ## Observations with no finding
 

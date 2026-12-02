@@ -984,10 +984,9 @@ admin exercises `ProposeAdminTransfer`. The manager creates the standing
 the manager. Each peer, factory or admin change increases `configEpoch`. Then
 the proposal is stale. The new admin accepts at its own pace and names the
 committed factory that it vetted. The ledger balance
-moves to the new `reserveCustodian`. The rest of the pot stays with the old
-custodian, because the pot can hold the reserves of other deployments of the
-same custodian (`ConsolidateCustody`). The registry must take exactly the
-balance from the old custodian. It must deliver exactly the balance to the new
+moves from the tracked custody holdings to the new `reserveCustodian`. The
+rest stays with the old custodian. The registry must take exactly the balance
+from the old custodian. It must deliver exactly the balance to the new
 custodian.
 
 Handing the role to `gg` is the custody opt-in of the guardian quorum. The
@@ -1096,37 +1095,33 @@ deployment stays satisfiable for each choice of holdings that a release
 spends. Message fees go to `feeCustody`, not to `gg` and not to `nttCustody`.
 Thus a release cannot spend fee holdings.
 
-**The custody pot (single-holding invariant).** Custody holdings are visible
-only to their stakeholders (the custodian and the registry admin). An executor
-can only spend what someone discloses to it. The manager avoids an off-chain
-index and coin selection over custody fragments. It keeps the custody of each
-deployment consolidated into one holding. The ledger carries a pointer to it
-(`custodyHoldingCid`):
+**Tracked custody holdings.** Custody holdings are visible only to their
+stakeholders (the custodian and the registry admin). An executor can only
+spend what someone discloses to it. The `LockedLedger` lists the holdings that
+this deployment received (`custodyHoldingCids`, at most 8):
 
-- A lock merges the fresh deposit into the pot with a custodian self-transfer.
-- A release spends the pot and records the single change holding as the new
-  pot.
+- A lock adds its deposit. Past 8 holdings, the lock first merges all of them
+  with a custodian self-transfer.
+- A release spends every tracked holding and tracks the change.
+- `ConsolidateCustody` (any caller, no holding argument) merges the tracked
+  holdings with one self-transfer. It also refreshes an idle Canton Coin
+  holding. One run per 24 hours of ledger time bounds the fees that a stranger
+  can make the reserve pay (`lastConsolidatedAt`).
+- `TopUpCustody` (any donor) transfers the donor's own holdings to the
+  custodian inside the choice. The received holdings join the list. This is
+  the repair path of a gg-adminned deployment after a registry reorganization.
+- `AdoptCustodyHoldings` (custodial admin only, refused while `gg` is admin)
+  adds holdings that the custodian already owns.
 
-The pointer updates in exactly the transactions in which the ledger already
-changes. Thus the disclosure bundle of a relayer (manager, ledger, pot) is
-complete and refreshes itself.
-
-The pointer is a hint, not a trust anchor:
-
-- At use time, every holding must be the own holding of the current custodian,
-  unlocked, and of this instrument.
-- `Release` accepts explicit holding cids as an override. The same validation
-  applies.
-- The permissionless `ConsolidateCustody` choice merges fragments again and
-  repoints the hint after a registry-side reorganization. Registries can
-  restructure their holdings without NTT. Thus the cid can become stale. This
-  is why the cid is safe only as a hint.
+`Release`, `ConsolidateCustody` and `TransferAdmin` spend only the tracked
+list. Thus a caller cannot spend or merge the holdings of a sibling deployment
+of the same custodian. The disclosure service serves each tracked holding as
+the role `tracked custody Holding <index>`.
 
 The manager also validates each holding that the registry reports back. Each
 receiver holding, release input and release change holding must be the
 expected party's own, of this instrument, unlocked, and signed by the
-instrument admin. The first lock deposit, which becomes the pot, gets the
-custody validation too.
+instrument admin. Each adopted holding gets the custody validation too.
 
 **Zero sender fees (lock/unlock).** A lock/unlock deployment needs a registry
 that charges the sender zero fees on a transfer. `Release` asserts that the
