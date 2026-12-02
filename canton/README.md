@@ -78,18 +78,34 @@ One version number identifies one build. Do not use a version number again
 for a different build. Participants use the package name and version to put
 the upgrades of a package in order.
 
-### Version 0.7.x is not upgrade-compatible
+### Version 0.8.x is not upgrade-compatible
 
-Version 0.7.1 builds against core 0.12.4 (`c927dd91...`, SDK 3.7.3) and has
+Version 0.8.0 builds against core 0.12.4 (`c927dd91...`, SDK 3.7.3) and has
 the package id
-`58d6e1831b727aa0fa9b8c833f93526d3c9f13a826fbc86f63ca5f323708c5ea`.
-`wormhole-genesis` 0.3.1 builds against `ntt` 0.7.1 and core 0.12.4. It has
+`3aab0255ccc050084bb20e8c1470a576b3709ef3c59318de2a2133dd0dbb1778`.
+`wormhole-genesis` 0.4.0 builds against `ntt` 0.8.0 and core 0.12.4. It has
 the package id
-`48c33d2e4c2d6395e87352ded4681fda8d4e63def2e209378933ccc87b7d1709`.
+`c228961f407d8548b99e4cd7681fcac1bb9d9d7ed5dfa0252c161437506c78e2`.
 `ntt/daml.yaml` has no
 `upgrades:` field. Use participants that have no earlier `ntt` package.
 
-Version 0.7.x changes these values:
+Version 0.8.x changes these values:
+
+- `NttManager` has one `configEpoch` in place of `factoryEpoch` and
+  `peerEpoch`. Governance actions 1, 3 and 4 pin it.
+- `AdminTransferProposal` has `guardianGovernance` and `configEpoch`. Only
+  `NttManager.ProposeAdminTransfer` creates it.
+- `NativeTokenTransfer.amount` is an integer `Decimal`. The decoder rejects
+  wire decimals above 8.
+- `Transfer` has the argument `expectedRecipientManagerAddress`.
+- The `RegisterBurnMintManager` payload has the `initialAdmin` byte (69
+  bytes). `SetFactoryByVaa` has `controller executor`.
+- `LockedLedger` tracks `custodyHoldingCids`. `Release` and
+  `ConsolidateCustody` take no holdings. `TopUpCustody`,
+  `AdoptCustodyHoldings`, `ReplaceCustodyHoldings` and
+  `ReplaceCustodyByDonation` are new.
+
+Version 0.7.x changed these values:
 
 - The 32-byte address of a Canton party is
   `keccak256("wormhole:v1" ‖ lp(partyToText party))`. The address is the
@@ -99,9 +115,6 @@ Version 0.7.x changes these values:
 - `Transfer` has the argument `expectedManagerAddress : NttManagerAddress`.
   The choice aborts unless it equals the `managerAddress` of the manager (see
   "Send").
-- `Transfer` has the argument
-  `expectedRecipientManagerAddress : NttManagerAddress`. The choice aborts
-  unless it equals the peer manager for `recipientChain` (see "Send").
 - The binding of a `RegisterBurnMintManager` VAA carries the tag
   `wormhole:ntt-registration:v2`. It is the keccak256 hash of the tag, the
   `rootIdentity`, `gg` (length-prefixed party text), the registering admin
@@ -151,7 +164,7 @@ transaction must archive the earlier root and create the new root. If the
 earlier root stays active, both roots accept one registration VAA. Both
 roots compute one namespace. The core rejects the second claim of that pair
 in the one claimed-roots tree of the `gg`, with "digest already consumed".
-For roots of `ntt` 0.7.1 and core 0.12.4, a re-genesis (`ReGenesisReplacing`,
+For roots of `ntt` 0.8.0 and core 0.12.4, a re-genesis (`ReGenesisReplacing`,
 see "Genesis") is this transaction. It replaces the core roots and the NTT
 root together. `EarlierGenesisRoots` names the templates of these package
 versions. Thus a breaking `ntt` or core version also needs a new

@@ -13,10 +13,12 @@
 # an interface implementer.
 sdk-version: 3.7.3
 name: ntt
-version: 0.7.1
+version: 0.8.0
 source: daml
-# 0.7.x is not upgrade-compatible: the Transfer choice signature and the
-# party address tag differ from 0.6.x.
+# 0.8.x is not upgrade-compatible: the NttManager, AdminTransferProposal,
+# LockedLedger and NativeTokenTransfer layouts, the Transfer, Release,
+# ConsolidateCustody and SetFactoryByVaa signatures and the
+# RegisterBurnMintManager payload differ from 0.7.x.
 dependencies:
   - daml-prim
   - daml-stdlib

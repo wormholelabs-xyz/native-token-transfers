@@ -4,9 +4,9 @@ import type { CorePackageIds } from "@wormhole-foundation/sdk-canton";
 /** Package name of the NTT Daml package */
 export const NTT_PACKAGE_NAME = "ntt";
 
-/** Package id of the pinned ntt package (Transfer takes expectedManagerAddress; party tag "wormhole:v1") */
+/** Package id of the pinned ntt package 0.8.0 (configEpoch; tracked custody holdings; Transfer takes expectedRecipientManagerAddress) */
 export const NTT_PACKAGE_ID =
-  "58d6e1831b727aa0fa9b8c833f93526d3c9f13a826fbc86f63ca5f323708c5ea";
+  "3aab0255ccc050084bb20e8c1470a576b3709ef3c59318de2a2133dd0dbb1778";
 
 /** The pinned ntt package of a network: the current id, and a retiring one during an upgrade */
 export type NttPackageIds = CorePackageIds;
