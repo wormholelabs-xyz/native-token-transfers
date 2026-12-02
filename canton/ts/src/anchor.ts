@@ -43,6 +43,7 @@ import {
   FLOW_CORE_TEMPLATES,
   FLOW_ROLES,
   LOCKED_LEDGER_LAYOUT,
+  MAX_TRACKED_CUSTODY_HOLDINGS,
   NTT_MANAGER_LAYOUT,
   NTT_TEMPLATES,
   TOKEN_CIP0056_TEMPLATES,
@@ -51,6 +52,7 @@ import {
   decodeNttManager,
   decodeReplayNode,
   replayNodeRecordsDigest,
+  trackedCustodyHoldingRole,
 } from "./nttContracts.js";
 
 /** What a flow must satisfy */
@@ -373,13 +375,14 @@ function roleSpecs(
       true,
       committedFactory("TransferFactoryCid")
     );
-    add(FLOW_ROLES.custodyPotHolding, false, (contract) => {
-      requireSignatory(
-        contract,
-        envelopeOf(contract),
-        manager.reserveCustodian
-      );
-    });
+    for (let index = 0; index < MAX_TRACKED_CUSTODY_HOLDINGS; index++)
+      add(trackedCustodyHoldingRole(index), false, (contract) => {
+        requireSignatory(
+          contract,
+          envelopeOf(contract),
+          manager.reserveCustodian
+        );
+      });
   };
   switch (flow) {
     case "transfer":

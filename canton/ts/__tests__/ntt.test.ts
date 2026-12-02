@@ -834,7 +834,7 @@ describe("release coverage", () => {
       "transfer"
     ).disclosures.find((entry) => entry.role === "LockedLedger")!;
     flow.disclosures = flow.disclosures
-      .filter((entry) => entry.role !== "custody pot Holding")
+      .filter((entry) => entry.role !== "tracked custody Holding 0")
       .map((entry) => (entry.role === "LockedLedger" ? staleLedger : entry));
     return flow;
   }
@@ -870,6 +870,24 @@ describe("release coverage", () => {
     expect(served()).toBe(2);
   });
 
+  it("refuses a release when the flow service does not serve a tracked custody holding", async () => {
+    const withoutHolding = parseFlowResponse(SANDBOX.release.flow, "release");
+    withoutHolding.disclosures = withoutHolding.disclosures.filter(
+      (entry) => entry.role !== "tracked custody Holding 0"
+    );
+    const { source } = sourceServing([withoutHolding]);
+    await expect(
+      collect(
+        nttOf("locking", { flowSource: source }).redeem(
+          [attestation(SANDBOX.release.vaa)],
+          USER
+        )
+      )
+    ).rejects.toThrow(
+      /the flow service does not serve the tracked custody holding 00[0-9a-f]+ the LockedLedger names/
+    );
+  });
+
   it("refuses a release that the ledger cannot cover, before anything is submitted", async () => {
     const { source, served } = sourceServing([staleReleaseFlow()]);
     await expect(
@@ -880,7 +898,7 @@ describe("release coverage", () => {
         )
       )
     ).rejects.toThrow(
-      /the LockedLedger names no custody pot; the VAA stays redeemable; nothing has been submitted/
+      /the LockedLedger tracks no custody holding; the VAA stays redeemable; nothing has been submitted/
     );
     expect(served()).toBe(2);
   });

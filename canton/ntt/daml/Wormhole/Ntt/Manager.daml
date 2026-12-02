@@ -51,8 +51,11 @@
 -- The ledger cap is wire-level accounting; the reserve can fall below it. Lock
 -- merges and consolidations pay registry sender fees from the reserve, and 'Release'
 -- aborts on them ('SenderOutflowEqualsAmount'). Amulet's DSO can archive a holding
--- once its holding fee reaches its amount. The custodian tops up or refreshes the pot
--- with 'ConsolidateCustody'; 'TransferAdmin' rejects a reserve that no longer covers
+-- once its holding fee reaches its amount. Any party refreshes the tracked holdings
+-- with 'ConsolidateCustody', tops them up with 'TopUpCustody', or replaces a list
+-- that names an archived holding with 'ReplaceCustodyByDonation'; a custodial admin
+-- can also adopt or substitute its own holdings ('AdoptCustodyHoldings',
+-- 'ReplaceCustodyHoldings'). 'TransferAdmin' rejects a reserve that no longer covers
 -- the balance.
 --
 -- Every choice body carries all of the manager's signatures, so custody paths must
@@ -75,7 +78,7 @@ import DA.Map qualified as Map
 import DA.Optional (fromSomeNote)
 import DA.Date (Month (Jan), date)
 import DA.Text qualified as T
-import DA.Time (convertRelTimeToMicroseconds, subTime, time)
+import DA.Time (addRelTime, convertRelTimeToMicroseconds, subTime, time)
 
 import Splice.Api.Token.AllocationV1 (Allocation)
 import Splice.Api.Token.HoldingV1 (Holding, InstrumentId (..))
@@ -370,12 +373,79 @@ resolveLedger manager ledgerCid = do
 sumCustodyHoldings : NttManager -> [ContractId Holding] -> Update Decimal
 sumCustodyHoldings manager = sumSettledHoldings CustodyHolding manager.reserveCustodian manager.instrumentId
 
--- | Ledger hint after an operation: the single resulting holding, else 'None'
--- ('ConsolidateCustody' rebuilds it).
-custodyHintFrom : [ContractId Holding] -> Optional (ContractId Holding)
-custodyHintFrom = \case
-  [cid] -> Some cid
-  _ -> None
+-- | Bound the tracked list after a registry operation returned @holdingCids@.
+requireTrackableCustodyHoldings : [ContractId Holding] -> Update [ContractId Holding]
+requireTrackableCustodyHoldings holdingCids = do
+  assertMsg ("ntt: more than " <> show maxTrackedCustodyHoldings <> " custody holdings to track")
+    (length holdingCids <= maxTrackedCustodyHoldings)
+  assertMsg "ntt: duplicate tracked custody holding" (unique holdingCids)
+  pure holdingCids
+
+-- | Merge the custodian's tracked holdings and freshly received ones into new
+-- holdings with one self-transfer: no received or idle holding outlives the
+-- transaction (REDTEAM.md F4). With nothing tracked, the received holdings become
+-- the list. The self-transfer must leave no sender change.
+trackReceivedCustodyHoldings
+  :  NttManager
+  -> ContractId TIV1.TransferFactory
+  -> [ContractId Holding]  -- the ledger's tracked holdings
+  -> [ContractId Holding]  -- holdings the custodian just received, validated
+  -> ExtraArgs
+  -> Update [ContractId Holding]
+trackReceivedCustodyHoldings manager transferFactoryCid trackedCids receivedCids extraArgs =
+  if null trackedCids
+    then requireTrackableCustodyHoldings receivedCids
+    else mergeCustodyHoldings manager transferFactoryCid (trackedCids <> receivedCids) extraArgs
+
+-- | One custodian self-transfer of the whole of @holdingCids@; returns the merged
+-- holdings. Aborts on sender change, which would leave value untracked.
+mergeCustodyHoldings
+  :  NttManager
+  -> ContractId TIV1.TransferFactory
+  -> [ContractId Holding]
+  -> ExtraArgs
+  -> Update [ContractId Holding]
+mergeCustodyHoldings manager transferFactoryCid holdingCids extraArgs = do
+  total <- sumCustodyHoldings manager holdingCids
+  (mergedCids, senderChangeCids) <- executeSyncTransfer transferFactoryCid
+    SyncTransfer with
+      sender = manager.reserveCustodian
+      receiver = manager.reserveCustodian
+      amount = total
+      instrumentId = manager.instrumentId
+    ReceiverHoldingsSumToAmount
+    holdingCids
+    extraArgs
+  assertMsg "ntt: custody merge left sender change" (null senderChangeCids)
+  requireTrackableCustodyHoldings mergedCids
+
+-- | Fetch and validate @holdingCids@ as @owner@'s own unlocked holdings of this
+-- instrument before a transfer moves them into custody. The choice body carries
+-- every manager signature, so the registry's own sender check is not enough.
+requireOwnSenderHoldings : NttManager -> Party -> [ContractId Holding] -> Update ()
+requireOwnSenderHoldings manager owner holdingCids = do
+  assertMsg "ntt: no sender holdings" (not (null holdingCids))
+  assertMsg "ntt: duplicate input holding" (unique holdingCids)
+  _ <- sumSettledHoldings SenderHolding owner manager.instrumentId holdingCids
+  pure ()
+
+-- | @donor@ transfers @amount@ of its own holdings to the reserve custodian;
+-- returns the custodian's received holdings.
+receiveDonation
+  : NttManager -> Party -> Decimal -> [ContractId Holding] -> ExtraArgs -> Update [ContractId Holding]
+receiveDonation manager donor amount donorHoldingCids extraArgs = do
+  requireOwnSenderHoldings manager donor donorHoldingCids
+  transferFactoryCid <- requireTransferFactory manager.factory
+  (receivedCids, _) <- executeSyncTransfer transferFactoryCid
+    SyncTransfer with
+      sender = donor
+      receiver = manager.reserveCustodian
+      amount
+      instrumentId = manager.instrumentId
+    ReceiverHoldingsSumToAmount
+    donorHoldingCids
+    extraArgs
+  pure receivedCids
 
 -- | Inbound VAA verification shared by 'Release' and 'Mint'. SECURITY CRITICAL:
 -- runs against the manager's own committed configuration. In order:
@@ -547,14 +617,12 @@ template NttManager
     -- run as propose-accept ('AdminTransferProposal' carries the old admin's standing
     -- consent; its 'AcceptAdminTransfer' nests this choice).
     --
-    -- Exactly the ledger balance moves to the new custodian; the rest of the pot
-    -- stays with the old one, since a pot can hold other deployments' reserves
-    -- ('ConsolidateCustody'). The registry must take exactly the balance from the old
-    -- custodian and deliver exactly the balance to the new one; the hint points at
-    -- the received holdings. The pot must cover the balance: untracked fragments or a
-    -- fee-eroded reserve would stay with the old custodian, out of the deployment's
-    -- reach. On failure run 'ConsolidateCustody' first; the outgoing admin can add
-    -- holdings there to cover a shortfall.
+    -- Exactly the ledger balance moves from the tracked holdings to the new
+    -- custodian; the rest stays with the old one. The registry must take exactly the
+    -- balance from the old custodian and deliver exactly the balance to the new one;
+    -- the received holdings become the tracked list. The tracked holdings must cover
+    -- the balance; on a shortfall run 'TopUpCustody' (or, custodial,
+    -- 'AdoptCustodyHoldings') first.
     --
     -- Manager and transceiver addresses, the derived @namespace@, the transceiver
     -- owner (gg) and the ledger do not depend on the current @admin@, so nothing
@@ -590,31 +658,24 @@ template NttManager
             let lockedLedgerCid = fromSomeNote
                   "ntt: ledger cid required for a lock/unlock admin transfer" ledgerCid
             ledger <- resolveLedger this lockedLedgerCid
-            hintedLedgerCid <- case ledger.custodyHoldingCid of
-              None -> do
-                assertMsg "ntt: reserve not consolidated; run ConsolidateCustody before the admin transfer"
-                  (ledger.balance == 0.0)
-                pure lockedLedgerCid
-              Some pot -> do
-                total <- sumCustodyHoldings this [pot]
-                assertMsg "ntt: custody pot does not cover the locked balance; run ConsolidateCustody first"
+            newCustodyHoldingCids <- if ledger.balance == 0.0
+              then pure []
+              else do
+                total <- sumCustodyHoldings this ledger.custodyHoldingCids
+                assertMsg "ntt: tracked custody holdings do not cover the locked balance; run TopUpCustody first"
                   (total >= ledger.balance)
-                -- The pot can hold other deployments' reserves: move only this ledger's balance.
-                newCustodyHint <- if ledger.balance == 0.0
-                  then pure None
-                  else do
-                    transferFactoryCid <- requireTransferFactory factory
-                    (receivedCids, _keptByOldCustodianCids) <- executeSyncTransfer transferFactoryCid
-                      SyncTransfer with
-                        sender = reserveCustodian
-                        receiver = newReserveCustodian
-                        amount = ledger.balance
-                        instrumentId
-                      SenderOutflowAndReceiverInflowEqualAmount
-                      [pot]
-                      extraArgs
-                    pure (custodyHintFrom receivedCids)
-                exercise lockedLedgerCid SetCustodyHint with newCustodyHint
+                transferFactoryCid <- requireTransferFactory factory
+                (receivedCids, _keptByOldCustodianCids) <- executeSyncTransfer transferFactoryCid
+                  SyncTransfer with
+                    sender = reserveCustodian
+                    receiver = newReserveCustodian
+                    amount = ledger.balance
+                    instrumentId
+                  SenderOutflowAndReceiverInflowEqualAmount
+                  ledger.custodyHoldingCids
+                  extraArgs
+                requireTrackableCustodyHoldings receivedCids
+            hintedLedgerCid <- exercise lockedLedgerCid SetCustodyHoldings with newCustodyHoldingCids
             -- Hand the ledger observership to the incoming admin atomically.
             Some <$> exercise hintedLedgerCid SetAdmin with newAdmin
         successorManagerCid <- create this with
@@ -857,14 +918,15 @@ template NttManager
             && transceiver.guardianGovernance == guardianGovernance
             && transceiver.emitterId == transceiverEmitterId)
         case tokenConfig of
-          -- Lock: move holdings to the custodian, merge into the single custody
-          -- pot, credit the ledger, atomically.
+          -- Lock: move holdings to the custodian, track the received holdings,
+          -- credit the ledger, atomically.
           LockUnlock -> do
             let lockedLedgerCid = fromSomeNote
                   "ntt: ledger cid required for a lock/unlock transfer" ledgerCid
                 custodian = reserveCustodian
             transferFactoryCid <- requireTransferFactory factory
             ledger <- resolveLedger this lockedLedgerCid
+            requireOwnSenderHoldings this user inputHoldingCids
             (depositCids, _) <- executeSyncTransfer transferFactoryCid
               SyncTransfer with
                 sender = user
@@ -874,27 +936,9 @@ template NttManager
               ReceiverHoldingsSumToAmount
               inputHoldingCids
               extraArgs
-            let potCids = case ledger.custodyHoldingCid of
-                  Some pot -> pot :: depositCids
-                  None -> depositCids
-            newHint <- case potCids of
-              -- First lock or empty pot.
-              [single] -> do
-                _ <- sumCustodyHoldings this [single]
-                pure (Some single)
-              _ -> do
-                total <- sumCustodyHoldings this potCids
-                (mergedCids, _) <- executeSyncTransfer transferFactoryCid
-                  SyncTransfer with
-                    sender = custodian
-                    receiver = custodian
-                    amount = total
-                    instrumentId
-                  ReceiverHoldingsSumToAmount
-                  potCids
-                  extraArgs
-                pure (custodyHintFrom mergedCids)
-            _ <- exercise lockedLedgerCid Credit with amount, newCustodyHint = newHint
+            newCustodyHoldingCids <- trackReceivedCustodyHoldings this transferFactoryCid
+              ledger.custodyHoldingCids depositCids extraArgs
+            _ <- exercise lockedLedgerCid Credit with amount, newCustodyHoldingCids
             pure ()
           -- Burn exactly the wire amount; return the rest as change.
           BurnMint -> do
@@ -949,10 +993,10 @@ template NttManager
         pure publishedMessage
 
     -- | Inbound unlock (lock/unlock), permissionless. Any @executor@ relays the VAA;
-    -- 'verifyInboundTransfer' is the gate. Spends the consolidated pot (the ledger's
-    -- custody hint) unless explicit holdings are supplied; the sender change becomes
-    -- the new pot. 'Debit' rejects amounts above the balance, so a deployment never
-    -- pays out more than it locked. Returns the successor ledger cid and the transfer.
+    -- 'verifyInboundTransfer' is the gate. Spends the ledger's tracked custody
+    -- holdings; the sender change becomes the tracked list. 'Debit' rejects amounts
+    -- above the balance, so a deployment never pays out more than it locked. Returns
+    -- the successor ledger cid and the transfer.
     --
     -- The amount is checked on the custodian side ('SenderOutflowEqualsAmount'):
     -- only the recipient and the registry can fetch the recipient's new holding.
@@ -964,7 +1008,6 @@ template NttManager
         vaaBytes         : EncodedVaa
         recipient        : Party
         ledgerCid        : ContractId LockedLedger
-        inputHoldingCids : [ContractId Holding]      -- explicit override; [] = use the pot hint
         extraArgs        : ExtraArgs
       controller executor
       do
@@ -978,13 +1021,11 @@ template NttManager
           (releaseAmount > 0.0)
         assertMsg "ntt: release exceeds this deployment's locked balance"
           (releaseAmount <= ledger.balance)
-        inputs <- case (inputHoldingCids, ledger.custodyHoldingCid) of
-          ([], Some pot) -> pure [pot]
-          ([], None) -> abort "ntt: no custody hint on the ledger; supply explicit holdings"
-          (cids, _) -> pure cids
+        assertMsg "ntt: the ledger tracks no custody holdings; run TopUpCustody"
+          (not (null ledger.custodyHoldingCids))
         -- Body carries every signatory's authority: holdings spent must be the
         -- reserve custodian's own.
-        _ <- sumCustodyHoldings this inputs
+        _ <- sumCustodyHoldings this ledger.custodyHoldingCids
         transferFactoryCid <- requireTransferFactory factory
         (_, changeCids) <- executeSyncTransfer transferFactoryCid
           SyncTransfer with
@@ -993,57 +1034,127 @@ template NttManager
             amount = releaseAmount
             instrumentId
           SenderOutflowEqualsAmount
-          inputs
+          ledger.custodyHoldingCids
           extraArgs
+        newCustodyHoldingCids <- requireTrackableCustodyHoldings changeCids
         successorLedgerCid <- exercise ledgerCid Debit with
           amount = releaseAmount
-          newCustodyHint = custodyHintFrom changeCids
+          newCustodyHoldingCids
         pure (successorLedgerCid, nativeTransfer)
 
-    -- | Merge custody holdings into a single pot and repoint the ledger hint: repair
-    -- after a registry reorganization, multiple change holdings, or releases with
-    -- explicit inputs. One holding only repoints the hint; two or more merge through
-    -- the factory. Also the custodian's top-up path: holdings are only checked to be
-    -- the custodian's own of this instrument, so extra ones can restore a reserve
-    -- eroded by registry fees.
-    --
-    -- Permissionless. A merge costs the reserve sender fees on a fee-charging
-    -- registry, but a stranger cannot grind it down for free: a single-holding call
-    -- moves nothing and a merge needs a second custodian-owned holding the stranger
-    -- must donate. Holdings carry no deployment tag, so callers should pass this
-    -- deployment's fragments; merging another deployment's pot is value-neutral but
-    -- stales its hint, which it repairs the same way.
+    -- | Merge the ledger's tracked holdings into the custodian's own holdings with
+    -- one self-transfer, which also refreshes an idle Canton Coin pot (REDTEAM.md
+    -- F4). Permissionless; it merges only this ledger's tracked list. A merge
+    -- can cost the reserve registry fees, so a run needs
+    -- 'custodyConsolidationInterval' of ledger time since the last one.
     nonconsuming choice ConsolidateCustody : ContractId LockedLedger
       with
-        caller             : Party
-        ledgerCid          : ContractId LockedLedger
-        custodyHoldingCids : [ContractId Holding]
-        extraArgs          : ExtraArgs
+        caller    : Party
+        ledgerCid : ContractId LockedLedger
+        extraArgs : ExtraArgs
       controller caller
       do
         assertMsg "ntt: consolidation is only for lock/unlock deployments"
           (tokenConfig == LockUnlock)
-        _ <- resolveLedger this ledgerCid
-        case custodyHoldingCids of
-          [] -> abort "ntt: no custody holdings supplied"
-          [single] -> do
-            _ <- sumCustodyHoldings this [single]
-            exercise ledgerCid SetCustodyHint with newCustodyHint = Some single
-          _ -> do
-            total <- sumCustodyHoldings this custodyHoldingCids
-            let custodian = reserveCustodian
-            transferFactoryCid <- requireTransferFactory factory
-            (mergedCids, _) <- executeSyncTransfer transferFactoryCid
-              SyncTransfer with
-                sender = custodian
-                receiver = custodian
-                amount = total
-                instrumentId
-              ReceiverHoldingsSumToAmount
-              custodyHoldingCids
-              extraArgs
-            exercise ledgerCid SetCustodyHint with
-              newCustodyHint = custodyHintFrom mergedCids
+        ledger <- resolveLedger this ledgerCid
+        assertMsg "ntt: the ledger tracks no custody holdings to consolidate"
+          (not (null ledger.custodyHoldingCids))
+        consolidatedAt <- getTime
+        case ledger.lastConsolidatedAt of
+          None -> pure ()
+          Some lastConsolidatedAt -> assertMsg "ntt: custody was consolidated less than the consolidation interval ago"
+            (consolidatedAt >= addRelTime lastConsolidatedAt custodyConsolidationInterval)
+        transferFactoryCid <- requireTransferFactory factory
+        newCustodyHoldingCids <- mergeCustodyHoldings this transferFactoryCid ledger.custodyHoldingCids extraArgs
+        exercise ledgerCid RecordConsolidation with newCustodyHoldingCids, consolidatedAt
+
+    -- | Permissionless top-up: @donor@ transfers @amount@ of its own holdings to the
+    -- reserve custodian, and the received holdings merge with the tracked ones. The
+    -- ledger balance stays. Restores a reserve eroded by registry fees.
+    nonconsuming choice TopUpCustody : ContractId LockedLedger
+      with
+        donor             : Party
+        ledgerCid         : ContractId LockedLedger
+        amount            : Decimal
+        donorHoldingCids  : [ContractId Holding]
+        extraArgs         : ExtraArgs
+      controller donor
+      do
+        assertMsg "ntt: top-up is only for lock/unlock deployments"
+          (tokenConfig == LockUnlock)
+        assertMsg "ntt: top-up amount must be positive" (amount > 0.0)
+        ledger <- resolveLedger this ledgerCid
+        receivedCids <- receiveDonation this donor amount donorHoldingCids extraArgs
+        transferFactoryCid <- requireTransferFactory factory
+        newCustodyHoldingCids <- trackReceivedCustodyHoldings this transferFactoryCid
+          ledger.custodyHoldingCids receivedCids extraArgs
+        exercise ledgerCid SetCustodyHoldings with newCustodyHoldingCids
+
+    -- | Permissionless repair: @donor@ transfers at least the ledger balance of its
+    -- own holdings to the reserve custodian, and the received holdings replace the
+    -- tracked list. The holdings tracked before stay with the custodian, untracked.
+    -- Repairs a list that names an archived holding, e.g. Canton Coin dust that
+    -- the DSO expired (REDTEAM.md F4); a gg-adminned deployment's repair path.
+    nonconsuming choice ReplaceCustodyByDonation : ContractId LockedLedger
+      with
+        donor            : Party
+        ledgerCid        : ContractId LockedLedger
+        amount           : Decimal
+        donorHoldingCids : [ContractId Holding]
+        extraArgs        : ExtraArgs
+      controller donor
+      do
+        assertMsg "ntt: replacement is only for lock/unlock deployments"
+          (tokenConfig == LockUnlock)
+        ledger <- resolveLedger this ledgerCid
+        assertMsg "ntt: a replacing donation must cover the locked balance"
+          (amount >= ledger.balance)
+        assertMsg "ntt: a replacing donation must be positive" (amount > 0.0)
+        receivedCids <- receiveDonation this donor amount donorHoldingCids extraArgs
+        newCustodyHoldingCids <- requireTrackableCustodyHoldings receivedCids
+        exercise ledgerCid SetCustodyHoldings with newCustodyHoldingCids
+
+    -- | A custodial admin replaces the tracked list with holdings the custodian
+    -- owns, together covering the ledger balance. Repairs a list that names an
+    -- archived holding. A gg-adminned deployment uses 'ReplaceCustodyByDonation'.
+    nonconsuming choice ReplaceCustodyHoldings : ContractId LockedLedger
+      with
+        ledgerCid              : ContractId LockedLedger
+        replacementHoldingCids : [ContractId Holding]
+      controller admin
+      do
+        assertMsg "ntt: replacement is only for lock/unlock deployments"
+          (tokenConfig == LockUnlock)
+        assertMsg "ntt: a gg-adminned deployment replaces with ReplaceCustodyByDonation"
+          (admin /= guardianGovernance)
+        assertMsg "ntt: no replacement holdings" (not (null replacementHoldingCids))
+        ledger <- resolveLedger this ledgerCid
+        total <- sumCustodyHoldings this replacementHoldingCids
+        assertMsg "ntt: replacement holdings do not cover the locked balance"
+          (total >= ledger.balance)
+        newCustodyHoldingCids <- requireTrackableCustodyHoldings replacementHoldingCids
+        exercise ledgerCid SetCustodyHoldings with newCustodyHoldingCids
+
+    -- | A custodial admin adds holdings it already owns as the reserve custodian to
+    -- the tracked list: top-up or repair after a registry reorganization. Each
+    -- holding must be the custodian's own, of this instrument and unlocked. A
+    -- gg-adminned deployment uses 'TopUpCustody'.
+    nonconsuming choice AdoptCustodyHoldings : ContractId LockedLedger
+      with
+        ledgerCid          : ContractId LockedLedger
+        adoptedHoldingCids : [ContractId Holding]
+      controller admin
+      do
+        assertMsg "ntt: adoption is only for lock/unlock deployments"
+          (tokenConfig == LockUnlock)
+        assertMsg "ntt: a gg-adminned deployment tops up with TopUpCustody"
+          (admin /= guardianGovernance)
+        assertMsg "ntt: no holdings to adopt" (not (null adoptedHoldingCids))
+        ledger <- resolveLedger this ledgerCid
+        _ <- sumCustodyHoldings this adoptedHoldingCids
+        newCustodyHoldingCids <- requireTrackableCustodyHoldings
+          (ledger.custodyHoldingCids <> adoptedHoldingCids)
+        exercise ledgerCid SetCustodyHoldings with newCustodyHoldingCids
 
     -- | Inbound mint (burn/mint), permissionless. Any @executor@ relays the VAA;
     -- 'verifyInboundTransfer' is the gate. Runs inside the recipient's standing

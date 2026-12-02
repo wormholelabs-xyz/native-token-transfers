@@ -46,7 +46,6 @@ const (
 	roleCoreState                       = "CoreState"
 	roleCoveringReplayNode              = "covering ReplayNode"
 	roleLockedLedger                    = "LockedLedger"
-	roleCustodyPotHolding               = "custody pot Holding"
 	roleCommittedTransferFactory        = "committed TransferFactory"
 	roleCommittedCanonicalCoinFactory   = "committed canonical CoinFactory"
 	roleRecipientTransferPreapproval    = "recipient TransferPreapproval"
@@ -111,8 +110,8 @@ type daNttManager struct {
 }
 
 type daLockedLedger struct {
-	ManagerAddress    nttManagerAddressValue `json:"managerAddress"`
-	CustodyHoldingCid *string                `json:"custodyHoldingCid"`
+	ManagerAddress     nttManagerAddressValue `json:"managerAddress"`
+	CustodyHoldingCids []string               `json:"custodyHoldingCids"`
 }
 
 type daReplayNode struct {
@@ -735,9 +734,37 @@ func isCustodyPotHoldingTemplate(pot acsEntry) bool {
 	return isHoldingTail && checkUpstreamTemplate(qualifiedTemplate, pot.PackageName, pot.TemplateID) == nil
 }
 
-// fetchPotHolding reads the custody pot (a CIP-56 Coin or a Canton Coin Amulet) by the contract
-// id its LockedLedger names, at the latest ledger state; an archived pot gives a failed
-// submission and a retry.
+// maxTrackedCustodyHoldings is Wormhole.Ntt.Ledger.maxTrackedCustodyHoldings.
+const maxTrackedCustodyHoldings = 8
+
+// roleTrackedCustodyHolding is the role of the index-th holding a LockedLedger tracks.
+func roleTrackedCustodyHolding(index int) string {
+	return fmt.Sprintf("tracked custody Holding %d", index)
+}
+
+// appendTrackedCustodyHoldingsOrMissing discloses each holding the LockedLedger tracks, in list
+// order; one the service cannot read goes to the missing list.
+func (srv *server) appendTrackedCustodyHoldingsOrMissing(ctx context.Context, ledger daLockedLedger, disclosures []flowDisclosureEntry, missing []flowMissingEntry) ([]flowDisclosureEntry, []flowMissingEntry, error) {
+	if len(ledger.CustodyHoldingCids) > maxTrackedCustodyHoldings {
+		return nil, nil, newFlowError(http.StatusBadGateway, "LockedLedger tracks %d custody holdings, at most %d", len(ledger.CustodyHoldingCids), maxTrackedCustodyHoldings)
+	}
+	for index, holdingCid := range ledger.CustodyHoldingCids {
+		holding, found, err := srv.fetchPotHolding(ctx, contractID(holdingCid))
+		if err != nil {
+			return nil, nil, err
+		}
+		if found {
+			disclosures = append(disclosures, discloseAs(roleTrackedCustodyHolding(index), holding))
+		} else {
+			missing = append(missing, missingEntry(roleTrackedCustodyHolding(index)))
+		}
+	}
+	return disclosures, missing, nil
+}
+
+// fetchPotHolding reads a tracked custody holding (a CIP-56 Coin or a Canton Coin Amulet) by the
+// contract id its LockedLedger names, at the latest ledger state; an archived holding gives a
+// failed submission and a retry.
 func (srv *server) fetchPotHolding(ctx context.Context, potContractID contractID) (acsEntry, bool, error) {
 	pot, found, err := srv.acs.ActiveContractByID(ctx, srv.readersFor(tailCoin), potContractID)
 	if err != nil {
@@ -823,16 +850,9 @@ func (srv *server) assembleRelease(ctx context.Context, request releaseRequest, 
 	}
 	missing := make([]flowMissingEntry, 0)
 
-	if ledger.value.CustodyHoldingCid != nil {
-		pot, found, err := srv.fetchPotHolding(ctx, contractID(*ledger.value.CustodyHoldingCid))
-		if err != nil {
-			return nil, err
-		}
-		if found {
-			disclosures = append(disclosures, discloseAs(roleCustodyPotHolding, pot))
-		} else {
-			missing = append(missing, missingEntry(roleCustodyPotHolding))
-		}
+	disclosures, missing, err = srv.appendTrackedCustodyHoldingsOrMissing(ctx, ledger.value, disclosures, missing)
+	if err != nil {
+		return nil, err
 	}
 
 	disclosures, missing, err = srv.appendCommittedTransferFactoryOrMissing(ctx, managerContract.value, disclosures, missing)
@@ -974,15 +994,10 @@ func (srv *server) assembleAcceptAdmin(ctx context.Context, request acceptAdminR
 		}
 		disclosures = append(disclosures, discloseAs(roleLockedLedger, ledger.entry))
 
-		if ledger.value.CustodyHoldingCid != nil {
-			pot, found, err := srv.fetchPotHolding(ctx, contractID(*ledger.value.CustodyHoldingCid))
+		if len(ledger.value.CustodyHoldingCids) > 0 {
+			disclosures, missing, err = srv.appendTrackedCustodyHoldingsOrMissing(ctx, ledger.value, disclosures, missing)
 			if err != nil {
 				return nil, err
-			}
-			if found {
-				disclosures = append(disclosures, discloseAs(roleCustodyPotHolding, pot))
-			} else {
-				missing = append(missing, missingEntry(roleCustodyPotHolding))
 			}
 			disclosures, missing, err = srv.appendCommittedTransferFactoryOrMissing(ctx, managerContract.value, disclosures, missing)
 			if err != nil {
@@ -1037,16 +1052,9 @@ func (srv *server) assembleTransfer(ctx context.Context, request transferRequest
 		}
 		disclosures = append(disclosures, discloseAs(roleLockedLedger, ledger.entry))
 
-		if ledger.value.CustodyHoldingCid != nil {
-			pot, found, err := srv.fetchPotHolding(ctx, contractID(*ledger.value.CustodyHoldingCid))
-			if err != nil {
-				return nil, err
-			}
-			if found {
-				disclosures = append(disclosures, discloseAs(roleCustodyPotHolding, pot))
-			} else {
-				missing = append(missing, missingEntry(roleCustodyPotHolding))
-			}
+		disclosures, missing, err = srv.appendTrackedCustodyHoldingsOrMissing(ctx, ledger.value, disclosures, missing)
+		if err != nil {
+			return nil, err
 		}
 
 		disclosures, missing, err = srv.appendCommittedTransferFactoryOrMissing(ctx, managerContract.value, disclosures, missing)

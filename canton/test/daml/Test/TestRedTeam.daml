@@ -239,11 +239,14 @@ ledgerOf env managerAddress = do
     [entry] -> pure entry
     found -> abort ("expected one ledger, got " <> show (length found))
 
+-- | The ledger's single tracked custody holding; aborts on any other count.
 custodyPotOf : RedTeamEnv -> ContractId NttManager -> Script (ContractId Holding)
 custodyPotOf env managerCid = do
   mgr <- managerOf env managerCid
   (_, ledger) <- ledgerOf env mgr.managerAddress
-  pure (fromSome ledger.custodyHoldingCid)
+  case ledger.custodyHoldingCids of
+    [pot] -> pure pot
+    tracked -> abort ("expected one tracked custody holding, got " <> show (length tracked))
 
 transferPreapprovalOf : RedTeamEnv -> Party -> Script (ContractId TransferPreapproval)
 transferPreapprovalOf env owner = do
@@ -400,13 +403,11 @@ signInboundTransfer key inbound = signVaa key VaaSpec with
 data InboundCall = InboundCall with
     executor             : Party
     recipient            : Party
-    explicitInputs       : [ContractId Holding]
     replayNamespace      : Optional Text  -- None: the manager's own
 
 inboundCallBy : RedTeamEnv -> Party -> Party -> InboundCall
 inboundCallBy env executor recipient = InboundCall with
   executor, recipient
-  explicitInputs = []
   replayNamespace = None
 
 replayNodeFor : RedTeamEnv -> NttManager -> InboundCall -> EncodedVaa -> Script (ContractId ReplayNode)
@@ -430,7 +431,6 @@ releaseAttempt env managerCid call vaaBytes = do
       vaaBytes
       recipient = call.recipient
       ledgerCid
-      inputHoldingCids = call.explicitInputs
       extraArgs = receiverPreapprovalArgs recipientPreapprovalCid
 
 mintAttempt : RedTeamEnv -> ContractId NttManager -> InboundCall -> EncodedVaa -> Script (Either SubmitError ())
@@ -548,15 +548,11 @@ testRedTeamReplayRejected = do
   releaseAttempt env lockA (inboundCallBy env bob bob) releaseVaa >>= expectAccepted "first release"
   mintVaa <- signInboundTransfer env.guardianKey (inboundTransferTo managerC.managerAddress bob 2 10000000)
   mintAttempt env mintC (inboundCallBy env relayer bob) mintVaa >>= expectAccepted "first mint"
-  potA <- custodyPotOf env lockA
-
   checkAttacksRejected
     [ AttackCase "release replay, same executor" "digest already consumed" $
         releaseAttempt env lockA (inboundCallBy env relayer bob) releaseVaa
     , AttackCase "release replay, other executor" "digest already consumed" $
         releaseAttempt env lockA (inboundCallBy env otherRelayer bob) releaseVaa
-    , AttackCase "release replay with explicit custody holding" "digest already consumed" $
-        releaseAttempt env lockA ((inboundCallBy env relayer bob) with explicitInputs = [potA]) releaseVaa
     , AttackCase "release VAA on a second manager of the same admin" "wrong recipient manager" $
         releaseAttempt env lockB (inboundCallBy env relayer bob) releaseVaa
     , AttackCase "release VAA against another deployment's replay trie" "replay node namespace mismatch" $
@@ -590,44 +586,24 @@ testRedTeamLedgerOverdrawRejected = do
   lockFrom env alice lockB 100000000
   managerA <- managerOf env lockA
   managerB <- managerOf env lockB
-  potB <- custodyPotOf env lockB
   let signToA sequence wireAmount =
         signInboundTransfer env.guardianKey (inboundTransferTo managerA.managerAddress bob sequence wireAmount)
   aboveBalanceVaa <- signToA 1 150000000
-  aboveBalanceFromPotBVaa <- signToA 2 150000000
   checkAttacksRejected
     [ AttackCase "release more than locked" "exceeds this deployment's locked balance" $
         releaseAttempt env lockA (inboundCallBy env relayer bob) aboveBalanceVaa
-    , AttackCase "release above balance from the sibling deployment's pot" "exceeds this deployment's locked balance" $
-        releaseAttempt env lockA ((inboundCallBy env relayer bob) with explicitInputs = [potB]) aboveBalanceFromPotBVaa
     ]
-
-  -- A stranger merges both pots under A's hint: value-neutral.
-  potA <- custodyPotOf env lockA
-  (ledgerA, _) <- ledgerOf env managerA.managerAddress
-  _ <- submit (withReads env [relayer] [admin]) do
-    exerciseCmd lockA ConsolidateCustody with
-      caller = relayer
-      ledgerCid = ledgerA
-      custodyHoldingCids = [potA, potB]
-      extraArgs = emptyExtraArgs
-  afterConsolidationVaa <- signToA 3 150000000
-  checkAttacksRejected
-    [ AttackCase "release above balance after consolidation" "exceeds this deployment's locked balance" $
-        releaseAttempt env lockA (inboundCallBy env relayer bob) afterConsolidationVaa ]
 
   drainVaa <- signToA 4 100000000
   releaseAttempt env lockA (inboundCallBy env bob bob) drainVaa >>= expectAccepted "drain A"
   afterDrainVaa <- signToA 5 1
   checkAttacksRejected
-    [ AttackCase "release from a drained deployment holding the sibling's funds" "exceeds this deployment's locked balance" $
+    [ AttackCase "release from a drained deployment" "exceeds this deployment's locked balance" $
         releaseAttempt env lockA (inboundCallBy env relayer bob) afterDrainVaa ]
 
-  -- B still pays out its own balance from the remaining custody holding.
-  potA' <- custodyPotOf env lockA
+  -- B still pays out its own balance from its own tracked holdings.
   bVaa <- signInboundTransfer env.guardianKey (inboundTransferTo managerB.managerAddress bob 6 100000000)
-  releaseAttempt env lockB ((inboundCallBy env bob bob) with explicitInputs = [potA']) bVaa
-    >>= expectAccepted "B release from the merged pot"
+  releaseAttempt env lockB (inboundCallBy env bob bob) bVaa >>= expectAccepted "B release"
   coinBalance env.issuer admin (issuerInstrument env) >>= (=== 0.0)
   coinBalance env.issuer bob (issuerInstrument env) >>= (=== 2.0)
 
@@ -851,12 +827,12 @@ testRedTeamLyingHoldingsRejected = do
   aliceBridgedCoin <- mintCoinVia env.gg bridgedFactory managerC.instrumentId alice 1.0
   malloryBridgedCoin <- mintCoinVia env.gg bridgedFactory managerC.instrumentId mallory 0.01
   checkAttacksRejected
-    [ AttackCase "lock a forged holding claiming the instrument" "not a Coin issued by this registry" $ do
+    [ AttackCase "lock a forged holding claiming the instrument" "ntt: sender holding not signed by the instrument admin" $ do
         forged <- forgedHolding (issuerInstrument env)
         transferAttempt env mallory lockA (outboundTransferOf 100000000 [forged])
-    , AttackCase "lock another user's coin" "transfer input not owned by sender" $
+    , AttackCase "lock another user's coin" "requires one of the stakeholders" $
         transferAttempt env mallory lockA (outboundTransferOf 100000000 [aliceCoin])
-    , AttackCase "lock a coin of another instrument" "transfer input instrument mismatch" $
+    , AttackCase "lock a coin of another instrument" "ntt: sender holding instrument mismatch" $
         transferAttempt env mallory lockA (outboundTransferOf 100000000 [otherCoin])
     , AttackCase "burn a forged holding claiming the bridged instrument" "burn input is not a Coin" $ do
         forged <- forgedHolding managerC.instrumentId
@@ -910,18 +886,13 @@ testRedTeamUnauthorizedMovesRejected = do
     , AttackCase "gg alone sets a peer" "requires authorizers" $ setPeerAs env.gg
     , AttackCase "mallory debits the ledger" "requires authorizers" $
         fmap (const ()) <$> trySubmit (withReads env [mallory] []) do
-          exerciseCmd ledgerA Debit with amount = 1.0, newCustodyHint = None
-    , AttackCase "relayer releases from a non-custodian holding" "requires one of the stakeholders" $ do
-        vaaBytes <- signInboundTransfer env.guardianKey (inboundTransferTo managerA.managerAddress bob 1 10000000)
-        releaseAttempt env lockA ((inboundCallBy env relayer bob) with explicitInputs = [aliceCoin]) vaaBytes
-    , AttackCase "relayer consolidates a non-custodian holding" "requires one of the stakeholders" $
+          exerciseCmd ledgerA Debit with amount = 1.0, newCustodyHoldingCids = []
+    , AttackCase "relayer adopts a non-custodian holding" "requires authorizers" $
         fmap (const ()) <$> trySubmit (withReads env [relayer] [alice]) do
-          exerciseCmd lockA ConsolidateCustody with
-            caller = relayer
+          exerciseCmd lockA AdoptCustodyHoldings with
             ledgerCid = ledgerA
-            custodyHoldingCids = [potA, aliceCoin]
-            extraArgs = emptyExtraArgs
-    , AttackCase "mallory locks from the custody pot" "transfer input not owned by sender" $
+            adoptedHoldingCids = [aliceCoin]
+    , AttackCase "mallory locks from the custody pot" "ntt: sender holding is not owned by the sender" $
         transferAttempt env mallory lockA (outboundTransferOf 100000000 [potA])
     , AttackCase "mallory creates her own proposal for the deployment" "requires authorizers" $
         fmap (const ()) <$> trySubmit (withReads env [mallory] []) do
@@ -1034,16 +1005,17 @@ testRedTeamQuorumCustodyRegistryCannotMintBridgedInstrument = do
   managerR.reserveCustodian === env.nttCustody
 
   checkAttacksRejected
-    [ AttackCase "registry mints a gg-administered instrument as the custody sender" "CoinFactory:CoinFactory) requires authorizers" $ do
-        custodyHoldings <- forA [1.0, 2.0] \amount -> toInterfaceContractId @Holding <$> submit registryAdmin do
+    [ AttackCase "registry mints a gg-administered instrument during a custody top-up" "CoinFactory:CoinFactory) requires authorizers" $ do
+        donatedHolding <- toInterfaceContractId @Holding <$> submit registryAdmin do
           createCmd RegistryHolding with
-            registryAdmin, owner = reserveOwnerOf managerR, instrumentId = registryInstrument, amount
+            registryAdmin, owner = registryAdmin, instrumentId = registryInstrument, amount = 1.0
         (ledgerR, _) <- ledgerOf env managerR.managerAddress
         fmap (const ()) <$> trySubmit (withReads env [registryAdmin] []) do
-          exerciseCmd lockR ConsolidateCustody with
-            caller = registryAdmin
+          exerciseCmd lockR TopUpCustody with
+            donor = registryAdmin
             ledgerCid = ledgerR
-            custodyHoldingCids = custodyHoldings
+            amount = 1.0
+            donorHoldingCids = [donatedHolding]
             extraArgs = emptyExtraArgs
     ]
   coinBalance env.gg registryAdmin managerC.instrumentId >>= (=== 0.0)
@@ -1187,16 +1159,17 @@ testRedTeamQuorumCustodyRegistryCannotUseGovernanceAuthority = do
             additionalPayload = mempty
         transceiverPayload = mempty
       consolidateWithContext contextValues = do
-        custodyHoldings <- forA [1.0, 2.0] \amount -> toInterfaceContractId @Holding <$> submit registryAdmin do
+        donatedHolding <- toInterfaceContractId @Holding <$> submit registryAdmin do
           createCmd RegistryHolding with
-            registryAdmin, owner = reserveOwnerOf registryManager, instrumentId = registryInstrument, amount
+            registryAdmin, owner = registryAdmin, instrumentId = registryInstrument, amount = 1.0
         (ledgerCid, _) <- ledgerOf env registryManager.managerAddress
         victimEmitterCid <- resolveEmitter env.gg victim.transceiverEmitterId
         fmap (const ()) <$> trySubmit (withReads env [registryAdmin] []) do
-          exerciseCmd registryLock ConsolidateCustody with
-            caller = registryAdmin
+          exerciseCmd registryLock TopUpCustody with
+            donor = registryAdmin
             ledgerCid
-            custodyHoldingCids = custodyHoldings
+            amount = 1.0
+            donorHoldingCids = [donatedHolding]
             extraArgs = ExtraArgs with
               context = ChoiceContext with
                 values = TextMap.fromList
@@ -1221,9 +1194,8 @@ testRedTeamQuorumCustodyRegistryCannotUseGovernanceAuthority = do
 
 -- | With @nttCustody@ as the reserve custodian on the issuer's production-like
 -- registry: the hand-off to gg moves the pot to @nttCustody@, a lock merges
--- into it, a third-party relayer releases from it, a stranger consolidates
--- it with a donated holding, and the demotion moves the ledger balance to
--- the next admin. The donated surplus stays with @nttCustody@.
+-- into it, a third-party relayer releases from it, a donor tops it up,
+-- and the demotion moves the ledger balance to the next admin. The donated surplus stays with @nttCustody@.
 -- gg owns no custody holding at any step.
 testQuorumCustodyReserveLifecycleOnCoinRegistry : Script ()
 testQuorumCustodyReserveLifecycleOnCoinRegistry = do
@@ -1254,22 +1226,22 @@ testQuorumCustodyReserveLifecycleOnCoinRegistry = do
   releaseAttempt env lockA (inboundCallBy env relayer bob) releaseVaa >>= expectAccepted "third-party release from nttCustody"
   checkBalances [(bob, 0.4), (env.nttCustody, 1.1), (env.gg, 0.0)]
 
-  potCid <- custodyPotOf env lockA
-  donatedCid <- mintIssuerCoin env env.nttCustody 0.2
+  donatedCid <- mintIssuerCoin env alice 0.2
   custodyPreapprovalCid <- transferPreapprovalOf env env.nttCustody
   (ledgerCid, _) <- ledgerOf env managerA.managerAddress
-  ledgerCid <- submit (withReads env [relayer] []) do
-    exerciseCmd lockA ConsolidateCustody with
-      caller = relayer
+  ledgerCid <- submit (withReads env [alice] []) do
+    exerciseCmd lockA TopUpCustody with
+      donor = alice
       ledgerCid
-      custodyHoldingCids = [potCid, donatedCid]
+      amount = 0.2
+      donorHoldingCids = [donatedCid]
       extraArgs = receiverPreapprovalArgs custodyPreapprovalCid
   Some ledger <- queryContractId env.gg ledgerCid
   ledger.balance === 1.1
-  mergedPot <- custodyPotOf env lockA
-  Some mergedPotHolding <- queryInterfaceContractId env.nttCustody mergedPot
-  mergedPotHolding.owner === env.nttCustody
-  mergedPotHolding.amount === 1.3
+  trackedHoldings <- forA ledger.custodyHoldingCids \cid ->
+    fromSome <$> queryInterfaceContractId env.nttCustody cid
+  [ holding.owner | holding <- trackedHoldings ] === map (const env.nttCustody) trackedHoldings
+  sum [ holding.amount | holding <- trackedHoldings ] === 1.3
 
   nextAdminPreapprovalCid <- transferPreapprovalOf env nextAdmin
   (lockA, _) <- submit (withReads env [env.gg, nextAdmin] []) do
@@ -1314,10 +1286,10 @@ issuerCoinsOf env owner = do
   coins <- query @Coin env.issuer
   pure [ entry | entry@(_, coin) <- coins, coin.owner == owner, coin.instrumentId == issuerInstrument env ]
 
--- | Two deployments A and B share one reserve custodian, and a stranger
--- merges their reserves into one pot under A's hint. A hand-off of A moves
--- exactly A's ledger balance to A's new custodian. B's reserve stays with the
--- old custodian, and B can still release its full balance. A hand-off must
+-- | Two deployments A and B share one reserve custodian. A hand-off of A moves
+-- exactly A's ledger balance from A's tracked holdings to A's new custodian.
+-- B's tracked holdings stay with the old custodian, unchanged, and B can still
+-- release its full balance. A hand-off must
 -- take exactly the balance from the old custodian and deliver exactly the
 -- balance to the new one.
 testRedTeamAdminTransferMovesOnlyTheLedgerBalance : Script ()
@@ -1348,19 +1320,7 @@ testRedTeamAdminTransferMovesOnlyTheLedgerBalance = do
           QuorumPromotionFromAdmin -> (env.gg, env.nttCustody)
           SuccessionBetweenAdmins -> (nextAdmin, nextAdmin)
 
-    potA <- custodyPotOf env lockA
-    potB <- custodyPotOf env lockB
-    oldCustodianPreapprovalCid <- transferPreapprovalOf env oldCustodian
-    (ledgerA, _) <- ledgerOf env managerA.managerAddress
-    _ <- submit (withReads env [stranger] [oldCustodian]) do
-      exerciseCmd lockA ConsolidateCustody with
-        caller = stranger
-        ledgerCid = ledgerA
-        custodyHoldingCids = [potA, potB]
-        extraArgs = receiverPreapprovalArgs oldCustodianPreapprovalCid
-    pooledPot <- custodyPotOf env lockA
-    Some pooledPotHolding <- queryInterfaceContractId oldCustodian pooledPot
-    pooledPotHolding.amount === 4.0
+    trackedBBefore <- (.custodyHoldingCids) . snd <$> ledgerOf env managerB.managerAddress
 
     lockA <- transferAdminAttempt env lockA newAdmin managerA.factory
       >>= either (\err -> abort ("hand-off failed: " <> rejectionText err)) pure
@@ -1371,19 +1331,14 @@ testRedTeamAdminTransferMovesOnlyTheLedgerBalance = do
     checkBalance env.gg 0.0
     (_, ledgerAfter) <- ledgerOf env managerA.managerAddress
     ledgerAfter.balance === 1.0
-    Some handedOffHolding <- queryInterfaceContractId newCustodian (fromSome ledgerAfter.custodyHoldingCid)
+    [handedOffCid] <- pure ledgerAfter.custodyHoldingCids
+    Some handedOffHolding <- queryInterfaceContractId newCustodian handedOffCid
     handedOffHolding.owner === newCustodian
     handedOffHolding.amount === 1.0
 
-    [(keptCoinCid, keptCoin)] <- issuerCoinsOf env oldCustodian
+    [(_, keptCoin)] <- issuerCoinsOf env oldCustodian
     keptCoin.amount === 3.0
-    (ledgerB, _) <- ledgerOf env managerB.managerAddress
-    _ <- submit (withReads env [stranger] [oldCustodian]) do
-      exerciseCmd lockB ConsolidateCustody with
-        caller = stranger
-        ledgerCid = ledgerB
-        custodyHoldingCids = [toInterfaceContractId @Holding keptCoinCid]
-        extraArgs = emptyExtraArgs
+    (.custodyHoldingCids) . snd <$> ledgerOf env managerB.managerAddress >>= (=== trackedBBefore)
     releaseB <- signInboundTransfer env.guardianKey (inboundTransferTo managerB.managerAddress bob 10 300000000)
     releaseAttempt env lockB (inboundCallBy env bob bob) releaseB >>= expectAccepted "B releases its full balance"
     (_, ledgerBAfter) <- ledgerOf env managerB.managerAddress
@@ -1404,16 +1359,17 @@ testRedTeamAdminTransferMovesOnlyTheLedgerBalance = do
         lockA' <- submit admin do exerciseCmd lockA SetFactory with newFactory
         fmap (const ()) <$> transferAdminAttempt env lockA' nextAdmin newFactory
   checkAttacksRejected
-    [ AttackCase "hand-off with a pot below the ledger balance" "custody pot does not cover the locked balance" do
+    [ AttackCase "hand-off after the custodial admin spent its tracked pot outside the bridge" "NotActive" do
         lockA <- lockedDeployment
         managerA <- managerOf env lockA
-        (ledgerA, _) <- ledgerOf env managerA.managerAddress
-        smallHolding <- mintIssuerCoin env admin 0.5
-        _ <- submit (withReads env [admin] []) do
-          exerciseCmd lockA ConsolidateCustody with
-            caller = admin
-            ledgerCid = ledgerA
-            custodyHoldingCids = [smallHolding]
+        pot <- custodyPotOf env lockA
+        _ <- submit (actAs env.issuer <> actAs admin) do
+          exerciseCmd (toInterfaceContractId @BurnMintFactory env.issuerFactoryCid) BurnMintFactory_BurnMint with
+            expectedAdmin = env.issuer
+            instrumentId = issuerInstrument env
+            inputHoldingCids = [pot]
+            outputs = []
+            extraActors = [admin]
             extraArgs = emptyExtraArgs
         fmap (const ()) <$> transferAdminAttempt env lockA nextAdmin managerA.factory
     , AttackCase "hand-off through a registry that surcharges the old custodian" "registry did not take the exact transfer amount from the sender" do
@@ -1596,14 +1552,13 @@ testRedTeamThirdPartyReleaseRejectsInexactCustodianOutflow = do
           None -> pure lockA
           Some factory -> submit admin do exerciseCmd lockA SetFactory with newFactory = factory
         managerA <- managerOf env lockA'
-        potA <- custodyPotOf env lockA'
         releaseVaa <- signInboundTransfer env.guardianKey (inboundTransferTo managerA.managerAddress bob 1 40000000)
-        releaseAttempt env lockA' (call potA) releaseVaa
+        releaseAttempt env lockA' call releaseVaa
       misreportingFactory custodianSurcharge changeOwner = do
         factoryCid <- submit env.issuer do
           createCmd SenderSideMisreportingFactory with issuer = env.issuer, custodianSurcharge, changeOwner
         pure (Some (TransferFactoryCid (toInterfaceContractId @TransferFactory factoryCid)))
-      byRelayer _ = inboundCallBy env relayer bob
+      byRelayer = inboundCallBy env relayer bob
   checkAttacksRejected
     [ AttackCase "registry charges the custodian on top of the release" "did not take the exact transfer amount from the sender" do
         factory <- misreportingFactory 0.01 None
@@ -1618,8 +1573,6 @@ testRedTeamThirdPartyReleaseRejectsInexactCustodianOutflow = do
         factoryCid <- submit env.issuer do
           createCmd MockTransferFactory with admin = env.issuer, pending = True, skim = 0.0, preapprovedReceivers = []
         releaseThrough (Some (TransferFactoryCid (toInterfaceContractId @TransferFactory factoryCid))) byRelayer
-    , AttackCase "custody pot listed twice" "duplicate input holding" $
-        releaseThrough None \potA -> (inboundCallBy env relayer bob) with explicitInputs = [potA, potA]
     ]
   -- Control: the same registry with exact settlement accepts a third-party release.
   exactFactory <- misreportingFactory 0.0 None

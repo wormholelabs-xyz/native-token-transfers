@@ -547,12 +547,13 @@ func nttManagerArgBeforeNtt040(admin, gg, managerAddress, tokenConfig, factoryTa
 	)
 }
 
+// ledgerArg is a LockedLedger that tracks the custody holding potCid, or none when nil.
 func ledgerArg(managerAddress string, potCid *string) string {
-	pot := "null"
+	tracked := "[]"
 	if potCid != nil {
-		pot = fmt.Sprintf("%q", *potCid)
+		tracked = fmt.Sprintf("[%q]", *potCid)
 	}
-	return fmt.Sprintf(`{"managerAddress":{"tag":"NttManagerAddress","value":%q},"custodyHoldingCid":%s}`, managerAddress, pot)
+	return fmt.Sprintf(`{"managerAddress":{"tag":"NttManagerAddress","value":%q},"custodyHoldingCids":%s}`, managerAddress, tracked)
 }
 
 // replayNodeArg is a ReplayNode of an NTT trie: gg is both the consumer and the guardianGovernance.
@@ -1144,9 +1145,78 @@ func TestHandleFlows_Release_HappyPath_WithPotAndRecipient(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	resp := decodeFlowResponse(t, rr)
 	assert.Equal(t,
-		[]string{roleNttManager, roleCoreState, roleCoveringReplayNode, roleLockedLedger, roleCustodyPotHolding, roleCommittedTransferFactory, roleRecipientTransferPreapproval},
+		[]string{roleNttManager, roleCoreState, roleCoveringReplayNode, roleLockedLedger, roleTrackedCustodyHolding(0), roleCommittedTransferFactory, roleRecipientTransferPreapproval},
 		rolesOf(resp.Disclosures))
 	assert.Empty(t, resp.Missing)
+}
+
+func TestHandleFlows_Release_DisclosesEveryTrackedCustodyHolding(t *testing.T) {
+	trackedLedgerJSON := func(b baseFixtures, holdingCids []string) string {
+		quoted := make([]string, len(holdingCids))
+		for index, holdingCid := range holdingCids {
+			quoted[index] = fmt.Sprintf("%q", holdingCid)
+		}
+		argument := fmt.Sprintf(`{"managerAddress":{"tag":"NttManagerAddress","value":%q},"custodyHoldingCids":[%s]}`, b.managerAddr, strings.Join(quoted, ","))
+		return acsContractJSONWithArg("pkg:"+tailLockedLedger, "ledger-cid-1", "bGVkZ2Vy", "sync1", argument)
+	}
+	holdingCidsOf := func(count int) []string {
+		holdingCids := make([]string, count)
+		for index := range holdingCids {
+			holdingCids[index] = fmt.Sprintf("tracked-cid-%d", index)
+		}
+		return holdingCids
+	}
+	cases := []struct {
+		name        string
+		tracked     []string
+		visible     []string
+		wantStatus  int
+		wantServed  []string
+		wantMissing []string
+	}{
+		{"two tracked, both visible", holdingCidsOf(2), holdingCidsOf(2), http.StatusOK, []string{roleTrackedCustodyHolding(0), roleTrackedCustodyHolding(1)}, nil},
+		{"two tracked, the second invisible", holdingCidsOf(2), holdingCidsOf(1), http.StatusOK, []string{roleTrackedCustodyHolding(0)}, []string{roleTrackedCustodyHolding(1)}},
+		{"none tracked", nil, nil, http.StatusOK, nil, nil},
+		{"the bound", holdingCidsOf(maxTrackedCustodyHoldings), holdingCidsOf(maxTrackedCustodyHoldings), http.StatusOK, nil, nil},
+		{"one past the bound", holdingCidsOf(maxTrackedCustodyHoldings + 1), holdingCidsOf(maxTrackedCustodyHoldings + 1), http.StatusBadGateway, nil, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBaseFixtures(tokenConfigLockUnlock)
+			coins := make([]string, len(tc.visible))
+			for index, holdingCid := range tc.visible {
+				coins[index] = acsContractJSONWithArg("pkg:"+tailCoin, holdingCid, "Y29pbg==", "sync1", "{}")
+			}
+			srv := newFlowTestServer(t, flowFixtures{
+				tailNttManager:   jsonArray(b.managerJSON()),
+				tailCoreState:    jsonArray(b.coreStateJSON()),
+				tailReplayNode:   jsonArray(b.replayNodeJSON("")),
+				tailLockedLedger: jsonArray(trackedLedgerJSON(b, tc.tracked)),
+				tailCoinFactory:  jsonArray(b.factoryJSON()),
+				tailCoin:         jsonArray(coins...),
+			})
+			rr := requestFlow(t, srv, "release", "manager="+b.managerAddr+"&digest="+b.digest)
+			require.Equal(t, tc.wantStatus, rr.Code, rr.Body.String())
+			if tc.wantStatus != http.StatusOK {
+				return
+			}
+			resp := decodeFlowResponse(t, rr)
+			served := make([]string, 0)
+			for _, role := range rolesOf(resp.Disclosures) {
+				if strings.HasPrefix(role, "tracked custody Holding ") {
+					served = append(served, role)
+				}
+			}
+			if tc.wantServed != nil {
+				assert.Equal(t, tc.wantServed, served)
+			} else {
+				assert.Len(t, served, len(tc.tracked))
+			}
+			for _, role := range tc.wantMissing {
+				assert.Contains(t, missingRolesOf(resp.Missing), role)
+			}
+		})
+	}
 }
 
 func TestHandleFlows_Release_PotHintedNotVisible_Missing(t *testing.T) {
@@ -1164,7 +1234,7 @@ func TestHandleFlows_Release_PotHintedNotVisible_Missing(t *testing.T) {
 	rr := requestFlow(t, srv, "release", "manager="+b.managerAddr+"&digest="+b.digest)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	resp := decodeFlowResponse(t, rr)
-	assert.Contains(t, missingRolesOf(resp.Missing), roleCustodyPotHolding)
+	assert.Contains(t, missingRolesOf(resp.Missing), roleTrackedCustodyHolding(0))
 }
 
 func TestHandleFlows_Release_RecipientPreapprovalAbsent_Missing(t *testing.T) {
@@ -1333,7 +1403,7 @@ func TestHandleFlows_AcceptAdmin_LockUnlock_WithPot(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	resp := decodeFlowResponse(t, rr)
 	assert.Equal(t,
-		[]string{roleNttManager, roleCoreState, roleCoveringReplayNode, roleAdminTransferProposal, roleLockedLedger, roleCustodyPotHolding, roleCommittedTransferFactory, roleNewCustodianTransferPreapproval},
+		[]string{roleNttManager, roleCoreState, roleCoveringReplayNode, roleAdminTransferProposal, roleLockedLedger, roleTrackedCustodyHolding(0), roleCommittedTransferFactory, roleNewCustodianTransferPreapproval},
 		rolesOf(resp.Disclosures))
 	assert.Equal(t, "pre-"+b.nttCustody, resp.Disclosures[len(resp.Disclosures)-1].ContractID)
 	assert.Empty(t, resp.Missing)
@@ -1432,7 +1502,7 @@ func TestHandleFlows_Transfer_LockUnlock(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	resp := decodeFlowResponse(t, rr)
 	assert.Equal(t,
-		[]string{roleNttManager, roleTransceiverEmitter, roleCoreState, roleLockedLedger, roleCustodyPotHolding, roleCommittedTransferFactory, roleCustodianTransferPreapproval},
+		[]string{roleNttManager, roleTransceiverEmitter, roleCoreState, roleLockedLedger, roleTrackedCustodyHolding(0), roleCommittedTransferFactory, roleCustodianTransferPreapproval},
 		rolesOf(resp.Disclosures))
 	assert.Empty(t, resp.Missing)
 }
@@ -2198,14 +2268,14 @@ func TestHandleFlows_AmuletLockUnlock(t *testing.T) {
 			name:            "release",
 			flow:            "release",
 			query:           "manager=" + b.managerAddr + "&digest=" + b.digest + "&recipient=" + testRecipient,
-			wantDisclosures: []string{roleNttManager, roleCoreState, roleCoveringReplayNode, roleLockedLedger, roleCustodyPotHolding},
+			wantDisclosures: []string{roleNttManager, roleCoreState, roleCoveringReplayNode, roleLockedLedger, roleTrackedCustodyHolding(0)},
 			wantMissing:     []string{roleCommittedTransferFactory, roleRecipientTransferPreapproval},
 		},
 		{
 			name:            "transfer",
 			flow:            "transfer",
 			query:           "manager=" + b.managerAddr,
-			wantDisclosures: []string{roleNttManager, roleTransceiverEmitter, roleCoreState, roleLockedLedger, roleCustodyPotHolding},
+			wantDisclosures: []string{roleNttManager, roleTransceiverEmitter, roleCoreState, roleLockedLedger, roleTrackedCustodyHolding(0)},
 			wantMissing:     []string{roleCommittedTransferFactory, roleCustodianTransferPreapproval},
 		},
 		{
@@ -2233,7 +2303,7 @@ func TestHandleFlows_AmuletLockUnlock(t *testing.T) {
 			assert.Equal(t, tc.wantDisclosures, rolesOf(resp.Disclosures))
 			assert.Equal(t, tc.wantMissing, missingRolesOf(resp.Missing))
 			for _, d := range resp.Disclosures {
-				if d.Role == roleCustodyPotHolding {
+				if d.Role == roleTrackedCustodyHolding(0) {
 					assert.Equal(t, potCid, d.ContractID)
 				}
 			}

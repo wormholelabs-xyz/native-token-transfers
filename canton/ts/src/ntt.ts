@@ -113,6 +113,7 @@ import {
   releaseArgument,
   setPausedArgument,
   setPeerArgument,
+  trackedCustodyHoldingRole,
   transferArgument,
 } from "./nttContracts.js";
 import { CantonNttWormholeTransceiver } from "./transceiver.js";
@@ -1321,15 +1322,6 @@ export class CantonNtt<N extends Network, C extends CantonChains>
         throw new NttAnchorError(
           `the LockedLedger holds ${ledger.balance} (10^-10 units). Accepting moves it from the custody pot to the new custodian, which needs the pot, the committed factory and the new custodian's preapproval; this client does not build that transfer yet`
         );
-      if (ledger.custodyHoldingCid !== undefined) {
-        // TransferAdmin reads the pot even when the balance is zero.
-        const pot = flow.roles.get(FLOW_ROLES.custodyPotHolding);
-        if (pot?.contractId !== ledger.custodyHoldingCid)
-          throw new NttAnchorError(
-            `the flow service does not serve the custody pot ${ledger.custodyHoldingCid} the LockedLedger names (it cannot read a third-party custodian's holdings)`
-          );
-        roles.push(FLOW_ROLES.custodyPotHolding);
-      }
     }
     const proposal = current[0]!;
     return this.exerciseEnvelope(
@@ -1800,18 +1792,30 @@ export class CantonNtt<N extends Network, C extends CantonChains>
           `the VAA amount is zero at this token's ${manager.tokenDecimals} decimals`
         );
       const ledgerCoversRelease =
-        ledger.balance >= release && ledger.custodyHoldingCid !== undefined;
+        ledger.balance >= release && ledger.custodyHoldingCids.length > 0;
       // A served node that records the digest skips the coverage check: the ledger then answers with the
       // replay rejection (redeemRejectionProvesDigestConsumed), which a stale or forged node cannot fake.
-      if (!ledgerCoversRelease && !flowReplayNodeRecordsDigest(flow, digest)) {
+      const digestRecorded = flowReplayNodeRecordsDigest(flow, digest);
+      if (!ledgerCoversRelease && !digestRecorded) {
         if (!lastRead) return undefined;
         throw new NttAnchorError(
-          (ledger.custodyHoldingCid === undefined
-            ? "the LockedLedger names no custody pot"
+          (ledger.custodyHoldingCids.length === 0
+            ? "the LockedLedger tracks no custody holding"
             : `the LockedLedger balance ${ledger.balance} does not cover the release of ${release} (units of 10^-10)`) +
             "; the VAA stays redeemable"
         );
       }
+      // Release spends every tracked holding, so each must be disclosed.
+      ledger.custodyHoldingCids.forEach((holdingCid, index) => {
+        if (
+          !digestRecorded &&
+          flow.roles.get(trackedCustodyHoldingRole(index))?.contractId !==
+            holdingCid
+        )
+          throw new NttAnchorError(
+            `the flow service does not serve the tracked custody holding ${holdingCid} the LockedLedger names`
+          );
+      });
       const preapproval = flowNeedsTransferPreapproval(flow)
         ? roleContractId(flow, FLOW_ROLES.recipientTransferPreapproval)
         : optionalRoleContractId(flow, FLOW_ROLES.recipientTransferPreapproval);

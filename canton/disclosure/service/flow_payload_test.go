@@ -65,7 +65,7 @@ func TestFlowEntriesCarryCreateArgumentVerbatim(t *testing.T) {
 	for _, entry := range entries {
 		var role string
 		require.NoError(t, json.Unmarshal(entry["role"], &role))
-		if role == roleCustodyPotHolding {
+		if role == roleTrackedCustodyHolding(0) {
 			_, present := entry["createArgument"]
 			assert.False(t, present, "an entry with no upstream createArgument omits the field: %v", entry)
 			continue
@@ -85,14 +85,14 @@ func TestFlowEntryCreateArgumentAbsentOrNull(t *testing.T) {
 	entry := acsEntry{TemplateID: "pkg:" + tailCoin, ContractID: "c1", CreatedEventBlob: "YmxvYg==", SynchronizerID: "sync1"}
 	for _, createArgument := range []json.RawMessage{nil, json.RawMessage(""), json.RawMessage("null"), json.RawMessage(" null ")} {
 		entry.CreateArgument = createArgument
-		disclosure := discloseAs(roleCustodyPotHolding, entry)
+		disclosure := discloseAs(roleTrackedCustodyHolding(0), entry)
 		assert.Nil(t, disclosure.CreateArgument)
 		encoded, err := json.Marshal(disclosure)
 		require.NoError(t, err)
 		assert.NotContains(t, string(encoded), "createArgument")
 	}
 	entry.CreateArgument = json.RawMessage(`{"owner":"alice"}`)
-	assert.Equal(t, `{"owner":"alice"}`, string(discloseAs(roleCustodyPotHolding, entry).CreateArgument))
+	assert.Equal(t, `{"owner":"alice"}`, string(discloseAs(roleTrackedCustodyHolding(0), entry).CreateArgument))
 }
 
 func TestFlowResponseInvariantsRejectANonObjectCreateArgument(t *testing.T) {

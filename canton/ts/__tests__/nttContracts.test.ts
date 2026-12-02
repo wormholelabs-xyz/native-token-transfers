@@ -106,31 +106,56 @@ describe("LockedLedger layout (ntt 0.7.1)", () => {
       createArgument: Record<string, unknown>;
     };
 
-  it("reads the balance and the custody pot from the blob", () => {
+  it("reads the balance and the tracked custody holdings from the blob", () => {
     const withPot = ledgerOf(SANDBOX.release.flow);
     const json = createArgumentToJson(
       readCreatedEventBlob(withPot.createdEventBlob).createArgument,
       LOCKED_LEDGER_LAYOUT
     );
-    expect(json).toEqual(withPot.createArgument);
+    expect(json).toEqual({
+      ...withPot.createArgument,
+      lastConsolidatedAt: null,
+    });
     const ledger = decodeLockedLedger(json);
     expect(ledger.managerAddress).toBe(SETUP.locking.managerAddress);
     expect(ledger.balance).toBe(15_000_000_000n);
-    expect(ledger.custodyHoldingCid).toMatch(/^00[0-9a-f]+$/);
+    expect(ledger.custodyHoldingCids).toHaveLength(1);
+    expect(ledger.custodyHoldingCids[0]).toMatch(/^00[0-9a-f]+$/);
   });
 
-  it("reads a ledger with no pot: a trailing None the served payload omits", () => {
+  it("reads a ledger that tracks nothing and was never consolidated: a trailing None the served payload omits", () => {
     const first = ledgerOf(SANDBOX.lockTransfer.flow);
-    expect("custodyHoldingCid" in first.createArgument).toBe(false);
+    expect(first.createArgument["custodyHoldingCids"]).toEqual([]);
+    expect("lastConsolidatedAt" in first.createArgument).toBe(false);
     const json = createArgumentToJson(
       readCreatedEventBlob(first.createdEventBlob).createArgument,
       LOCKED_LEDGER_LAYOUT
     );
-    expect(json).toEqual({ ...first.createArgument, custodyHoldingCid: null });
+    expect(json).toEqual({ ...first.createArgument, lastConsolidatedAt: null });
     expect(decodeLockedLedger(first.createArgument)).toEqual(
       decodeLockedLedger(json)
     );
     expect(decodeLockedLedger(json).balance).toBe(0n);
+  });
+
+  it("refuses a tracked list that is not a list or is past its bound", () => {
+    const first = ledgerOf(SANDBOX.lockTransfer.flow);
+    expect(() =>
+      decodeLockedLedger({
+        ...first.createArgument,
+        custodyHoldingCids: "00ab",
+      })
+    ).toThrow(/custodyHoldingCids is not a list/);
+    const pastTheBound = Array.from(
+      { length: 9 },
+      (_, index) => `00${index.toString(16).padStart(2, "0")}`
+    );
+    expect(() =>
+      decodeLockedLedger({
+        ...first.createArgument,
+        custodyHoldingCids: pastTheBound,
+      })
+    ).toThrow(/has 9 entries, at most 8/);
   });
 });
 
