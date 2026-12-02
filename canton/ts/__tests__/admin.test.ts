@@ -16,12 +16,17 @@ import {
 import { CORE_STATE_LAYOUT } from "@wormhole-foundation/sdk-canton-core";
 import type { NttFlowSource } from "../src/index.js";
 import {
+  NTT_MANAGER_LAYOUT,
   NttAnchorError,
   StaticNttFlowSource,
   parseManagersResponse,
   proposeAdminCommandId,
   register,
 } from "../src/index.js";
+import {
+  PROPOSAL_BY_GUARDIAN_GOVERNANCE_BLOB,
+  PROPOSAL_WITHOUT_GUARDIAN_GOVERNANCE_BLOB,
+} from "./fixtures/derived.js";
 import { SANDBOX } from "./fixtures/sandbox.js";
 import {
   SETUP,
@@ -84,13 +89,20 @@ function readVarint(bytes: Uint8Array, at: number): [number, number] {
 }
 
 /**
- * A flow body whose CoreState blob carries another message fee. The fee is an Int field of the
- * create argument's record; a small fee keeps every length, so only that varint changes.
+ * A flow body whose `role` blob carries another value of the Int field `fieldName`. A small value
+ * (below 64) keeps every length, so only that varint changes.
  */
-function withMessageFee(flow: unknown, fee: number): unknown {
+function withSmallIntField(
+  flow: unknown,
+  role: string,
+  layout: LfType,
+  fieldName: string,
+  recorded: number,
+  replacement: number
+): unknown {
   const changed = copy(flow) as FlowBody;
   const entry = changed.disclosures.find(
-    (disclosure) => disclosure["role"] === "CoreState"
+    (disclosure) => disclosure["role"] === role
   )!;
   const blob = Buffer.from(entry["createdEventBlob"] as string, "base64");
   const argument = readCreatedEventBlob(blob).createArgument;
@@ -98,23 +110,38 @@ function withMessageFee(flow: unknown, fee: number): unknown {
   expect(blob[position]).toBe(0x6a); // Value.record
   [, position] = readVarint(blob, position + 1);
   const index = (
-    CORE_STATE_LAYOUT as Extract<LfType, { kind: "record" }>
-  ).fields.findIndex(([name]) => name === "messageFee");
+    layout as Extract<LfType, { kind: "record" }>
+  ).fields.findIndex(([name]) => name === fieldName);
   for (let field = 0; ; field++) {
     expect(blob[position]).toBe(0x0a); // Record.fields
     const [length, start] = readVarint(blob, position + 1);
     if (field === index) {
-      // Field { value: Value { int64: 0 } }
+      // Field { value: Value { int64: recorded } }
       expect([...blob.subarray(start, start + 4)]).toEqual([
-        0x0a, 0x02, 0x18, 0x00,
+        0x0a,
+        0x02,
+        0x18,
+        recorded * 2,
       ]);
-      blob[start + 3] = fee * 2; // zigzag
+      blob[start + 3] = replacement * 2; // zigzag
       break;
     }
     position = start + length;
   }
   entry["createdEventBlob"] = blob.toString("base64");
   return changed;
+}
+
+/** A flow body whose CoreState blob carries another message fee */
+function withMessageFee(flow: unknown, fee: number): unknown {
+  return withSmallIntField(
+    flow,
+    "CoreState",
+    CORE_STATE_LAYOUT,
+    "messageFee",
+    0,
+    fee
+  );
 }
 
 describe("getIsExecuted and getIsApproved", () => {
@@ -558,7 +585,7 @@ describe("setOwner and acceptOwnership", () => {
       canton: { reserveCustodian: undefined },
     });
 
-  it("proposes: an AdminTransferProposal create signed by the admin", async () => {
+  it("proposes: ProposeAdminTransfer on the manager, by the admin", async () => {
     const { fetchFunction } = acsLedger(SANDBOX.setOwner.acs);
     const [tx] = await collect(
       nttOf("owned", { ledgerFetch: fetchFunction }).setOwner(
@@ -649,6 +676,75 @@ describe("setOwner and acceptOwnership", () => {
         acceptor().acceptOwnership(party(SETUP.guardianGovernance), factory)
       )
     ).rejects.toThrow(/completes with AcceptAdminTransferByVaa/);
+  });
+
+  it("lists a proposal by gg handing the role back: one signatory, admin and guardianGovernance alike", async () => {
+    const byGuardianGovernance = copy(SANDBOX.accept.acs) as Array<{
+      contractEntry: {
+        JsActiveContract: {
+          createdEvent: { createdEventBlob: string; signatories: string[] };
+        };
+      };
+    }>;
+    const event =
+      byGuardianGovernance[0]!.contractEntry.JsActiveContract.createdEvent;
+    event.createdEventBlob = PROPOSAL_BY_GUARDIAN_GOVERNANCE_BLOB;
+    event.signatories = [SETUP.guardianGovernance];
+    const proposals = await nttOf("owned", {
+      ledgerFetch: acsLedger(byGuardianGovernance).fetchFunction,
+    }).ownAdminTransferProposals(SETUP.other);
+    expect(proposals).toHaveLength(1);
+    expect(proposals[0]!.proposal).toMatchObject({
+      admin: SETUP.guardianGovernance,
+      guardianGovernance: SETUP.guardianGovernance,
+      newAdmin: SETUP.other,
+    });
+  });
+
+  it("refuses a proposal blob signed without guardianGovernance", async () => {
+    const unsigned = copy(SANDBOX.accept.acs) as Array<{
+      contractEntry: {
+        JsActiveContract: { createdEvent: { createdEventBlob: string } };
+      };
+    }>;
+    unsigned[0]!.contractEntry.JsActiveContract.createdEvent.createdEventBlob =
+      PROPOSAL_WITHOUT_GUARDIAN_GOVERNANCE_BLOB;
+    await expect(
+      nttOf("owned", {
+        ledgerFetch: acsLedger(unsigned).fetchFunction,
+      }).ownAdminTransferProposals(SETUP.other)
+    ).rejects.toThrow(
+      /is not signed by exactly its admin .* and guardianGovernance/
+    );
+  });
+
+  it("refuses a proposal from an earlier configEpoch of the same admin", async () => {
+    // The recorded proposal is from configEpoch 1; a manager at configEpoch 2 had a peer, factory or admin change since.
+    const laterEpoch = nttOf("owned", {
+      ledgerFetch: acsLedger(SANDBOX.accept.acs).fetchFunction,
+      flowSource: flowSourceOf(
+        [
+          {
+            flowUrl: SANDBOX.accept.flowUrl,
+            flow: withSmallIntField(
+              SANDBOX.accept.flow,
+              "NttManager",
+              NTT_MANAGER_LAYOUT,
+              "configEpoch",
+              1,
+              2
+            ),
+          },
+        ],
+        SANDBOX.accept.managers
+      ),
+      canton: { reserveCustodian: undefined },
+    });
+    await expect(
+      collect(laterEpoch.acceptOwnership(party(SETUP.other), factory))
+    ).rejects.toThrow(
+      /are from configEpoch 1, not from its current configEpoch 2; they are stale/
+    );
   });
 
   it("refuses a stale proposal: the manager's admin is not the proposer any more", async () => {

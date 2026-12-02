@@ -55,7 +55,7 @@ type registerByVaaSetup struct {
 type registerByVaaResult struct {
 	ManagerCid     string `json:"managerCid"`
 	ManagerAddress string `json:"managerAddress"`
-	FactoryEpoch   int    `json:"factoryEpoch"`
+	ConfigEpoch    int    `json:"configEpoch"`
 }
 
 func TestCantonNttRegisterByVaaIntegration(t *testing.T) {
@@ -153,7 +153,7 @@ func TestCantonNttRegisterByVaaIntegration(t *testing.T) {
 	require.NoError(t, err)
 	var result registerByVaaResult
 	require.NoError(t, json.Unmarshal(rawResult, &result))
-	require.Equal(t, 0, result.FactoryEpoch, "a freshly registered deployment must start at factoryEpoch 0")
+	require.Equal(t, 0, result.ConfigEpoch, "a freshly registered deployment must start at configEpoch 0")
 
 	managerAddrBytes, err := hex.DecodeString(strings.TrimPrefix(result.ManagerAddress, "0x"))
 	require.NoError(t, err)
@@ -164,7 +164,7 @@ func TestCantonNttRegisterByVaaIntegration(t *testing.T) {
 
 	// Step 3: sign a fresh action-3 VAA against the deployment's REAL
 	// managerAddress and relay it through SetFactoryByVaa.
-	rotatePayload := encodeRotateToCanonicalFactoryPayload(registerByVaaChainId, managerAddr32, uint64(result.FactoryEpoch))
+	rotatePayload := encodeRotateToCanonicalFactoryPayload(registerByVaaChainId, managerAddr32, uint64(result.ConfigEpoch))
 	rotateBody := buildGovernanceVAABody(govEmitterChain, govEmitterAddress(), 302, rotatePayload)
 	rotateVAA := signGovernanceVAA(t, rotateBody)
 	t.Logf("step 3: signed a fresh action-3 VAA (%d bytes) against managerAddress=%s", len(rotateVAA), result.ManagerAddress)

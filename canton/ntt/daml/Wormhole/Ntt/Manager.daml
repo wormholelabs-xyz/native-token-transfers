@@ -440,8 +440,7 @@ template NttManager
     peers                : Map Int Peer    -- chain id -> peer deployment
     factory              : NttFactory      -- the registry's committed factory, typed by mode
     paused               : Bool            -- emergency halt: blocks Transfer/Release/Mint
-    factoryEpoch         : Int             -- TOCTOU pin: every factory rotation bumps it, so a vetted (managerAddress, factoryEpoch) pair cannot match a factory rotated in after the quorum signed
-    peerEpoch            : Int             -- freshness pin for 'SetPeerByVaa': every 'SetPeer' bumps it, so a superseded peer VAA cannot reinstate a replaced peer
+    configEpoch          : Int             -- bumped by SetPeer, SetFactory, SetFactoryByVaa and TransferAdmin; every standing authorization pins it
   where
     -- Signature roles: see the module header. All three are inherited from the
     -- NttGovernance root at registration (admin from the registering caller).
@@ -455,6 +454,7 @@ template NttManager
         && checkHexValueIsWellFormed managerAddress
         && checkHexValueIsWellFormed tokenAddress
         && all checkPeerAddressesAreWellFormed (Map.values peers)
+        && configEpoch >= 0
 
     -- | Register or replace a peer and broadcast the registration through the
     -- transceiver. Consuming. @payer@ funds the broadcast: @admin@ self-pays on the
@@ -489,7 +489,7 @@ template NttManager
           (not (isZeroAddress peer.transceiverAddress))
         -- Uint8 on the wire; the watcher drops out-of-range messages.
         assertMsg "ntt: consistency level must be a uint8" (checkFitsUint8 consistencyLevel)
-        successorManagerCid <- create this with peers = Map.insert chainId peer peers, peerEpoch = peerEpoch + 1
+        successorManagerCid <- create this with peers = Map.insert chainId peer peers, configEpoch = configEpoch + 1
         transceiver <- fetch transceiverEmitterCid
         assertMsg "ntt: transceiver emitter is not this deployment's"
           (transceiver.owner == guardianGovernance
@@ -527,8 +527,8 @@ template NttManager
     -- gg-adminned deployment the custodian is @nttCustody@ and the rotation is a
     -- governance action (REDTEAM.md F1).
     --
-    -- Bumps @factoryEpoch@, invalidating 'AcceptAdminTransferByVaa' VAAs signed
-    -- against the superseded factory.
+    -- Bumps @configEpoch@, invalidating every authorization signed against the
+    -- superseded factory.
     choice SetFactory : ContractId NttManager
       with
         newFactory : NttFactory
@@ -539,7 +539,7 @@ template NttManager
         case tokenConfig of
           BurnMint -> requireCanonicalFactory guardianGovernance newFactory
           LockUnlock -> pure ()
-        create this with factory = newFactory, factoryEpoch = factoryEpoch + 1
+        create this with factory = newFactory, configEpoch = configEpoch + 1
 
     -- | Hand the operational role to @newAdmin@ and, for lock/unlock, the reserve to
     -- the 'reserveCustodianFor' @newAdmin@. Both admins authorize; the new admin
@@ -560,6 +560,9 @@ template NttManager
     -- owner (gg) and the ledger do not depend on the current @admin@, so nothing
     -- changes on the wire and no replay window opens; the ledger is recreated only to
     -- hand its observership to @newAdmin@ ('SetAdmin').
+    --
+    -- Bumps @configEpoch@: a proposal or governance VAA from an earlier tenure
+    -- stays invalid after the role comes back.
     --
     -- Transfer to @guardianGovernance@ is the quorum's custody opt-in: the balance
     -- moves to @nttCustody@ and every admin operation becomes a governance action.
@@ -614,8 +617,28 @@ template NttManager
                 exercise lockedLedgerCid SetCustodyHint with newCustodyHint
             -- Hand the ledger observership to the incoming admin atomically.
             Some <$> exercise hintedLedgerCid SetAdmin with newAdmin
-        successorManagerCid <- create this with admin = newAdmin, reserveCustodian = newReserveCustodian
+        successorManagerCid <- create this with
+          admin = newAdmin
+          reserveCustodian = newReserveCustodian
+          configEpoch = configEpoch + 1
         pure (successorManagerCid, successorLedgerCid)
+
+    -- | Create the current admin's standing offer to hand the role to @newAdmin@.
+    -- The manager stamps its own @configEpoch@; gg co-signs from the manager's
+    -- inherited authority, so each proposal carries the epoch it was made in.
+    nonconsuming choice ProposeAdminTransfer : ContractId AdminTransferProposal
+      with
+        newAdmin : Party
+      controller admin
+      do
+        assertMsg "ntt: admin transfer to the current admin" (newAdmin /= admin)
+        assertMsg "ntt: the custody party cannot hold the admin role" (newAdmin /= nttCustody)
+        create AdminTransferProposal with
+          admin
+          guardianGovernance
+          newAdmin
+          managerAddress
+          configEpoch
 
     -- | Governance-VAA-gated admin acceptance: any @executor@ relays a signed
     -- 'Wormhole.Ntt.Payload.AcceptAdminToGovernance' VAA against a standing
@@ -626,9 +649,8 @@ template NttManager
     -- Canton 3.x key lookup can be shadowed by a decoy created in the relayer's own
     -- submission.
     --
-    -- @factoryEpoch@ in the action is the TOCTOU pin naming the factory the quorum
-    -- vetted, so a hostile admin cannot rotate in a look-alike between vetting and
-    -- relay.
+    -- @configEpoch@ in the action pins the configuration the quorum vetted: a
+    -- factory, peer or admin change between vetting and relay invalidates the VAA.
     nonconsuming choice AcceptAdminTransferByVaa : (ContractId NttManager, Optional (ContractId LockedLedger))
       with
         executor      : Party
@@ -648,6 +670,8 @@ template NttManager
           (proposal.managerAddress == managerAddress)
         assertMsg "ntt: accept-admin-by-vaa proposal is not by the deployment's current admin"
           (proposal.admin == admin)
+        assertMsg "ntt: accept-admin-by-vaa proposal is from an earlier configuration epoch"
+          (proposal.configEpoch == configEpoch)
 
         committedCoreState <- requireCommittedCoreState guardianGovernance coreStateCid
 
@@ -662,11 +686,11 @@ template NttManager
         -- Register, rotate and set-peer VAAs must abort here, although
         -- 'RotateToCanonicalFactory' shares this action's byte layout.
         case parseNttGovernance vaa.payload of
-          AcceptAdminToGovernance chain targetManagerAddress targetFactoryEpoch -> do
+          AcceptAdminToGovernance chain targetManagerAddress actionConfigEpoch -> do
             assertMsg "ntt governance: wrong target chain" (chain == chainId)
             assertMsg "ntt governance: wrong manager address"
               (targetManagerAddress == managerAddress)
-            assertMsg "ntt governance: wrong factory epoch" (targetFactoryEpoch == factoryEpoch)
+            assertMsg "ntt governance: wrong config epoch" (actionConfigEpoch == configEpoch)
           SetPeerByGovernance {} -> abort "ntt governance: wrong action for AcceptAdminTransferByVaa"
           _ -> abort "ntt governance: not an accept-admin action"
 
@@ -701,13 +725,13 @@ template NttManager
 
         case parseNttGovernance vaa.payload of
           SetPeerByGovernance
-            { chain, managerAddress = actionManagerAddress, peerEpoch = actionPeerEpoch
+            { chain, managerAddress = actionManagerAddress, configEpoch = actionConfigEpoch
             , peerChain, peerManagerAddress, peerTransceiverAddress, peerDecimals
             } -> do
             assertMsg "ntt governance: wrong target chain" (chain == chainId)
             assertMsg "ntt governance: wrong manager address"
               (actionManagerAddress == managerAddress)
-            assertMsg "ntt governance: wrong peer epoch" (actionPeerEpoch == peerEpoch)
+            assertMsg "ntt governance: wrong config epoch" (actionConfigEpoch == configEpoch)
             assertMsg "ntt: manager is not governance-adminned" (admin == guardianGovernance)
             exercise self SetPeer with
               chainId = peerChain
@@ -725,7 +749,7 @@ template NttManager
           RotateToCanonicalFactory {} -> abort "ntt governance: wrong action for SetPeerByVaa"
 
     -- | Governance-VAA-gated factory rotation for burn/mint deployments: the quorum
-    -- vets a (chain, managerAddress, factoryEpoch) rotation off-chain and @admin@
+    -- vets a (chain, managerAddress, configEpoch) rotation off-chain and @admin@
     -- relays it with no live gg signature, as in 'AcceptAdminTransferByVaa'.
     -- Lock/unlock uses 'SetFactory'.
     choice SetFactoryByVaa : ContractId NttManager
@@ -752,15 +776,15 @@ template NttManager
         checkVaaIsCurrentSetGovernance committedCoreState vaa
 
         case parseNttGovernance vaa.payload of
-          RotateToCanonicalFactory chain targetManagerAddress targetFactoryEpoch -> do
+          RotateToCanonicalFactory chain targetManagerAddress actionConfigEpoch -> do
             assertMsg "ntt governance: wrong target chain" (chain == chainId)
             assertMsg "ntt governance: wrong manager address"
               (targetManagerAddress == managerAddress)
-            assertMsg "ntt governance: wrong factory epoch" (targetFactoryEpoch == factoryEpoch)
+            assertMsg "ntt governance: wrong config epoch" (actionConfigEpoch == configEpoch)
           _ -> abort "ntt governance: not a rotate-to-canonical-factory action"
 
         requireCanonicalFactory guardianGovernance newFactory
-        create this with factory = newFactory, factoryEpoch = factoryEpoch + 1
+        create this with factory = newFactory, configEpoch = configEpoch + 1
 
     -- | Outbound transfer: trims the amount to wire form, moves @user@'s tokens (lock
     -- into the custodian's reserve and credit the 'LockedLedger', or burn with
@@ -1052,18 +1076,22 @@ template NttManager
         pure nativeTransfer
 
 -- | Current admin's standing offer to hand the operational role to @newAdmin@
--- (propose half of the handoff); self-signed by the proposer. Accepted with
--- 'AcceptAdminTransfer', withdrawn with 'RetractAdminTransfer'. Pins
--- @managerAddress@ and the proposing admin, so it rejects once the role has moved.
+-- (propose half of the handoff). Only 'ProposeAdminTransfer' creates it: gg's
+-- signature comes from the manager. Accepted with 'AcceptAdminTransfer',
+-- withdrawn with 'RetractAdminTransfer'. Pins @managerAddress@, the proposing
+-- admin and the manager's @configEpoch@, so any configuration or admin change
+-- invalidates it.
 template AdminTransferProposal
   with
-    admin          : Party    -- the proposing (current) admin
-    newAdmin       : Party
-    managerAddress : NttManagerAddress  -- binds the offer to one deployment
+    admin              : Party    -- the proposing (current) admin
+    guardianGovernance : Party
+    newAdmin           : Party
+    managerAddress     : NttManagerAddress  -- binds the offer to one deployment
+    configEpoch        : Int                -- the manager's configEpoch at proposal time
   where
-    signatory admin
+    signatory admin, guardianGovernance
     observer newAdmin
-    ensure checkHexValueIsWellFormed managerAddress
+    ensure checkHexValueIsWellFormed managerAddress && configEpoch >= 0
 
     -- | Accept the offer: exercises 'TransferAdmin', with the old admin's authority
     -- from this contract's signature and the new admin's from the controller. The
@@ -1081,6 +1109,10 @@ template AdminTransferProposal
           (manager.managerAddress == managerAddress)
         assertMsg "ntt: proposal is not by the deployment's current admin"
           (manager.admin == admin)
+        assertMsg "ntt: proposal is not under this deployment's guardianGovernance"
+          (manager.guardianGovernance == guardianGovernance)
+        assertMsg "ntt: proposal is from an earlier configuration epoch"
+          (manager.configEpoch == configEpoch)
         exercise managerCid TransferAdmin with newAdmin, ledgerCid, vettedFactory, extraArgs
 
     -- | Proposer withdraws the offer.

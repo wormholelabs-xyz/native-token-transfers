@@ -340,8 +340,7 @@ registerManagerBody ManagerRegistration{..} = do
       peers = Map.empty
       factory
       paused = False
-      factoryEpoch = 0
-      peerEpoch = 0
+      configEpoch = 0
     ledgerCid <- case tokenConfig of
       LockUnlock -> Some <$> create LockedLedger with
         guardianGovernance
