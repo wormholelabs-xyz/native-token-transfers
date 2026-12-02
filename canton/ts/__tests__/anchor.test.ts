@@ -69,12 +69,12 @@ describe("verifyFlow on recorded flows", () => {
       admin: SETUP.guardianGovernance,
       reserveCustodian: SETUP.nttCustody,
     });
-    // The first lock: the LockedLedger has no custody pot yet.
-    expect(transfer.roles.has("custody pot Holding")).toBe(false);
+    // The first lock: the LockedLedger tracks no custody holding yet.
+    expect(transfer.roles.has("tracked custody Holding 0")).toBe(false);
     const release = verifyFlow(flows.release(), MANAGERS, policyOf("locking"), {
       recipient: SETUP.user,
     });
-    expect(release.roles.has("custody pot Holding")).toBe(true);
+    expect(release.roles.has("tracked custody Holding 0")).toBe(true);
     expect(release.roles.has("recipient TransferPreapproval")).toBe(true);
     const mint = verifyFlow(flows.mint(), MANAGERS, policyOf("burning"), {
       recipient: SETUP.user,

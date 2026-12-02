@@ -1349,14 +1349,14 @@ testLockedLedgerCap = do
   alice <- allocateParty "LedgerAlice"
   d <- deploy gg alice LockUnlock csId
   lcid <- submit gg do
-    exerciseCmd (fromSome d.ledgerCid) Credit with amount = 5.0, newCustodyHint = None
+    exerciseCmd (fromSome d.ledgerCid) Credit with amount = 5.0, newCustodyHoldingCids = []
 
-  res <- trySubmit gg do exerciseCmd lcid Debit with amount = 6.0, newCustodyHint = None
+  res <- trySubmit gg do exerciseCmd lcid Debit with amount = 6.0, newCustodyHoldingCids = []
   expectAbort "exceeds this deployment's locked balance" res
 
-  submitMustFail alice do exerciseCmd lcid Debit with amount = 1.0, newCustodyHint = None
+  submitMustFail alice do exerciseCmd lcid Debit with amount = 1.0, newCustodyHoldingCids = []
 
-  lcid <- submit gg do exerciseCmd lcid Debit with amount = 5.0, newCustodyHint = None
+  lcid <- submit gg do exerciseCmd lcid Debit with amount = 5.0, newCustodyHoldingCids = []
   Some ledger <- queryContractId gg lcid
   ledger.balance === 0.0
 
@@ -1424,8 +1424,7 @@ outboundTransferCommand user d csId holdings =
 
 -- | A lock moves the sender's holding into the custodian's reserve (the deployment
 -- admin's, before promotion) and credits the 'LockedLedger' by the same amount.
--- A second lock merges into the pot: one custody holding remains and the ledger
--- hint points at it.
+-- A second lock adds its deposit: the ledger tracks both custody holdings.
 testTransferLockAccounting : Script ()
 testTransferLockAccounting = do
   (gg, csId) <- nttSetup
@@ -1445,11 +1444,10 @@ testTransferLockAccounting = do
       h.amount === 0.01
       pure cid
     _ -> abort ("expected exactly one custody holding, got: " <> show custody)
-  ledger.custodyHoldingCid === Some (toInterfaceContractId @Holding potCid)
+  ledger.custodyHoldingCids === [toInterfaceContractId @Holding potCid]
 
-  -- Second lock: the deposit is merged with the pot in the same transaction.
-  -- The sender re-resolves the churned cids (emitter, ledger) and needs the
-  -- pot holding disclosed too.
+  -- Second lock: the deposit joins the tracked list. The sender re-resolves the
+  -- churned cids (emitter, ledger).
   holdingCid2 <- createMockHolding gg alice d.instrumentId 0.005
   [(emitterCid2, _)] <- query @Emitter gg
   emitterDisc <- fromSome <$> queryDisclosure gg emitterCid2
@@ -1477,11 +1475,8 @@ testTransferLockAccounting = do
   [(_, ledger2)] <- query @LockedLedger gg
   ledger2.balance === 0.015
   custody2 <- cip56HoldingsOwnedBy gg alice
-  case custody2 of
-    [(cid, h)] -> do
-      h.amount === 0.015
-      ledger2.custodyHoldingCid === Some (toInterfaceContractId @Holding cid)
-    _ -> abort ("expected one merged custody holding, got: " <> show custody2)
+  sort ledger2.custodyHoldingCids === sort [ toInterfaceContractId @Holding cid | (cid, _) <- custody2 ]
+  sum [ h.amount | (_, h) <- custody2 ] === 0.015
 
 -- | A send to a peer with fewer decimals is trimmed to the peer's decimals;
 -- leftover dust is rejected so the locked amount equals the amount the peer
@@ -1581,130 +1576,104 @@ testPauseHaltsRelease = do
       vaaBytes = nttTransferVAA
       recipient
       ledgerCid = fromSome ledgerCid
-      inputHoldingCids = []
       extraArgs = emptyExtraArgs
   expectAbort "deployment is paused" res
 
--- | Anyone can merge custody fragments back into one pot and repoint the
--- ledger's hint: the repair path for stale hints and explicit-input releases.
-testConsolidateCustody : Script ()
-testConsolidateCustody = do
+-- | The custodial admin adopts two of its own custody fragments (as after a
+-- registry-side reorganization); a stranger consolidates the tracked list into
+-- one holding. A gg-owned holding is refused: the choice body carries gg's
+-- signature, so the explicit custodian check is what keeps gg's holdings out.
+testAdoptAndConsolidateCustody : Script ()
+testAdoptAndConsolidateCustody = do
   (gg, csId) <- nttSetup
   alice <- allocateParty "ConsAlice"
+  stranger <- allocateParty "ConsStranger"
   (d, discs) <- sendScaffold gg alice LockUnlock csId
-  -- Two pre-existing custody fragments (owned by the unpromoted custodian:
-  -- the admin), hint not set (as after a registry-side reorganization).
   frag1 <- createMockHolding gg alice d.instrumentId 1.0
   frag2 <- createMockHolding gg alice d.instrumentId 2.0
+  _ <- submitWithDiscs alice discs do
+    exerciseCmd d.managerCid AdoptCustodyHoldings with
+      ledgerCid = fromSome d.ledgerCid
+      adoptedHoldingCids = [frag1, frag2]
+  [(adoptedLedgerCid, adopted)] <- query @LockedLedger gg
+  adopted.custodyHoldingCids === [frag1, frag2]
+  adopted.balance === 0.0
+
   factoryDisc <- discloseTransferFactory gg
+  ledgerDisc <- fromSome <$> queryDisclosure gg adoptedLedgerCid
   f1Disc <- fromSome <$> queryDisclosure gg (fromInterfaceContractId @Cip56MockHolding frag1)
   f2Disc <- fromSome <$> queryDisclosure gg (fromInterfaceContractId @Cip56MockHolding frag2)
-
-  -- The ledger is gg-owned, so alice needs it disclosed ('discs' from
-  -- 'sendScaffold' carries it).
-  _ <- submitWithDiscs alice (f1Disc :: f2Disc :: discs) do
+  managerDisc <- fromSome <$> queryDisclosure gg d.managerCid
+  mergedLedgerCid <- submitWithDiscs stranger [managerDisc, factoryDisc, ledgerDisc, f1Disc, f2Disc] do
     exerciseCmd d.managerCid ConsolidateCustody with
-      caller = alice
-      ledgerCid = fromSome d.ledgerCid
-      custodyHoldingCids = [frag1, frag2]
+      caller = stranger
+      ledgerCid = adoptedLedgerCid
       extraArgs = emptyExtraArgs
-
-  [(freshLedgerCid, ledger)] <- query @LockedLedger gg
-  ledger.balance === 0.0   -- consolidation never touches the balance
+  Some merged <- queryContractId gg mergedLedgerCid
+  merged.balance === 0.0
   custody <- cip56HoldingsOwnedBy gg alice
-  potCid <- case custody of
+  case custody of
     [(cid, h)] -> do
       h.amount === 3.0
-      ledger.custodyHoldingCid === Some (toInterfaceContractId @Holding cid)
-      pure (toInterfaceContractId @Holding cid)
+      merged.custodyHoldingCids === [toInterfaceContractId @Holding cid]
     _ -> abort ("expected one merged custody holding, got: " <> show custody)
 
-  -- Stale hint over an intact single pot: one supplied holding repoints the hint
-  -- with no registry transfer (no factory disclosure attached, so a merge could
-  -- not even run). gg alone controls the ledger choices.
-  staleLedgerCid <- submit (actAs gg) do
-    exerciseCmd freshLedgerCid SetCustodyHint with newCustodyHint = None
-  staleLedgerDisc <- fromSome <$> queryDisclosure gg staleLedgerCid
-  repairedLedgerCid <- submitWithDiscs alice [staleLedgerDisc] do
-    exerciseCmd d.managerCid ConsolidateCustody with
-      caller = alice
-      ledgerCid = staleLedgerCid
-      custodyHoldingCids = [potCid]
-      extraArgs = emptyExtraArgs
-  Some repaired <- queryContractId gg repairedLedgerCid
-  repaired.custodyHoldingCid === Some potCid
-  custodyAfter <- cip56HoldingsOwnedBy gg alice
-  map fst custodyAfter === [fromInterfaceContractId @Cip56MockHolding potCid]
-
-  -- A gg-owned holding is not this (unpromoted) deployment's custody. The
-  -- choice body carries gg's signature, so only the explicit custodian check
-  -- stands between it and spending gg's holdings — this is that check.
   ggHolding <- createMockHolding gg gg d.instrumentId 1.0
   ghDisc <- fromSome <$> queryDisclosure gg (fromInterfaceContractId @Cip56MockHolding ggHolding)
-  repairedLedgerDisc <- fromSome <$> queryDisclosure gg repairedLedgerCid
-  res <- trySubmitWithDiscs alice [factoryDisc, ghDisc, repairedLedgerDisc] do
-    exerciseCmd d.managerCid ConsolidateCustody with
-      caller = alice
-      ledgerCid = repairedLedgerCid
-      custodyHoldingCids = [ggHolding]
-      extraArgs = emptyExtraArgs
+  mergedLedgerDisc <- fromSome <$> queryDisclosure gg mergedLedgerCid
+  res <- trySubmitWithDiscs alice [ghDisc, mergedLedgerDisc] do
+    exerciseCmd d.managerCid AdoptCustodyHoldings with
+      ledgerCid = mergedLedgerCid
+      adoptedHoldingCids = [ggHolding]
   expectAbort "not owned by the custodian" res
 
 -- | 'ForgedHolding' is owner-signed only; its view lies freely but lacks the
--- instrument admin's (gg's) signature. 'ConsolidateCustody''s single-holding
--- branch must pin the fetched contract's signatories, rejecting the forgery
--- instead of repointing the custody hint to it.
-testConsolidateCustodyRejectsForgedHolding : Script ()
-testConsolidateCustodyRejectsForgedHolding = do
+-- instrument admin's (gg's) signature. Adoption pins the fetched contract's
+-- signatories and refuses it.
+testAdoptCustodyHoldingsRejectsForgedHolding : Script ()
+testAdoptCustodyHoldingsRejectsForgedHolding = do
   (gg, csId) <- nttSetup
   alice <- allocateParty "ForgeAlice"
   (d, discs) <- sendScaffold gg alice LockUnlock csId
   fakeCid <- toInterfaceContractId @Holding <$> submit alice do
     createCmd ForgedHolding with owner = alice, instrument = d.instrumentId, amount = 1.0
   res <- trySubmitWithDiscs alice discs do
-    exerciseCmd d.managerCid ConsolidateCustody with
-      caller = alice
+    exerciseCmd d.managerCid AdoptCustodyHoldings with
       ledgerCid = fromSome d.ledgerCid
-      custodyHoldingCids = [fakeCid]
-      extraArgs = emptyExtraArgs
+      adoptedHoldingCids = [fakeCid]
   expectAbort "ntt: custody holding not signed by the instrument admin" res
 
--- | Positive companion against over-pinning: a genuine holding signed by owner and
--- instrument admin still clears the single-holding branch.
-testConsolidateCustodyAcceptsGenuineHolding : Script ()
-testConsolidateCustodyAcceptsGenuineHolding = do
+-- | Positive companion against over-pinning: a genuine holding signed by owner
+-- and instrument admin is adopted.
+testAdoptCustodyHoldingsAcceptsGenuineHolding : Script ()
+testAdoptCustodyHoldingsAcceptsGenuineHolding = do
   (gg, csId) <- nttSetup
   alice <- allocateParty "GenuineAlice"
   (d, discs) <- sendScaffold gg alice LockUnlock csId
   holdingCid <- createMockHolding gg alice d.instrumentId 1.0
   holdingDisc <- fromSome <$> queryDisclosure gg (fromInterfaceContractId @Cip56MockHolding holdingCid)
   _ <- submitWithDiscs alice (holdingDisc :: discs) do
-    exerciseCmd d.managerCid ConsolidateCustody with
-      caller = alice
+    exerciseCmd d.managerCid AdoptCustodyHoldings with
       ledgerCid = fromSome d.ledgerCid
-      custodyHoldingCids = [holdingCid]
-      extraArgs = emptyExtraArgs
+      adoptedHoldingCids = [holdingCid]
   [(_, ledger)] <- query @LockedLedger gg
-  ledger.custodyHoldingCid === Some holdingCid
+  ledger.custodyHoldingCids === [holdingCid]
 
--- | The same forged-holding griefing through 'Transfer''s lock path: a poisoned
--- custody hint (planted via 'SetCustodyHint', standing in for a pre-fix
--- 'ConsolidateCustody' or a registry-side reorganization) merges with a fresh
--- deposit into 'sumCustodyHoldings' when a second holding needs consolidating.
--- This is the multi-holding merge branch, NTT's other value-moving custody-merge
--- call site. A real 'Release' cannot be driven here: no static VAA matches a
--- fresh Party's recipient hash (see the live two-step harness below).
+-- | The forged-holding check on 'Transfer''s lock path: a tracked list at its
+-- bound, poisoned with forged holdings (planted via 'SetCustodyHoldings' as gg,
+-- standing in for a registry-side reorganization), merges with a fresh deposit
+-- through 'sumCustodyHoldings', which refuses the forgeries.
 testTransferLockRejectsForgedCustodyPot : Script ()
 testTransferLockRejectsForgedCustodyPot = do
   (gg, csId) <- nttSetup
   alice <- allocateParty "TransferForgeAlice"
   (d, _) <- sendScaffold gg alice LockUnlock csId
-  fakePotCid <- toInterfaceContractId @Holding <$> submit alice do
+  fakePotCids <- forA [1 .. maxTrackedCustodyHoldings] \_ -> toInterfaceContractId @Holding <$> submit alice do
     createCmd ForgedHolding with owner = alice, instrument = d.instrumentId, amount = 1.0
-  -- 'SetCustodyHint' recreates the ledger; re-query every disclosure, since the
-  -- original 'discs' would disclose an archived ledger cid.
+  -- 'SetCustodyHoldings' recreates the ledger; re-query every disclosure, since
+  -- the original 'discs' would disclose an archived ledger cid.
   poisonedLedgerCid <- submit (actAs gg) do
-    exerciseCmd (fromSome d.ledgerCid) SetCustodyHint with newCustodyHint = Some fakePotCid
+    exerciseCmd (fromSome d.ledgerCid) SetCustodyHoldings with newCustodyHoldingCids = fakePotCids
   csDisc <- fromSome <$> queryDisclosure gg csId
   emitterDisc <- fromSome <$> queryDisclosure gg d.emitterCid
   ledgerDisc <- fromSome <$> queryDisclosure gg poisonedLedgerCid
@@ -1869,9 +1838,9 @@ testTransferAdminToGg = do
       h.amount === 0.01
       pure cid
     _ -> abort ("expected one nttCustody-owned custody holding, got: " <> show quorumCustody)
-  ledger.custodyHoldingCid === Some (toInterfaceContractId @Holding potCid)
+  ledger.custodyHoldingCids === [toInterfaceContractId @Holding potCid]
 
-  -- A lock after the handoff merges into the nttCustody pot; the emitter was
+  -- A lock after the handoff joins the nttCustody tracked list; the emitter was
   -- already gg-owned before the handoff, so the wire identity is unaffected.
   holdingCid2 <- createMockHolding gg alice d.instrumentId 0.005
   [(emitterCid2, _)] <- query @Emitter gg
@@ -1901,9 +1870,8 @@ testTransferAdminToGg = do
   [(_, ledger2)] <- query @LockedLedger gg
   ledger2.balance === 0.015
   quorumCustody2 <- cip56HoldingsOwnedBy gg nttCustody
-  case quorumCustody2 of
-    [(_, h)] -> h.amount === 0.015
-    _ -> abort ("expected one merged nttCustody holding, got: " <> show quorumCustody2)
+  sum [ h.amount | (_, h) <- quorumCustody2 ] === 0.015
+  sort ledger2.custodyHoldingCids === sort [ toInterfaceContractId @Holding cid | (cid, _) <- quorumCustody2 ]
 
 -- | Replay protection is scoped to @(guardianGovernance, mgr.namespace)@, both
 -- unaffected by 'TransferAdmin' ('RegisterManager' derives @namespace@ once,
@@ -2022,10 +1990,10 @@ testLedgerObserverFollowsAdmin = do
   gone <- queryContractId @LockedLedger alice ledgerCid'
   gone === None
 
--- | The handoff refuses to leave custody behind: a positive balance with no hint,
--- or a pot smaller than the balance, aborts (the untracked reserve would stay
--- with the old admin). The cure is 'ConsolidateCustody', where the outgoing
--- admin can add its own holdings.
+-- | The handoff refuses to leave custody behind: a positive balance whose tracked
+-- holdings do not cover it aborts (the untracked reserve would stay with the old
+-- admin). The cure is 'AdoptCustodyHoldings', where the outgoing custodial admin
+-- adds its own holdings.
 testTransferAdminRequiresConsolidatedReserve : Script ()
 testTransferAdminRequiresConsolidatedReserve = do
   (gg, csId) <- nttSetup
@@ -2034,9 +2002,9 @@ testTransferAdminRequiresConsolidatedReserve = do
   holdingCid <- createMockHolding gg alice d.instrumentId 0.01
   _ <- submitWithDiscs alice discs do outboundTransferCommand alice d csId [holdingCid]
   [(lcid, ledger)] <- query @LockedLedger gg
-  potCid <- case ledger.custodyHoldingCid of
-    Some cid -> pure cid
-    None -> abort "expected a custody hint after the lock"
+  potCid <- case ledger.custodyHoldingCids of
+    [cid] -> pure cid
+    tracked -> abort ("expected one tracked custody holding after the lock, got " <> show (length tracked))
   let trio = actAs alice <> actAs gg
       doTransfer lc = exerciseCmd d.managerCid TransferAdmin with
         newAdmin = gg
@@ -2044,29 +2012,26 @@ testTransferAdminRequiresConsolidatedReserve = do
         vettedFactory = d.factory
         extraArgs = emptyExtraArgs
 
-  -- A positive balance with no hint: the whole reserve is untracked.
-  lcid <- submit trio do exerciseCmd lcid SetCustodyHint with newCustodyHint = None
+  -- A positive balance with no tracked holding: the whole reserve is untracked.
+  lcid <- submit trio do exerciseCmd lcid SetCustodyHoldings with newCustodyHoldingCids = []
   res <- trySubmit (actAs alice <> actAs gg) do doTransfer lcid
-  expectAbort "reserve not consolidated" res
+  expectAbort "do not cover the locked balance" res
 
-  -- A pot smaller than the balance, as after fee erosion or an untracked
-  -- fragment (simulated by crediting the ledger past the pot).
+  -- Tracked holdings smaller than the balance, as after fee erosion (simulated
+  -- by crediting the ledger past the pot).
   lcid <- submit trio do
-    exerciseCmd lcid Credit with amount = 1.0, newCustodyHint = Some potCid
+    exerciseCmd lcid Credit with amount = 1.0, newCustodyHoldingCids = [potCid]
   res <- trySubmit (actAs alice <> actAs gg) do doTransfer lcid
-  expectAbort "does not cover the locked balance" res
+  expectAbort "do not cover the locked balance" res
 
-  -- The cure: the admin tops the pot up through 'ConsolidateCustody'; the
-  -- handoff then goes through and nttCustody holds the whole reserve.
+  -- The cure: the custodial admin adopts its own holding; the handoff then goes
+  -- through and nttCustody holds the whole reserve.
   topUp <- createMockHolding gg alice d.instrumentId 1.0
-  factoryDisc <- discloseTransferFactory gg
   lcidDisc <- fromSome <$> queryDisclosure gg lcid
-  lcid <- submitWithDiscs alice [factoryDisc, lcidDisc] do
-    exerciseCmd d.managerCid ConsolidateCustody with
-      caller = alice
+  lcid <- submitWithDiscs alice [lcidDisc] do
+    exerciseCmd d.managerCid AdoptCustodyHoldings with
       ledgerCid = lcid
-      custodyHoldingCids = [potCid, topUp]
-      extraArgs = emptyExtraArgs
+      adoptedHoldingCids = [topUp]
   (_, Some lcid') <- submit (actAs alice <> actAs gg) do doTransfer lcid
   Some ledger' <- queryContractId gg lcid'
   ledger'.balance === 1.01
@@ -2680,7 +2645,8 @@ setupFixedManagerOn gg admin config chainId csId = do
         admin
         managerAddress = bytes32FromTail "aa"
         balance = 0.0
-        custodyHoldingCid = None
+        custodyHoldingCids = []
+        lastConsolidatedAt = None
     BurnMint -> pure None
   _ <- registerReplayRoot gg gg namespace defaultSplitThreshold
   pure (managerCid, factory, ledgerCid)
@@ -2710,7 +2676,6 @@ testReceiveByExecutorRecipientMismatchFails = do
       vaaBytes = nttTransferVAA
       recipient = wrongRecipient
       ledgerCid = fromSome ledgerCid
-      inputHoldingCids = []
       extraArgs = emptyExtraArgs
   expectAbort "recipient does not match" res
 
@@ -2741,7 +2706,6 @@ testReceiveWrongChainRejected = do
       vaaBytes = nttTransferVAA
       recipient
       ledgerCid = fromSome ledgerCid
-      inputHoldingCids = []
       extraArgs = emptyExtraArgs
   expectAbort "not destined for this chain" res
 
@@ -2790,7 +2754,6 @@ testReleaseReplayPathAfterAdminTransfer = do
       vaaBytes = nttTransferVAA
       recipient = wrongRecipient
       ledgerCid = fromSome ledgerCid
-      inputHoldingCids = []
       extraArgs = emptyExtraArgs
   expectAbort "recipient does not match" res
 
@@ -2823,7 +2786,6 @@ testReceivePinsGuardianGovernance = do
       vaaBytes = nttTransferVAA
       recipient
       ledgerCid = fromSome ledgerCid
-      inputHoldingCids = []
       extraArgs = emptyExtraArgs
   expectAbort coreStatePinRejection res
 
@@ -2846,7 +2808,8 @@ testReleaseRejectsForeignLedger = do
       admin
       managerAddress = bytes32FromTail "ff"
       balance = 100.0
-      custodyHoldingCid = None
+      custodyHoldingCids = []
+      lastConsolidatedAt = None
 
   relayer <- allocateParty "ReleaseRelayer"
   res <- trySubmit (actAs relayer <> readAs gg) do
@@ -2857,7 +2820,6 @@ testReleaseRejectsForeignLedger = do
       vaaBytes = nttTransferVAA
       recipient
       ledgerCid = foreignLedger
-      inputHoldingCids = []
       extraArgs = emptyExtraArgs
   expectAbort "does not belong to this deployment" res
 

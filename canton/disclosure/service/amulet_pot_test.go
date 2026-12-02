@@ -59,7 +59,7 @@ func TestAmuletServedOnlyAsCustodyPot(t *testing.T) {
 				return
 			}
 			require.Len(t, servedAmulets, 1)
-			assert.Equal(t, roleCustodyPotHolding, servedAmulets[0].Role)
+			assert.Equal(t, roleTrackedCustodyHolding(0), servedAmulets[0].Role)
 			assert.Equal(t, potContractID, servedAmulets[0].ContractID)
 		})
 	}

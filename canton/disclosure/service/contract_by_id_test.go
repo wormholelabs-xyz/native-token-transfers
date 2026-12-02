@@ -136,13 +136,13 @@ func TestFetchPotHoldingByContractID(t *testing.T) {
 			}
 			response := decodeFlowResponse(t, recorder)
 			if tc.wantServed {
-				assert.Contains(t, rolesOf(response.Disclosures), roleCustodyPotHolding)
+				assert.Contains(t, rolesOf(response.Disclosures), roleTrackedCustodyHolding(0))
 				for _, disclosure := range response.Disclosures {
 					assert.NotContains(t, disclosure.ContractID, "stranger")
 				}
 			}
 			if tc.wantMissing {
-				assert.Contains(t, missingRolesOf(response.Missing), roleCustodyPotHolding)
+				assert.Contains(t, missingRolesOf(response.Missing), roleTrackedCustodyHolding(0))
 			}
 		})
 	}

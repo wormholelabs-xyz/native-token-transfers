@@ -228,7 +228,7 @@ testFormerOperatorHasNoNttPower = do
             trySubmit (asFormerOperator <> disclose ledgerDisclosure) do archiveCmd ledgerCid
         , FormerOperatorCase "debit the LockedLedger" $ discardResult $
             trySubmit (asFormerOperator <> disclose ledgerDisclosure) do
-              exerciseCmd ledgerCid Debit with amount = 1.0, newCustodyHint = None
+              exerciseCmd ledgerCid Debit with amount = 1.0, newCustodyHoldingCids = []
         ]
   forA_ cases \formerOperatorCase ->
     formerOperatorCase.attempt >>= checkFailsOnMissingAuthorization formerOperatorCase.caseName
