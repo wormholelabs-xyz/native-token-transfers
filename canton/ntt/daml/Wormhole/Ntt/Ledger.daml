@@ -15,7 +15,8 @@
 -- swaps it via 'SetAdmin' in the same transaction.
 --
 -- @custodyHoldingCids@ lists the reserve holdings this deployment received: from
--- locks, release change, consolidations, donor top-ups and admin adoption.
+-- locks, release change, consolidations, donor top-ups, admin adoption and the
+-- two replacement paths.
 -- 'Release', 'ConsolidateCustody' and 'TransferAdmin' spend only these holdings,
 -- so a sibling deployment of the same custodian stays out of reach. At most
 -- 'maxTrackedCustodyHoldings' entries.
@@ -30,7 +31,7 @@ import Splice.Api.Token.HoldingV1 (Holding)
 import Wormhole.Core.Bytes (checkHexValueIsWellFormed)
 import Wormhole.Ntt.Bytes (NttManagerAddress)
 
--- | Bound on 'LockedLedger.custodyHoldingCids'; a lock or top-up past it merges first.
+-- | Bound on 'LockedLedger.custodyHoldingCids'.
 maxTrackedCustodyHoldings : Int
 maxTrackedCustodyHoldings = 8
 
@@ -96,7 +97,7 @@ template LockedLedger
           balance = balance - amount
           custodyHoldingCids = newCustodyHoldingCids
 
-    -- | Replace the tracked holdings, balance unchanged: admin hand-off, top-up, adoption.
+    -- | Replace the tracked holdings, balance unchanged: admin hand-off, top-up, adoption, replacement.
     choice SetCustodyHoldings : ContractId LockedLedger
       with
         newCustodyHoldingCids : [ContractId Holding]

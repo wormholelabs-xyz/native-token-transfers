@@ -411,6 +411,7 @@ Thus only idle tracked holdings age.
 3. The self-transfer makes new holdings from the current round.
 
 `ConsolidateCustody` runs at most once per 24 hours of ledger time.
+If a tracked holding expires anyway, the custodial admin runs `ReplaceCustodyHoldings`, or any donor runs `ReplaceCustodyByDonation` with at least the ledger balance.
 
 ## Configuration epoch (F-12, F-9, F-6)
 
@@ -487,7 +488,11 @@ The `LockedLedger` tracks its own custody holdings (at most 8). `Release`,
 `ConsolidateCustody` takes no holdings and runs at most once per 24 hours.
 `TopUpCustody` lets any donor transfer its own holdings to the custodian
 inside the choice. `AdoptCustodyHoldings` is `controller admin` and refuses a
-gg-adminned deployment. No path takes a governance VAA: a choice cannot read a
+gg-adminned deployment. A lock and a top-up merge with the tracked holdings, and
+every merge rejects sender change. A tracked holding that is archived outside
+the bridge (F4) is repaired by `ReplaceCustodyHoldings` (custodial admin) or
+`ReplaceCustodyByDonation` (any donor delivers at least the balance). Each lock
+and donation checks that the sender owns its inputs. No path takes a governance VAA: a choice cannot read a
 contract id as text, so a VAA cannot name a holding. Tests:
 `TestTrackedCustody`.
 

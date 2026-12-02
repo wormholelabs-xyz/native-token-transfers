@@ -1100,18 +1100,32 @@ stakeholders (the custodian and the registry admin). An executor can only
 spend what someone discloses to it. The `LockedLedger` lists the holdings that
 this deployment received (`custodyHoldingCids`, at most 8):
 
-- A lock adds its deposit. Past 8 holdings, the lock first merges all of them
-  with a custodian self-transfer.
+- A lock merges its deposit with the tracked holdings in one custodian
+  self-transfer. Thus no fresh holding outlives the lock.
 - A release spends every tracked holding and tracks the change.
 - `ConsolidateCustody` (any caller, no holding argument) merges the tracked
   holdings with one self-transfer. It also refreshes an idle Canton Coin
   holding. One run per 24 hours of ledger time bounds the fees that a stranger
   can make the reserve pay (`lastConsolidatedAt`).
 - `TopUpCustody` (any donor) transfers the donor's own holdings to the
-  custodian inside the choice. The received holdings join the list. This is
-  the repair path of a gg-adminned deployment after a registry reorganization.
+  custodian inside the choice. The received holdings merge with the tracked
+  ones.
 - `AdoptCustodyHoldings` (custodial admin only, refused while `gg` is admin)
   adds holdings that the custodian already owns.
+
+Every merge self-transfer must leave no sender change. Each lock and donation
+first checks that the sender owns its input holdings.
+
+**Repair of an archived tracked holding.** A tracked holding can become
+archived outside the bridge, for example Canton Coin dust that the DSO
+expires (`REDTEAM.md` F4). Then `Release`, `ConsolidateCustody`,
+`TransferAdmin` and each lock fail until a replacement:
+
+- Custodial deployment: the admin runs `ReplaceCustodyHoldings` with its own
+  holdings. Their total must cover the ledger balance.
+- gg-adminned deployment: any donor runs `ReplaceCustodyByDonation` and
+  delivers at least the ledger balance. The received holdings replace the
+  list. The holdings tracked before stay with `nttCustody`, untracked.
 
 `Release`, `ConsolidateCustody` and `TransferAdmin` spend only the tracked
 list. Thus a caller cannot spend or merge the holdings of a sibling deployment
