@@ -28,7 +28,7 @@ const managerEntries = [
   SANDBOX.lockTransfer.flow,
 ].map((flow) => flow.disclosures.find((entry) => entry.role === "NttManager")!);
 
-describe("NttManager layout (ntt 0.7.1)", () => {
+describe("NttManager layout (ntt 0.8.0)", () => {
   it.each(
     managerEntries.map(
       (entry) => [entry.contractId.slice(0, 12), entry] as const
@@ -97,7 +97,7 @@ describe("NttManager layout (ntt 0.7.1)", () => {
   });
 });
 
-describe("LockedLedger layout (ntt 0.7.1)", () => {
+describe("LockedLedger layout (ntt 0.8.0)", () => {
   const ledgerOf = (flow: { disclosures: readonly { role: string }[] }) =>
     flow.disclosures.find(
       (entry) => entry.role === "LockedLedger"
