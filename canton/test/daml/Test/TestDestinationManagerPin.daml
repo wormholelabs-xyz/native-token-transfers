@@ -7,7 +7,6 @@ import Daml.Script
 import DA.Assert ((===))
 
 import Splice.Api.Token.HoldingV1 (InstrumentId (..))
-import Splice.Api.Token.BurnMintV1 (BurnMintFactory)
 import Splice.Api.Token.TransferInstructionV1 (TransferFactory)
 import Token.CIP0056.Coin (Coin (..))
 import Token.CIP0056.CoinFactory (CoinFactory (..))
