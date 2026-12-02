@@ -827,12 +827,12 @@ testRedTeamLyingHoldingsRejected = do
   aliceBridgedCoin <- mintCoinVia env.gg bridgedFactory managerC.instrumentId alice 1.0
   malloryBridgedCoin <- mintCoinVia env.gg bridgedFactory managerC.instrumentId mallory 0.01
   checkAttacksRejected
-    [ AttackCase "lock a forged holding claiming the instrument" "not a Coin issued by this registry" $ do
+    [ AttackCase "lock a forged holding claiming the instrument" "ntt: sender holding not signed by the instrument admin" $ do
         forged <- forgedHolding (issuerInstrument env)
         transferAttempt env mallory lockA (outboundTransferOf 100000000 [forged])
-    , AttackCase "lock another user's coin" "transfer input not owned by sender" $
+    , AttackCase "lock another user's coin" "requires one of the stakeholders" $
         transferAttempt env mallory lockA (outboundTransferOf 100000000 [aliceCoin])
-    , AttackCase "lock a coin of another instrument" "transfer input instrument mismatch" $
+    , AttackCase "lock a coin of another instrument" "ntt: sender holding instrument mismatch" $
         transferAttempt env mallory lockA (outboundTransferOf 100000000 [otherCoin])
     , AttackCase "burn a forged holding claiming the bridged instrument" "burn input is not a Coin" $ do
         forged <- forgedHolding managerC.instrumentId
@@ -892,7 +892,7 @@ testRedTeamUnauthorizedMovesRejected = do
           exerciseCmd lockA AdoptCustodyHoldings with
             ledgerCid = ledgerA
             adoptedHoldingCids = [aliceCoin]
-    , AttackCase "mallory locks from the custody pot" "transfer input not owned by sender" $
+    , AttackCase "mallory locks from the custody pot" "ntt: sender holding is not owned by the sender" $
         transferAttempt env mallory lockA (outboundTransferOf 100000000 [potA])
     , AttackCase "mallory creates her own proposal for the deployment" "requires authorizers" $
         fmap (const ()) <$> trySubmit (withReads env [mallory] []) do
@@ -1359,7 +1359,7 @@ testRedTeamAdminTransferMovesOnlyTheLedgerBalance = do
         lockA' <- submit admin do exerciseCmd lockA SetFactory with newFactory
         fmap (const ()) <$> transferAdminAttempt env lockA' nextAdmin newFactory
   checkAttacksRejected
-    [ AttackCase "hand-off after the custodial admin spent its tracked pot outside the bridge" "" do
+    [ AttackCase "hand-off after the custodial admin spent its tracked pot outside the bridge" "NotActive" do
         lockA <- lockedDeployment
         managerA <- managerOf env lockA
         pot <- custodyPotOf env lockA

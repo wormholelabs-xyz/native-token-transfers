@@ -298,7 +298,7 @@ function staleReleaseFlow(replayNode?: Record<string, unknown>) {
           "release"
         ).disclosures[0]!;
   flow.disclosures = flow.disclosures
-    .filter((entry) => entry.role !== "custody pot Holding")
+    .filter((entry) => entry.role !== "tracked custody Holding 0")
     .map((entry) =>
       entry.role === "LockedLedger"
         ? staleLedger
