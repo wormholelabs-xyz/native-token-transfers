@@ -208,6 +208,7 @@ data E2eSendInput = E2eSendInput with
     parties          : E2eParties
     recipientChain   : Int
     recipientAddress : Text     -- left-padded EVM address, 32 bytes of lowercase hex
+    recipientManager : Text     -- the EVM NttManager the operator selected, 32 bytes of lowercase hex
     rawAmount        : Int      -- integer units at the Canton token's 8 decimals
   deriving (Eq, Show)
 
@@ -244,6 +245,7 @@ tiltE2eSend input = do
       feeAllocation = None
       extraArgs = emptyExtraArgs
       expectedManagerAddress = mgr.managerAddress
+      expectedRecipientManagerAddress = parseHexTextOrAbort input.recipientManager
   after <- coinBalance gg p.recipient
   after === before - intToDecimal input.rawAmount / 100000000.0
   emitter <- snd . fromSome <$> queryEmitter gg mgr.transceiverEmitterId

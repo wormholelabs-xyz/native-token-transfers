@@ -6,6 +6,7 @@ import { encoding } from "@wormhole-foundation/sdk-base";
 import {
   UniversalAddress,
   deserialize,
+  toUniversal,
 } from "@wormhole-foundation/sdk-definitions";
 import type { Ntt } from "@wormhole-foundation/sdk-definitions-ntt";
 import type { LfType } from "@wormhole-foundation/sdk-canton";
@@ -480,6 +481,34 @@ describe("the peer setters", () => {
       choiceArgumentOf(SANDBOX.setPeerFull.envelope)
     );
   });
+
+  it.each([
+    [
+      "Ethereum",
+      "0xb1fF5E8B2c1F3a6d0a9B1c2D3e4F5a6B7c8d9e0F",
+      "000000000000000000000000b1ff5e8b2c1f3a6d0a9b1c2d3e4f5a6b7c8d9e0f",
+    ],
+    [
+      "Solana",
+      "So11111111111111111111111111111111111111112",
+      "069b8857feab8184fb687f634618c035dac439dc1aeb3b5598a0f00000000001",
+    ],
+    ["Sui", `0x${"5c".repeat(32)}`, "5c".repeat(32)],
+  ] as const)(
+    "stores a %s manager as the universal address a transfer pins",
+    async (chain, nativeManager, universalHex) => {
+      const [tx] = await collect(
+        admin().setPeerFull(chain, nativeManager, transceiver, 9)
+      );
+      const peer = choiceArgumentOf(tx!.transaction)["peer"] as {
+        managerAddress: { value: string };
+      };
+      expect(peer.managerAddress.value).toBe(universalHex);
+      expect(
+        encoding.hex.encode(toUniversal(chain, nativeManager).toUint8Array())
+      ).toBe(universalHex);
+    }
+  );
 
   it("updates one field of an existing peer and keeps the others", async () => {
     const [managerUpdate] = await collect(

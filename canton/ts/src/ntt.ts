@@ -177,6 +177,11 @@ export interface CantonNttTransferOptions extends Ntt.TransferOptions {
    * decimals.
    */
   tokenDecimals?: number;
+  /**
+   * The destination NttManager the caller selected, in universal form. The transfer is refused, off ledger
+   * and on ledger, when the manager's peer for the destination chain has another manager address.
+   */
+  recipientManager: UniversalAddress;
 }
 
 /** Canton options of a redeem */
@@ -1459,7 +1464,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     rawAmount: bigint,
     destination: ChainAddress,
     nonce: number,
-    callerDecimals: number | undefined
+    callerDecimals: number | undefined,
+    recipientManager: string
   ): Promise<CantonCommandEnvelope> {
     if (this.settings.reserveCustodian === undefined)
       throw new NttAnchorError(
@@ -1491,6 +1497,10 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     if (!peer)
       throw new NttAnchorError(
         `the NttManager has no peer for ${destination.chain}`
+      );
+    if (peer.managerAddress !== recipientManager)
+      throw new NttAnchorError(
+        `the NttManager's peer for ${destination.chain} is manager ${peer.managerAddress}, not the selected destination manager ${recipientManager}`
       );
     checkTransferAmount(rawAmount, manager.tokenDecimals, peer.decimals);
     const recipient = encoding.hex.encode(
@@ -1529,6 +1539,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
         ? { transferPreapprovalCid: preapproval }
         : {}),
       expectedManagerAddress: this.managerAddress,
+      expectedRecipientManagerAddress: recipientManager,
     });
     const commandId = transferCommandId({
       user,
@@ -1550,7 +1561,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   /**
    * One Transfer command: locks (locking) or burns (burning) `amount` at the manager's tokenDecimals from the
    * sender's unlocked holdings and publishes the NTT message. A configured or options.tokenDecimals that differs
-   * from the manager's is refused, as is dust the peer cannot represent (sendableAmount). The command id derives
+   * from the manager's is refused, as is dust the peer cannot represent (sendableAmount), and a destination peer
+   * whose manager is not options.recipientManager (the ledger checks it again). The command id derives
    * from transfer and nonce, so a same-nonce retry is deduplicated. Read the message id with
    * messageIdFromTransaction or getMessageId.
    * WARNING: with neither, nothing checks the caller's scale.
@@ -1585,8 +1597,22 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       throw new Error(
         `The transfer tokenDecimals must be a non-negative integer, got ${callerDecimals}`
       );
+    if (!(options.recipientManager instanceof UniversalAddress))
+      throw new Error(
+        "The transfer needs options.recipientManager: the destination NttManager the caller selected, as a UniversalAddress"
+      );
+    const recipientManager = encoding.hex.encode(
+      options.recipientManager.toUint8Array()
+    );
     const build = () =>
-      this.transferEnvelope(user, amount, destination, nonce, callerDecimals);
+      this.transferEnvelope(
+        user,
+        amount,
+        destination,
+        nonce,
+        callerDecimals,
+        recipientManager
+      );
     const rebuild = async () => {
       await sleep(this.options.rebuildDelayMs ?? FLOW_REBUILD_DELAY_MS);
       return build();

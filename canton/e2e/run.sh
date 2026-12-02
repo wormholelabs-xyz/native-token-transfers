@@ -305,9 +305,10 @@ canton_script tiltE2eReceive "$WORK_DIR/receive-in.json" "$WORK_DIR/receive-out.
 echo "Canton recipient balance $(jq -r . "$WORK_DIR/receive-out.json"); replaying the VAA was rejected"
 
 log "5. Canton -> EVM: burn 1.0 token on Canton, release it on EVM"
-jq -n --slurpfile setup "$WORK_DIR/setup-out.json" --argjson chain "$EVM_CHAIN_ID" \
-  --arg recipient "$(pad32 "$EVM_RECIPIENT")" --argjson amount "$TO_EVM_RAW_AMOUNT" \
-  '{parties: $setup[0].parties, recipientChain: $chain, recipientAddress: $recipient, rawAmount: $amount}' \
+jq -n --slurpfile setup "$WORK_DIR/setup-out.json" --slurpfile setupIn "$WORK_DIR/setup-in.json" \
+  --argjson chain "$EVM_CHAIN_ID" --arg recipient "$(pad32 "$EVM_RECIPIENT")" --argjson amount "$TO_EVM_RAW_AMOUNT" \
+  '{parties: $setup[0].parties, recipientChain: $chain, recipientAddress: $recipient,
+    recipientManager: $setupIn[0].peerManager, rawAmount: $amount}' \
   >"$WORK_DIR/send-in.json"
 canton_script tiltE2eSend "$WORK_DIR/send-in.json" "$WORK_DIR/send-out.json"
 emitter="$(jq -er .emitterAddress "$WORK_DIR/send-out.json")"

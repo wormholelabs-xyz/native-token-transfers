@@ -26,6 +26,7 @@ import {
   isNative,
   guardians,
   chainToPlatform,
+  toUniversal,
 } from "@wormhole-foundation/sdk-connect";
 import * as routes from "@wormhole-foundation/sdk-connect/routes";
 import { NttRoute } from "./types.js";
@@ -316,17 +317,23 @@ export class NttManualRoute<N extends Network>
     const ntt = await fromChain.getProtocol("Ntt", {
       ntt: params.normalizedParams.sourceContracts,
     });
-    // The Canton transfer compares the scale of this amount with the manager it submits against.
+    // The Canton transfer compares the scale of this amount with the manager it submits against,
+    // and refuses a peer whose manager is not the destination the route selected.
+    const transferOptions = NttRoute.isCanton(fromChain.chain)
+      ? {
+          ...params.normalizedParams.options,
+          tokenDecimals: params.normalizedParams.amount.decimals,
+          recipientManager: toUniversal(
+            to.chain,
+            params.normalizedParams.destinationContracts.manager
+          ),
+        }
+      : params.normalizedParams.options;
     const initXfer = ntt.transfer(
       sender,
       amount.units(params.normalizedParams.amount),
       to,
-      NttRoute.isCanton(fromChain.chain)
-        ? {
-            ...params.normalizedParams.options,
-            tokenDecimals: params.normalizedParams.amount.decimals,
-          }
-        : params.normalizedParams.options
+      transferOptions
     );
     const txids = await signSendWait(fromChain, initXfer, signer);
 

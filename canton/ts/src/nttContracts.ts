@@ -589,6 +589,8 @@ export interface TransferArgumentInput {
   transferPreapprovalCid?: string;
   /** The configured manager address (anchor layer 4), lowercase hex */
   expectedManagerAddress: string;
+  /** The destination NttManager the caller selected; the peer for recipientChain must equal it. Lowercase hex */
+  expectedRecipientManagerAddress: string;
 }
 
 /** NttManager.Transfer at fee 0 */
@@ -623,6 +625,10 @@ export function transferArgument(input: TransferArgumentInput): DamlJson {
     expectedManagerAddress: encodeBytes(
       "NttManagerAddress",
       input.expectedManagerAddress
+    ) as unknown as DamlJson,
+    expectedRecipientManagerAddress: encodeBytes(
+      "NttManagerAddress",
+      input.expectedRecipientManagerAddress
     ) as unknown as DamlJson,
   };
 }

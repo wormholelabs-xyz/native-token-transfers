@@ -807,6 +807,10 @@ template NttManager
     -- look-alike deployment under another admin custodian is equally genuine. The
     -- choice aborts before any token moves unless the manager has the user's trusted
     -- address.
+    --
+    -- @expectedRecipientManagerAddress@ pins the destination deployment the caller
+    -- selected: the peer manager for @recipientChain@ must equal it, so a stale or
+    -- wrong peer aborts before any token moves.
     nonconsuming choice Transfer : WormholeMessage
       with
         user                  : Party
@@ -822,6 +826,7 @@ template NttManager
         feeAllocation         : Optional (ContractId Allocation, ExtraArgs)  -- message fee; None at fee 0
         extraArgs             : ExtraArgs
         expectedManagerAddress : NttManagerAddress
+        expectedRecipientManagerAddress : NttManagerAddress
       controller user
       do
         assertMsg "ntt: deployment is paused" (not paused)
@@ -836,7 +841,9 @@ template NttManager
           (not (isZeroAddress recipientAddress))
         let peer = fromSomeNote ("ntt: no peer for chain " <> show recipientChain)
                      (Map.lookup recipientChain peers)
-            trimmed = trimAmountTo rawAmount tokenDecimals peer.decimals
+        assertMsg "ntt: peer manager for the recipient chain is not the expected destination manager"
+          (peer.managerAddress == expectedRecipientManagerAddress)
+        let trimmed = trimAmountTo rawAmount tokenDecimals peer.decimals
             amount = trimmedToDecimal trimmed
         assertMsg "ntt: transfer amount is zero after trimming" (amount > 0.0)
         -- Dust check: the trimmed amount must rescale to exactly @rawAmount@, so
