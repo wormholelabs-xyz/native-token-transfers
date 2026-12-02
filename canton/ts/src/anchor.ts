@@ -658,8 +658,8 @@ export function flowReplayNodeRecordsDigest(
 
 /**
  * Checks an AdminTransferProposal read from a participant's own ACS: the template, a pinned ntt
- * package, and its two signatories (the proposing admin and guardianGovernance) in the blob
- * envelope. Returns its fields, read from the blob.
+ * package, and its signatories (the proposing admin and guardianGovernance, one party when gg
+ * proposes) in the blob envelope. Returns its fields, read from the blob.
  */
 export function checkAdminTransferProposal(
   contract: DisclosedContract,
@@ -681,14 +681,15 @@ export function checkAdminTransferProposal(
       `AdminTransferProposal ${contract.contractId}: ${(err as Error).message}`
     );
   }
+  // One signatory when gg is the proposing admin.
   const expectedSignatories = [
-    proposal.admin,
-    proposal.guardianGovernance,
+    ...new Set([proposal.admin, proposal.guardianGovernance]),
   ].sort();
   if (
-    envelope.signatories.length !== 2 ||
-    envelope.signatories[0] !== expectedSignatories[0] ||
-    envelope.signatories[1] !== expectedSignatories[1]
+    envelope.signatories.length !== expectedSignatories.length ||
+    envelope.signatories.some(
+      (signatory, index) => signatory !== expectedSignatories[index]
+    )
   )
     throw new NttAnchorError(
       `the AdminTransferProposal ${contract.contractId} is not signed by exactly its admin ${proposal.admin} and guardianGovernance ${proposal.guardianGovernance}`

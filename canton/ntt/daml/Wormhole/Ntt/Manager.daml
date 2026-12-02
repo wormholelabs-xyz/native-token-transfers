@@ -670,7 +670,7 @@ template NttManager
           (proposal.managerAddress == managerAddress)
         assertMsg "ntt: accept-admin-by-vaa proposal is not by the deployment's current admin"
           (proposal.admin == admin)
-        assertMsg "ntt: proposal is from an earlier configuration epoch"
+        assertMsg "ntt: accept-admin-by-vaa proposal is from an earlier configuration epoch"
           (proposal.configEpoch == configEpoch)
 
         committedCoreState <- requireCommittedCoreState guardianGovernance coreStateCid

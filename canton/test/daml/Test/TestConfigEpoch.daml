@@ -284,7 +284,7 @@ testOldProposalAndHandoffRejectedAfterRoundTrip = do
   managerCid <- handOffAdmin env managerCid adminA
   freshProposal <- proposeAdminTransfer env managerCid env.gg
   checkAttacksRejected
-    [ AttackCase "old proposal and old VAA" "proposal is from an earlier configuration epoch" $
+    [ AttackCase "old proposal and old VAA" "accept-admin-by-vaa proposal is from an earlier configuration epoch" $
         acceptAdminByVaaAttempt env relayer managerCid oldProposal oldVaa
     , AttackCase "fresh proposal and old VAA" "wrong config epoch" $
         acceptAdminByVaaAttempt env relayer managerCid freshProposal oldVaa
@@ -336,7 +336,7 @@ testLockUnlockRoundTripMovesReserveAndStalesAuthorizations = do
   checkAttacksRejected
     [ AttackCase "B accepts the pre-round-trip proposal" "proposal is from an earlier configuration epoch" $
         acceptProposalAttempt env managerCid proposalToB adminB
-    , AttackCase "relayer completes the pre-round-trip handoff" "proposal is from an earlier configuration epoch" $
+    , AttackCase "relayer completes the pre-round-trip handoff" "accept-admin-by-vaa proposal is from an earlier configuration epoch" $
         acceptAdminByVaaAttempt env relayer managerCid proposalToGg handoffVaa
     ]
   mgr <- managerOf env managerCid

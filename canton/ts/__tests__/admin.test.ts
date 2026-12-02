@@ -23,6 +23,10 @@ import {
   proposeAdminCommandId,
   register,
 } from "../src/index.js";
+import {
+  PROPOSAL_BY_GUARDIAN_GOVERNANCE_BLOB,
+  PROPOSAL_WITHOUT_GUARDIAN_GOVERNANCE_BLOB,
+} from "./fixtures/derived.js";
 import { SANDBOX } from "./fixtures/sandbox.js";
 import {
   SETUP,
@@ -672,6 +676,46 @@ describe("setOwner and acceptOwnership", () => {
         acceptor().acceptOwnership(party(SETUP.guardianGovernance), factory)
       )
     ).rejects.toThrow(/completes with AcceptAdminTransferByVaa/);
+  });
+
+  it("lists a proposal by gg handing the role back: one signatory, admin and guardianGovernance alike", async () => {
+    const byGuardianGovernance = copy(SANDBOX.accept.acs) as Array<{
+      contractEntry: {
+        JsActiveContract: {
+          createdEvent: { createdEventBlob: string; signatories: string[] };
+        };
+      };
+    }>;
+    const event =
+      byGuardianGovernance[0]!.contractEntry.JsActiveContract.createdEvent;
+    event.createdEventBlob = PROPOSAL_BY_GUARDIAN_GOVERNANCE_BLOB;
+    event.signatories = [SETUP.guardianGovernance];
+    const proposals = await nttOf("owned", {
+      ledgerFetch: acsLedger(byGuardianGovernance).fetchFunction,
+    }).ownAdminTransferProposals(SETUP.other);
+    expect(proposals).toHaveLength(1);
+    expect(proposals[0]!.proposal).toMatchObject({
+      admin: SETUP.guardianGovernance,
+      guardianGovernance: SETUP.guardianGovernance,
+      newAdmin: SETUP.other,
+    });
+  });
+
+  it("refuses a proposal blob signed without guardianGovernance", async () => {
+    const unsigned = copy(SANDBOX.accept.acs) as Array<{
+      contractEntry: {
+        JsActiveContract: { createdEvent: { createdEventBlob: string } };
+      };
+    }>;
+    unsigned[0]!.contractEntry.JsActiveContract.createdEvent.createdEventBlob =
+      PROPOSAL_WITHOUT_GUARDIAN_GOVERNANCE_BLOB;
+    await expect(
+      nttOf("owned", {
+        ledgerFetch: acsLedger(unsigned).fetchFunction,
+      }).ownAdminTransferProposals(SETUP.other)
+    ).rejects.toThrow(
+      /is not signed by exactly its admin .* and guardianGovernance/
+    );
   });
 
   it("refuses a proposal from an earlier configEpoch of the same admin", async () => {
