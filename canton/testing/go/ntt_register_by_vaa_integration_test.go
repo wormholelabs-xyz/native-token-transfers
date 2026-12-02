@@ -127,7 +127,7 @@ func TestCantonNttRegisterByVaaIntegration(t *testing.T) {
 	var rootIdentity [32]byte
 	copy(rootIdentity[:], rootIdentityBytes)
 	binding := nttRegistrationBindingFromText(rootIdentity, setup.Gg, setup.Admin, registerByVaaNonce)
-	registerPayload := encodeRegisterBurnMintManagerPayload(registerByVaaChainId, binding, registerByVaaTokenDecimals)
+	registerPayload := encodeRegisterBurnMintManagerPayload(registerByVaaChainId, binding, registerByVaaTokenDecimals, registeringAdminIsInitialAdmin)
 	registerBody := buildGovernanceVAABody(govEmitterChain, govEmitterAddress(), 301, registerPayload)
 	registerVAA := signGovernanceVAA(t, registerBody)
 	t.Logf("step 2: signed a fresh action-2 VAA (%d bytes) against registrationBinding=%s", len(registerVAA), hex.EncodeToString(binding[:]))

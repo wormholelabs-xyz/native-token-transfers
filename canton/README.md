@@ -1027,7 +1027,9 @@ needs a live `gg` signature otherwise:
 - Creation of the deployment (`NttGovernance.RegisterManagerByVaa`). The
   guardians co-sign the registration with the admin. `gg` is not in the
   controller list.
-- Rotation of the committed factory (`NttManager.SetFactoryByVaa`).
+- Rotation of the committed factory (`NttManager.SetFactoryByVaa`). Any
+  relayer submits it (`controller executor`), so a gg-adminned deployment can
+  rotate its factory.
 
 Both paths have the same gates as the admin handoff:
 
@@ -1041,10 +1043,20 @@ A gg-minted deployment thus needs no live `gg` signature after the genesis
 `NttGovernance` ceremony. Registration, peer edits and the admin handoff to
 `gg` all use signed VAAs.
 
-Before the admin handoff runs, the deployment is still admin-trust. The
-registering admin controls `SetPeer`, whoever authorized the registration.
-Guardians that intend a fully quorum-owned deployment from genesis must sign
-the registration VAA and the handoff VAA in the same ceremony.
+The `RegisterBurnMintManager` VAA names the initial admin with one byte after
+`tokenDecimals` (69 bytes in total): 0 is the registering admin, 1 is `gg`.
+Other values abort the parse. With 1, the manager starts gg-adminned. No
+handoff VAA is necessary. A handoff VAA names a manager address, and the
+manager address depends on `nextId` at relay, so a racing registration can
+break it. The manager address, the namespace and the fees still bind to the
+registering admin.
+
+With 0, the deployment is admin-trust until a handoff. The registering admin
+controls `SetPeer`, whoever authorized the registration.
+
+**Operator rule: sign a peer VAA after the registration.** The quorum signs a
+`SetPeerByGovernance` VAA that names a `managerAddress` only after the
+registration commits.
 
 **Operator rule: sign for the current epoch.** The quorum signs a governance
 VAA for the current `configEpoch` of the manager only. A VAA for a future

@@ -749,17 +749,18 @@ template NttManager
           RotateToCanonicalFactory {} -> abort "ntt governance: wrong action for SetPeerByVaa"
 
     -- | Governance-VAA-gated factory rotation for burn/mint deployments: the quorum
-    -- vets a (chain, managerAddress, configEpoch) rotation off-chain and @admin@
-    -- relays it with no live gg signature, as in 'AcceptAdminTransferByVaa'.
-    -- Lock/unlock uses 'SetFactory'.
+    -- vets a (chain, managerAddress, configEpoch) rotation off-chain and any
+    -- @executor@ relays it with no live gg signature, as in 'SetPeerByVaa'. A
+    -- gg-adminned deployment has no other relayer. Lock/unlock uses 'SetFactory'.
     choice SetFactoryByVaa : ContractId NttManager
       with
+        executor      : Party
         newFactory    : NttFactory
         coreStateCid  : ContractId CoreState
         replayNodeCid : ContractId ReplayNode
         vaaBytes      : EncodedVaa
         extraArgs     : ExtraArgs
-      controller admin
+      controller executor
       do
         checkVaaArgumentIsWellFormed vaaBytes
         assertMsg "ntt: SetFactoryByVaa is only for gg-minted burn/mint deployments"

@@ -50,6 +50,7 @@ registrationVaaAt env timestampSeconds sequence admin instrumentNonce =
       chain = cantonChainId
       registrationBinding = nttRegistrationBindingFor testNttGovernanceRootIdentity env.gg admin instrumentNonce
       tokenDecimals = 8
+      initialAdmin = RegisteringAdminIsInitialAdmin
 
 registerByVaaAttempt : RedTeamEnv -> ContractId NttGovernance -> Party -> Int -> EncodedVaa -> Script (Either SubmitError (ContractId NttGovernance))
 registerByVaaAttempt env rootCid admin instrumentNonce vaaBytes = do

@@ -31,7 +31,7 @@ import Wormhole.Ntt.Bytes (NttGovernanceRootIdentity)
 import Wormhole.Ntt.Ledger
 import Wormhole.Ntt.Manager
 import Wormhole.Ntt.Payload
-  ( NttGovernanceAction (..), parseNttGovernance
+  ( NttGovernanceAction (..), RegistrationInitialAdmin (..), parseNttGovernance
   , TransceiverInit (..), encodeTransceiverInit, nttTokenAddressFor )
 
 template NttGovernance
@@ -123,6 +123,7 @@ template NttGovernance
           emitterFeeAllocation
           claimFeeAllocation
           feeAllocation
+          initialAdmin = admin
         successorRootCid <- create this with nextId = nextId + 1
         pure (successorRootCid, managerCid, emitterCid, ledgerCid, transceiverInitMessage)
 
@@ -135,9 +136,10 @@ template NttGovernance
     -- The binding commits to this root's @rootIdentity@, so a second root under
     -- the same gg rejects the VAA.
     --
-    -- For quorum-owned custody from genesis, sign this VAA in the same ceremony as
-    -- 'Wormhole.Ntt.Manager.AcceptAdminTransferByVaa'; until that handoff, @admin@
-    -- controls 'Wormhole.Ntt.Manager.SetPeer'.
+    -- The VAA names the initial admin. With 'GuardianGovernanceIsInitialAdmin'
+    -- the manager starts gg-adminned: no handoff VAA, which would name a manager
+    -- address that depends on @nextId@ at relay. Manager address, namespace and
+    -- fees still bind to the registering @admin@.
     choice RegisterManagerByVaa
       : (ContractId NttGovernance, ContractId NttManager, ContractId Emitter, Optional (ContractId LockedLedger), WormholeMessage)
       with
@@ -169,8 +171,8 @@ template NttGovernance
         checkVaaIsCurrentSetGovernance committedCoreState vaa
 
         -- 4. Reject any non-registration action.
-        (chainId, registrationBinding, tokenDecimals) <- case parseNttGovernance vaa.payload of
-          RegisterBurnMintManager chain binding decimals -> pure (chain, binding, decimals)
+        (chainId, registrationBinding, tokenDecimals, registrationInitialAdmin) <- case parseNttGovernance vaa.payload of
+          RegisterBurnMintManager chain binding decimals initialAdminChoice -> pure (chain, binding, decimals, initialAdminChoice)
           _ -> abort "ntt governance: not a register-burn-mint-manager action"
 
         -- 5. Replay, before the binding check. Registration has no structural
@@ -218,6 +220,9 @@ template NttGovernance
           emitterFeeAllocation
           claimFeeAllocation
           feeAllocation
+          initialAdmin = case registrationInitialAdmin of
+            RegisteringAdminIsInitialAdmin -> admin
+            GuardianGovernanceIsInitialAdmin -> guardianGovernance
         let replayRecord = recordGovernanceDigest
               evictedGovernanceMaxTimestampSeconds consumedGovernance vaa.hash vaa.timestamp
         assertMsg "ntt governance: VAA digest not recorded"
@@ -241,7 +246,8 @@ data ManagerRegistration = ManagerRegistration with
     guardianGovernance    : Party
     nttCustody            : Party
     managerId             : Int
-    admin                 : Party  -- the registering admin
+    admin                 : Party  -- the registering admin: manager address, namespace and fees bind to it
+    initialAdmin          : Party  -- holds the admin role at creation: the registering admin or gg
     chainId               : Int
     emitterRegistryCid    : ContractId EmitterRegistry
     replayRootRegistryCid : ContractId ReplayRootRegistry
@@ -319,13 +325,18 @@ registerManagerBody ManagerRegistration{..} = do
     assertMsg "ntt: replay root consumer is not guardianGovernance"
       (root.consumer == guardianGovernance)
 
-    let reserveCustodian = reserveCustodianFor ReserveCustodyParties with guardianGovernance, nttCustody, admin
+    assertMsg "ntt: the initial admin is the registering admin or guardianGovernance"
+      (initialAdmin == admin || initialAdmin == guardianGovernance)
+    assertMsg "ntt: a lock/unlock deployment starts with the registering admin"
+      (tokenConfig == BurnMint || initialAdmin == admin)
+    let reserveCustodian = reserveCustodianFor ReserveCustodyParties with guardianGovernance, nttCustody, admin = initialAdmin
     assertMsg "ntt: the custody party cannot hold the admin role" (admin /= nttCustody)
+    assertMsg "ntt: the custody party cannot be the initial admin" (initialAdmin /= nttCustody)
     assertMsg "ntt: guardianGovernance cannot own a lock/unlock reserve"
       (reserveCustodian /= guardianGovernance)
     managerCid <- create NttManager with
       namespace
-      admin
+      admin = initialAdmin
       guardianGovernance
       nttCustody
       reserveCustodian
@@ -344,7 +355,7 @@ registerManagerBody ManagerRegistration{..} = do
     ledgerCid <- case tokenConfig of
       LockUnlock -> Some <$> create LockedLedger with
         guardianGovernance
-        admin
+        admin = initialAdmin
         managerAddress
         balance = 0.0
         custodyHoldingCid = None
