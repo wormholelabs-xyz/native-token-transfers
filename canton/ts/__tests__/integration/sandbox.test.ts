@@ -20,7 +20,8 @@
 //
 // Skipped unless CANTON_JSON_API_URL is set. Optional: CANTON_TOKEN (bearer token), CANTON_USER_ID
 // (default ntt-sdk-test; a ledger without auth needs one on each submission),
-// CANTON_NTT_FIXTURE_OUT (a file to write the recorded service and ledger responses to).
+// CANTON_NTT_FIXTURE_OUT (a file to write the recorded service and ledger responses to;
+// fixtures/writeSandboxFixtures.ts turns it into fixtures/sandbox.ts and fixtures/derived.ts).
 // It can run more than once against one setup: VAA sequences are fresh and balances are compared
 // before and after, the admin tests unpause and hand the admin role back, and the peer they set
 // is replaced on a rerun.
@@ -349,13 +350,10 @@ else
       // The holding is at the 10 decimals of a Daml Decimal.
       expect((await balance(setup.burning)) - before).toBe(25_000_000_000n);
 
-      // The same redeem again: the command id derives from the digest, so the participant
-      // deduplicates it.
-      const again = await collect(
-        burning.redeem([vaa], new CantonAddress(setup.user) as never)
-      );
+      // The same command again: it interprets against its disclosed pre-redeem ReplayNode, and
+      // the command id derives from the digest, so the participant deduplicates it.
       const duplicate = await signer
-        .signAndSend(again)
+        .signAndSend(txs)
         .catch((err: Error) => err);
       expect(duplicate).toBeInstanceOf(CantonLedgerError);
       expect((duplicate as CantonLedgerError).code).toBe("DUPLICATE_COMMAND");
@@ -366,6 +364,20 @@ else
         0,
         2000
       );
+
+      // A rebuilt redeem reads the live covering ReplayNode, which records the digest: the
+      // ledger refuses it in interpretation, before deduplication.
+      const rebuilt = await collect(
+        burning.redeem([vaa], new CantonAddress(setup.user) as never)
+      );
+      const rebuiltRejection = await signer
+        .signAndSend(rebuilt)
+        .catch((err: Error) => err);
+      expect(rebuiltRejection).toBeInstanceOf(CantonLedgerError);
+      expect((rebuiltRejection as CantonLedgerError).code).toBe("DAML_FAILURE");
+      expect(
+        burning.redeemRejectionProvesDigestConsumed(rebuiltRejection, vaa)
+      ).toBe(true);
 
       // Another executor gets a new command: the mint flow still serves a covering node for the
       // consumed digest, and the ledger refuses the replay.
@@ -811,7 +823,7 @@ else
           new CantonAddress(setup.user) as never,
           100_000_000n,
           { chain: sui, address: new UniversalAddress("00".repeat(31) + "5e") },
-          { queue: false, recipientManager: peerManager }
+          { queue: false, recipientManager: manager2 }
         )
       );
       await signer.signAndSend(txs);
