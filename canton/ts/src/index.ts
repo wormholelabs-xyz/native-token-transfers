@@ -1,4 +1,4 @@
-// NTT protocol for Canton (ntt 0.9.0).
+// NTT protocol for Canton (ntt 0.9.1).
 import {
   protocolIsRegistered,
   registerProtocol,
