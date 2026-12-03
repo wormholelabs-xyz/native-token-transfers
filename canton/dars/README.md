@@ -17,14 +17,14 @@ Developers work on it in `wormholelabs-xyz/wormhole` under `canton/core`. This
 repo does not build it. This repo uses it as a pinned artifact, as it uses the
 Splice interfaces below.
 
-Provenance: built from wormhole branch review-fixes/wh1215-core-version-bump
-(PR #137), commit `e53ff9769`, version 0.12.5, SDK 3.7.3, LF target 2.3.
+Provenance: built from wormhole branch canton/core-fee-authority-scope
+(PR #146), commit `d74a13fcd`, version 0.12.6, SDK 3.7.3, LF target 2.3.
 The main package id is
-`f70f3e6a121d9bf26fd3018a211e5400536712902ffbcdba458d981357a41a16`.
+`929e95cebd3dd71c3c463d9886f952e1bd256e99ecc045c05d43e0284dc40eee`.
 The sha256 of the DAR is
-`498300fc356a04d67d9bff7ab099696075ad9534896cf64479e94a28884ff712`.
+`987a854f5207031dfbf59085988d0491505e70094dc631fc38cdfdcb1ab4ae9e`.
 
-Version 0.12.5 has no `upgrades:` baseline. It is not upgrade-compatible
+Version 0.12.6 has no `upgrades:` baseline. It is not upgrade-compatible
 with 0.12.4. Version 0.12.0 is not
 upgrade-compatible with 0.11.1: the `GuardianSet` type and the VAA choice
 signatures changed. A contract of an earlier version cannot run under 0.12.x,
@@ -143,6 +143,9 @@ Provenance: built from `wormholelabs-xyz/CantonExamples` branch `dev` at
 commit `b448589d8742ef5983ec8dc7c6ddd275ceccd1b7` — package `token-cip0056`
 version `0.2.0`, sdk-version 3.5.1, LF target 2.3.
 
+Version 0.12.6 executes each fee allocation in `FeeChargeAuthorityScope`. The
+`ntt` API of the core does not change.
+
 The SDK 3.7.3 packages use this DAR without a rebuild. LF 2.3 is valid on
 protocol versions 36 and 37. A rebuild makes a new package id, and each `gg`
 host vets the package id.
@@ -151,7 +154,7 @@ host vets the package id.
 
 | DAR                                                    | consumed by  | sha256                                                             |
 | ------------------------------------------------------ | ------------ | ------------------------------------------------------------------ |
-| `wormhole-core-0.12.5.dar`                             | each package | `498300fc356a04d67d9bff7ab099696075ad9534896cf64479e94a28884ff712` |
+| `wormhole-core-0.12.6.dar`                             | each package | `987a854f5207031dfbf59085988d0491505e70094dc631fc38cdfdcb1ab4ae9e` |
 | `token-cip0056-0.2.0.dar`                              | each package | `fd193587c74f590bd6a1c782e56a351301e596f57ca3c4cb3dd180cfd3a19e02` |
 | `splice-api-token-metadata-v1-1.0.0.dar`               | each package | `455eb160cb5abd4ae9918a6fbb9dad471f721adda39f0e5c76feef08d05637fc` |
 | `splice-api-token-holding-v1-1.0.0.dar`                | each package | `ef75f8eb41a65810221784fdb78bb9dfac7cb22245aba14fa7cb7f69c34e0175` |

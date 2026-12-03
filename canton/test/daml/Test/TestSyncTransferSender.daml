@@ -1,0 +1,66 @@
+-- | 'settleSyncTransfer' rejects guardianGovernance as the transfer sender. Registry transfer
+-- code runs with the sender's authority.
+module Test.TestSyncTransferSender where
+
+import Daml.Script
+import DA.Action (void)
+
+import Splice.Api.Token.HoldingV1 (Holding)
+import Splice.Api.Token.MetadataV1 (ExtraArgs)
+import Splice.Api.Token.TransferInstructionV1 (TransferFactory)
+import Wormhole.Ntt.Cip56
+import Test.TestRedTeam
+import Test.TestTrackedCustody (replaceByDonationAttempt, topUpAttempt)
+
+-- | Holds guardianGovernance authority, as a 'NttManager' choice does.
+template GuardianGovernanceSyncTransferHarness
+  with
+    guardianGovernance : Party
+  where
+    signatory guardianGovernance
+
+    nonconsuming choice SettleTransferSentByGuardianGovernance : ()
+      with
+        transferFactoryCid : ContractId TransferFactory
+        syncTransfer       : SyncTransfer
+        inputHoldingCids   : [ContractId Holding]
+        extraArgs          : ExtraArgs
+      controller guardianGovernance
+      do
+        void (executeSyncTransfer transferFactoryCid syncTransfer ReceiverHoldingsSumToAmount inputHoldingCids extraArgs)
+
+guardianGovernanceSenderRejection : Text
+guardianGovernanceSenderRejection = "ntt: transfer sender must not be guardianGovernance"
+
+testSettleSyncTransferRejectsGgAsSender : Script ()
+testSettleSyncTransferRejectsGgAsSender = do
+  env <- redTeamSetup
+  admin <- allocateParty "SenderCheckAdmin"
+  alice <- allocateParty "SenderCheckAlice"
+  managerCid <- deployLockUnlock env admin
+  lockFrom env alice managerCid 100000000
+  ggPreapprovalCid <- transferPreapprovalOf env env.gg
+  harnessCid <- submit env.gg do
+    createCmd GuardianGovernanceSyncTransferHarness with guardianGovernance = env.gg
+  checkAttacksRejected
+    [ AttackCase "gg locks its own holding" guardianGovernanceSenderRejection $ do
+        ggCoinCid <- mintIssuerCoin env env.gg 1.0
+        transferAttempt env env.gg managerCid (outboundTransferOf 100000000 [ggCoinCid])
+    , AttackCase "gg tops up the custody" guardianGovernanceSenderRejection $
+        topUpAttempt env env.gg managerCid 0.5
+    , AttackCase "gg replaces the custody by donation" guardianGovernanceSenderRejection $
+        replaceByDonationAttempt env env.gg managerCid 10.0
+    , AttackCase "gg settles a transfer directly" guardianGovernanceSenderRejection $ do
+        ggCoinCid <- mintIssuerCoin env env.gg 1.0
+        fmap (const ()) <$> trySubmit (withReads env [env.gg] []) do
+          exerciseCmd harnessCid SettleTransferSentByGuardianGovernance with
+            transferFactoryCid = toInterfaceContractId @TransferFactory env.issuerFactoryCid
+            syncTransfer = SyncTransfer with
+              sender = env.gg
+              receiver = env.gg
+              amount = 1.0
+              instrumentId = issuerInstrument env
+              guardianGovernance = env.gg
+            inputHoldingCids = [ggCoinCid]
+            extraArgs = receiverPreapprovalArgs ggPreapprovalCid
+    ]

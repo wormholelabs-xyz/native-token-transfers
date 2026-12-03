@@ -80,12 +80,15 @@ the upgrades of a package in order.
 
 ### Version 0.9.x is not upgrade-compatible
 
-Version 0.9.0 builds against core 0.12.5 (`f70f3e6a...`, SDK 3.7.3) and has
+Version 0.9.1 builds against core 0.12.6 (`929e95ce...`, SDK 3.7.3) and has
 the package id
-`e12daaf1e204854bf679d0e07bee989484f0708aa92ce57a2eba79c14d754cca`.
-`wormhole-genesis` 0.5.0 builds against `ntt` 0.9.0 and core 0.12.5. It has
+`fb8acee08df9d709f996d330782b2b709502968f5db1d7df054af672a39e5755`.
+`wormhole-genesis` 0.5.1 builds against `ntt` 0.9.1 and core 0.12.6. It has
 the package id
-`0d18ada624abac23cbaac92d79a49e3c5214f5ba9f07e1e43d91eb252d7bb4db`.
+`fbab0ef9e3730735191320841cf7db14ad06facdaf0dba131d2b61ae2ae3eee6`.
+Version 0.9.1 replaces 0.9.0 (`e12daaf1...`). `settleSyncTransfer` rejects
+`guardianGovernance` as the transfer sender. Core 0.12.6 executes each fee
+allocation in `FeeChargeAuthorityScope`.
 `ntt/daml.yaml` has no
 `upgrades:` field. Use participants that have no earlier `ntt` package.
 

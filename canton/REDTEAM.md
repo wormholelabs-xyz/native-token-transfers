@@ -109,6 +109,12 @@ gg never owns a lock/unlock reserve.
 After the fix, the registry body has the authority of the registry admin and `nttCustody`.
 Each attack above fails with an authorization error that names gg.
 
+From `ntt` 0.9.1, `settleSyncTransfer` rejects gg as the sender of each transfer.
+This covers the user of `Transfer`.
+It also covers the donor of `TopUpCustody` and of `ReplaceCustodyByDonation`.
+The registry transfer body runs with the authority of the sender only.
+`testSettleSyncTransferRejectsGgAsSender` runs the lock, top-up, replacement and direct-settle cases.
+
 ### Follow-up: a hand-off moves only the ledger balance
 
 Severity: High.
