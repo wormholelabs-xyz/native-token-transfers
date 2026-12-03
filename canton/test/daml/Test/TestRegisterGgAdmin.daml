@@ -19,6 +19,7 @@ import Wormhole.Ntt.Get (runGet)
 import Wormhole.Ntt.Governance
 import Wormhole.Ntt.Manager
 import Wormhole.Ntt.Payload
+import Test.TestCore (registrationFeeAllocationsOf)
 import Test.TestNtt
   ( burnMintInstrumentOf, cantonChainId, claimedRootsNodeForRegistration, coreRegistries
   , testNttGovernanceRootIdentity )
@@ -38,6 +39,7 @@ registerByVaaAttempt env admin vaaBytes = do
   (emitterRegistryCid, _, replayRootRegistryCid, _) <- coreRegistries env.gg
   (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg govCid (burnMintInstrumentOf env.gg admin 0) admin
   coinFactoryCid <- submit env.gg do createCmd CoinFactory with admin = env.gg
+  registrationFees <- registrationFeeAllocationsOf env.gg env.coreStateCid admin
   fmap (\(_, managerCid, _, _, _) -> managerCid) <$> trySubmit (withReads env [admin] []) do
     exerciseCmd govCid RegisterManagerByVaa with
       admin
@@ -48,8 +50,8 @@ registerByVaaAttempt env admin vaaBytes = do
       factory = BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory coinFactoryCid)
       coreStateCid = env.coreStateCid
       consistencyLevel = 0
-      emitterFeeAllocation = None
-      claimFeeAllocation = None
+      emitterFeeAllocation = registrationFees.emitterFeeAllocation
+      claimFeeAllocation = registrationFees.claimFeeAllocation
       feeAllocation = None
       vaaBytes
       extraArgs = emptyExtraArgs

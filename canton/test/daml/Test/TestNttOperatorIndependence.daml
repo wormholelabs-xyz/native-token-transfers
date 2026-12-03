@@ -16,14 +16,14 @@ import Splice.Api.Token.TransferInstructionV1 (TransferFactory)
 import Token.CIP0056.CoinFactory (CoinFactory (..))
 import Wormhole.Core.Fees (emptyExtraArgs)
 import Wormhole.Core.Bytes (EncodedVaa, parseHexTextOrAbort)
-import Wormhole.Core.Replay (ReplayNode, defaultSplitThreshold)
-import Wormhole.Core.State (ClaimReplayRoot (..), Emitter)
+import Wormhole.Core.Replay (ReplayNode)
+import Wormhole.Core.State (ClaimReplayRoot (..), Emitter, minimumClaimFee)
 import Wormhole.Core.VAA (parseVAA)
 import Wormhole.Ntt.Governance
 import Wormhole.Ntt.Ledger
 import Wormhole.Ntt.Manager
 import Wormhole.Ntt.Payload (NttGovernanceAction (..), RegistrationInitialAdmin (..))
-import Test.TestCore (claimedRootsNodeCovering)
+import Test.TestCore (claimedRootsNodeCovering, payOnboardingFeeThrough, registrationFeeAllocationsOf)
 import Test.TestNtt (bytes32FromTail, burnMintInstrumentOf, cantonChainId, claimedRootsNodeForRegistration, coreRegistries, resolveEmitter, testNttGovernanceRootIdentity)
 import Test.TestRedTeam
 import Test.TestReplay (coveringNode)
@@ -53,6 +53,7 @@ registerManagerByVaaAttempt env admin vaaSequence = do
     tokenDecimals = 8
     initialAdmin = RegisteringAdminIsInitialAdmin
   (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg governanceCid (burnMintInstrumentOf env.gg admin 0) admin
+  registrationFees <- registrationFeeAllocationsOf env.gg env.coreStateCid admin
   fmap (\(_, managerCid, _, _, _) -> managerCid) <$> trySubmit (withReads env [admin] []) do
     exerciseCmd governanceCid RegisterManagerByVaa with
       admin
@@ -63,8 +64,8 @@ registerManagerByVaaAttempt env admin vaaSequence = do
       factory = BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory coinFactoryCid)
       coreStateCid = env.coreStateCid
       consistencyLevel = 0
-      emitterFeeAllocation = None
-      claimFeeAllocation = None
+      emitterFeeAllocation = registrationFees.emitterFeeAllocation
+      claimFeeAllocation = registrationFees.claimFeeAllocation
       feeAllocation = None
       vaaBytes
       extraArgs = emptyExtraArgs
@@ -260,14 +261,14 @@ claimReplayRootAttempt : RedTeamEnv -> Party -> Party -> Text -> Script (Either 
 claimReplayRootAttempt env claimant consumer namespace = do
   (_, _, replayRootRegistryCid, _) <- coreRegistries env.gg
   (claimedRootsNodeCid, _) <- claimedRootsNodeCovering env.gg consumer namespace
+  claimFeePayment <- payOnboardingFeeThrough env.gg env.coreStateCid claimant minimumClaimFee
   trySubmit (withReads env [claimant] []) do
     exerciseCmd replayRootRegistryCid ClaimReplayRoot with
       consumer
       namespace
-      splitThreshold = defaultSplitThreshold
       payer = claimant
-      coreStateCid = None
-      feeAllocation = None
+      coreStateCid = claimFeePayment.coreStateCid
+      feeAllocation = claimFeePayment.feeAllocation
       expectedGuardianGovernance = env.gg
       claimedRootsNodeCid
 

@@ -51,11 +51,11 @@ import Splice.Api.Token.TransferInstructionV1 qualified as TIV1
 import Wormhole.Core.Bytes
 import Wormhole.Core.Fees (feeToDecimal, emptyExtraArgs)
 import Wormhole.Core.GuardianSet (GuardianSet(..))
-import Wormhole.Core.Replay (ConsumeDigest (..), ReplayNode (..), checkReplayNodeRecordsDigest, claimedRootDigest, claimedRootsNamespace, defaultSplitThreshold)
+import Wormhole.Core.Replay (ConsumeDigest (..), ReplayNode (..), checkReplayNodeRecordsDigest, claimedRootDigest, claimedRootsNamespace, replayNodeSplitThreshold)
 import Wormhole.Core.Setup (RegistryParties (..), mkInitialClaimedRootsNode, mkInitialCoreState, mkInitialEmitterRegistry, mkInitialReplayRootRegistry, solanaGovernanceChainId, defaultGovernanceContract)
 import Wormhole.Core.State
-  ( Emitter(..), CoreState, EmitterRegistry, ReplayRootRegistry
-  , WormholeMessage, emitterAddressTag, SubmitGovernanceVAA(..), VerifyAndConsumeVAA(..) )
+  ( ClaimReplayRoot(..), Emitter(..), CoreState, EmitterRegistry, ReplayRootRegistry (..)
+  , WormholeMessage, emitterAddressTag, minimumClaimFee, minimumRegistrationFee, SubmitGovernanceVAA(..), VerifyAndConsumeVAA(..) )
 import Wormhole.Core.VAA (parseVAA)
 import Token.CIP0056.Coin (Coin(..))
 import Token.CIP0056.CoinFactory
@@ -67,9 +67,10 @@ import Wormhole.Ntt.Ledger
 import Wormhole.Ntt.Manager
 import Wormhole.Ntt.Governance
 import Test.MockToken (mintAndAllocate, mockBalance)
-import Test.TestReplay (registerReplayRoot, coveringDisclosure, suffixAfter)
+import Test.TestReplay (coveringDisclosure, digestSuffixAtDepth)
 import Test.TestCore
-  ( claimedRootsNodeCovering, setup, setupWithInstrument
+  ( RegistrationFeeAllocations (..), claimedRootsNodeCovering, payOnboardingFeeThrough
+  , registrationFeeAllocationsOf, setup, setupWithInstrument
   , govSetFeeVAA, devnetGenesisGuardianSet, devnetGuardianMember )
 
 ----------------------------------------------------------------------
@@ -468,6 +469,24 @@ coreRegistries gg = do
   rrRegDisc <- fromSome <$> queryDisclosure gg rrReg
   pure (emReg, emRegDisc, rrReg, rrRegDisc)
 
+-- | Claims the replay root of consumer @gg@ in @namespace@. A separate party pays the claim fee:
+-- 'chargeFee' rejects gg as payer.
+claimGuardianGovernanceReplayRoot : Party -> ContractId CoreState -> Text -> Script (ContractId ReplayNode)
+claimGuardianGovernanceReplayRoot gg coreStateCid namespace = do
+  payer <- allocateParty "ReplayRootClaimFeePayer"
+  [(replayRootRegistryCid, replayRootRegistry)] <- query @ReplayRootRegistry gg
+  (claimedRootsNodeCid, _) <- claimedRootsNodeCovering gg gg namespace
+  claimFeePayment <- payOnboardingFeeThrough gg coreStateCid payer replayRootRegistry.claimFee
+  submit (actAs gg <> actAs payer) do
+    exerciseCmd replayRootRegistryCid ClaimReplayRoot with
+      consumer = gg
+      namespace
+      payer
+      coreStateCid = claimFeePayment.coreStateCid
+      feeAllocation = claimFeePayment.feeAllocation
+      expectedGuardianGovernance = gg
+      claimedRootsNodeCid
+
 -- | The gg claimed-roots node covering the next registration's claim digest on @govCid@, with its disclosure.
 claimedRootsNodeForRegistration : Party -> ContractId NttGovernance -> InstrumentId -> Party -> Script (ContractId ReplayNode, Disclosure)
 claimedRootsNodeForRegistration gg govCid instrumentId admin = do
@@ -508,6 +527,7 @@ deploy gg admin config csId = do
   let ggActAs = case config of
         BurnMint -> actAs gg
         LockUnlock -> mempty
+  registrationFees <- registrationFeeAllocationsOf gg csId admin
   (_, managerCid, emitterCid, ledgerCid, initMessage) <-
     submit (actAs admin <> ggActAs <> disclose govDisc <> disclose emRegDisc <> disclose rrRegDisc <> disclose csDisc <> disclose claimedRootsNodeDisc) do
       exerciseCmd govCid RegisterManager with
@@ -523,8 +543,8 @@ deploy gg admin config csId = do
         factory
         coreStateCid = csId
         consistencyLevel = 0
-        emitterFeeAllocation = None
-        claimFeeAllocation = None
+        emitterFeeAllocation = registrationFees.emitterFeeAllocation
+        claimFeeAllocation = registrationFees.claimFeeAllocation
         feeAllocation = None
   Some registered <- queryContractId gg managerCid
   pure Deployment with managerCid, emitterCid, factory, instrumentId, ledgerCid, initMessage, managerAddress = registered.managerAddress
@@ -608,6 +628,7 @@ testBurnMintRegistrationRequiresBoundInstrument = do
   (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid unboundInstrument admin
   -- gg (the instrument admin) co-signs; the id binding still rejects the
   -- unbound instrument id.
+  registrationFees <- registrationFeeAllocationsOf gg csId admin
   res <- trySubmit (actAs admin <> actAs gg <> disclose govDisc <> disclose emRegDisc <> disclose rrRegDisc <> disclose csDisc <> disclose claimedRootsNodeDisc) do
     exerciseCmd govCid RegisterManager with
       admin
@@ -622,8 +643,8 @@ testBurnMintRegistrationRequiresBoundInstrument = do
       factory = BurnMintFactoryCid (coerceContractId emReg)   -- unused; registration fails first
       coreStateCid = csId
       consistencyLevel = 0
-      emitterFeeAllocation = None
-      claimFeeAllocation = None
+      emitterFeeAllocation = registrationFees.emitterFeeAllocation
+      claimFeeAllocation = registrationFees.claimFeeAllocation
       feeAllocation = None
   expectAbort "not bound to the registering admin" res
 
@@ -643,6 +664,7 @@ testBurnMintInstrumentIsExclusiveToItsAdmin = do
   csDisc <- fromSome <$> queryDisclosure gg csId
   (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid d.instrumentId mallory
   forA_ [0, 1, 7] \nonce -> do
+    registrationFees <- registrationFeeAllocationsOf gg csId mallory
     res <- trySubmit (actAs mallory <> actAs gg <> disclose govDisc <> disclose emRegDisc <> disclose rrRegDisc <> disclose csDisc <> disclose claimedRootsNodeDisc) do
       exerciseCmd govCid RegisterManager with
         admin = mallory
@@ -657,8 +679,8 @@ testBurnMintInstrumentIsExclusiveToItsAdmin = do
         factory = BurnMintFactoryCid (coerceContractId emReg)   -- unused; registration fails first
         coreStateCid = csId
         consistencyLevel = 0
-        emitterFeeAllocation = None
-        claimFeeAllocation = None
+        emitterFeeAllocation = registrationFees.emitterFeeAllocation
+        claimFeeAllocation = registrationFees.claimFeeAllocation
         feeAllocation = None
     expectAbort "not bound to the registering admin" res
 
@@ -675,6 +697,7 @@ testRegistrationBounds = do
   (emReg, emRegDisc, rrReg, rrRegDisc) <- coreRegistries gg
   csDisc <- fromSome <$> queryDisclosure gg csId
   (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid (bridgedInstrument gg) admin
+  registrationFees <- registrationFeeAllocationsOf gg csId admin
   let discs = disclose govDisc <> disclose emRegDisc <> disclose rrRegDisc <> disclose csDisc <> disclose claimedRootsNodeDisc
 
   -- Burn/mint registration requires gg's co-signature, which @admin@ alone
@@ -693,8 +716,8 @@ testRegistrationBounds = do
       factory = BurnMintFactoryCid (coerceContractId emReg)   -- unused; registration fails first
       coreStateCid = csId
       consistencyLevel = 0
-      emitterFeeAllocation = None
-      claimFeeAllocation = None
+      emitterFeeAllocation = registrationFees.emitterFeeAllocation
+      claimFeeAllocation = registrationFees.claimFeeAllocation
       feeAllocation = None
 
   res <- trySubmit (actAs admin <> discs) do
@@ -711,8 +734,8 @@ testRegistrationBounds = do
       factory = TransferFactoryCid (coerceContractId emReg)   -- unused; registration fails first
       coreStateCid = csId
       consistencyLevel = 0
-      emitterFeeAllocation = None
-      claimFeeAllocation = None
+      emitterFeeAllocation = registrationFees.emitterFeeAllocation
+      claimFeeAllocation = registrationFees.claimFeeAllocation
       feeAllocation = None
   expectAbort "tokenDecimals must be between 0 and 10" res
 
@@ -732,8 +755,8 @@ testRegistrationBounds = do
       factory = BurnMintFactoryCid (coerceContractId emReg)
       coreStateCid = csId
       consistencyLevel = 0
-      emitterFeeAllocation = None
-      claimFeeAllocation = None
+      emitterFeeAllocation = registrationFees.emitterFeeAllocation
+      claimFeeAllocation = registrationFees.claimFeeAllocation
       feeAllocation = None
   expectAbort "factory type does not match" res
 
@@ -752,8 +775,8 @@ testRegistrationBounds = do
       factory = TransferFactoryCid (coerceContractId emReg)   -- unused; registration fails first
       coreStateCid = csId
       consistencyLevel = 0
-      emitterFeeAllocation = None
-      claimFeeAllocation = None
+      emitterFeeAllocation = registrationFees.emitterFeeAllocation
+      claimFeeAllocation = registrationFees.claimFeeAllocation
       feeAllocation = None
   expectAbort "chainId must be a positive uint16" res
 
@@ -825,7 +848,7 @@ data ExpectedRegistrationOutcome
 -- | A lock/unlock registration claims the (gg, namespace) pair in the gg
 -- claimed-roots tree. A second root of one gg at a used nextId gets the same
 -- namespace, so it fails. Each wrong claimed-roots node fails with the core
--- text. The tree is filled to 'defaultSplitThreshold' first, so the first
+-- text. The tree is filled to 'replayNodeSplitThreshold' first, so the first
 -- registration splits and archives its root node.
 testRegistrationClaimsTheDeploymentPairOnce : Script ()
 testRegistrationClaimsTheDeploymentPairOnce = do
@@ -849,14 +872,14 @@ testRegistrationClaimsTheDeploymentPairOnce = do
   csDisc <- fromSome <$> queryDisclosure gg csId
   let instrumentId = bridgedInstrument gg
       factory = TransferFactoryCid (toInterfaceContractId @TransferFactory fc)
-  forA_ [1 .. defaultSplitThreshold] \fillIndex -> do
+  forA_ [1 .. replayNodeSplitThreshold] \fillIndex -> do
     let fillNamespace = "split-fill:" <> show fillIndex
     (rootNodeCid, _) <- claimedRootsNodeCovering gg gg fillNamespace
     submit gg do exerciseCmd rootNodeCid ConsumeDigest with digest = claimedRootDigest gg fillNamespace
   (fullRootNodeCid, fullRootNodeDisc) <- claimedRootsNodeForRegistration gg firstRootCid instrumentId firstAdmin
   Some fullRootNode <- queryContractId gg fullRootNodeCid
   hexTextOf fullRootNode.prefix === ""
-  Set.size fullRootNode.consumed === defaultSplitThreshold
+  Set.size fullRootNode.consumed === replayNodeSplitThreshold
   let claimedRootsTreeNodesOfGuardianGovernance = filter (\(_, node) ->
         node.consumer == gg && node.guardianGovernance == gg && node.namespace == claimedRootsNamespace) <$> query @ReplayNode gg
       nodeOf reader predicate = do
@@ -911,6 +934,7 @@ testRegistrationClaimsTheDeploymentPairOnce = do
     rootDisc <- fromSome <$> queryDisclosure gg rootCid
     (emReg, emRegDisc, rrReg, rrRegDisc) <- coreRegistries gg
     (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeOfRow rootCid registrationCase.admin registrationCase.nodeOfRow
+    registrationFees <- registrationFeeAllocationsOf gg csId registrationCase.admin
     result <- trySubmit (actAs registrationCase.admin <> disclose rootDisc <> disclose emRegDisc <> disclose rrRegDisc <> disclose csDisc <> disclose claimedRootsNodeDisc) do
       exerciseCmd rootCid RegisterManager with
         admin = registrationCase.admin
@@ -925,8 +949,8 @@ testRegistrationClaimsTheDeploymentPairOnce = do
         factory
         coreStateCid = csId
         consistencyLevel = 0
-        emitterFeeAllocation = None
-        claimFeeAllocation = None
+        emitterFeeAllocation = registrationFees.emitterFeeAllocation
+        claimFeeAllocation = registrationFees.claimFeeAllocation
         feeAllocation = None
     let namespace = nttNamespaceFor instrumentId registrationCase.admin root.nextId
     case (registrationCase.expectedOutcome, result) of
@@ -975,6 +999,7 @@ testRegistrationRejectsForeignRegistries = do
   (emReg, emRegDisc, rrReg, rrRegDisc) <- coreRegistries gg
   csDisc <- fromSome <$> queryDisclosure gg csId
   (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid (bridgedInstrument gg) admin
+  registrationFees <- registrationFeeAllocationsOf gg csId admin
   let factory = TransferFactoryCid (toInterfaceContractId @TransferFactory fc)
       realRegistryParties = RegistryParties with guardianGovernance = gg, onboardingFeeAdmin = rogueGuardianGovernance
       rogueRegistryParties = RegistryParties with
@@ -994,19 +1019,19 @@ testRegistrationRejectsForeignRegistries = do
             factory
             coreStateCid = csId
             consistencyLevel = 0
-            emitterFeeAllocation = None
-            claimFeeAllocation = None
+            emitterFeeAllocation = registrationFees.emitterFeeAllocation
+            claimFeeAllocation = registrationFees.claimFeeAllocation
             feeAllocation = None
 
-  submitMustFail rogueGuardianGovernance do createCmd (mkInitialEmitterRegistry realRegistryParties 0)
-  submitMustFail rogueGuardianGovernance do createCmd (mkInitialReplayRootRegistry realRegistryParties 0)
+  submitMustFail rogueGuardianGovernance do createCmd (mkInitialEmitterRegistry realRegistryParties minimumRegistrationFee)
+  submitMustFail rogueGuardianGovernance do createCmd (mkInitialReplayRootRegistry realRegistryParties minimumClaimFee)
 
-  rogueEmReg <- submit rogueGuardianGovernance do createCmd (mkInitialEmitterRegistry rogueRegistryParties 0)
+  rogueEmReg <- submit rogueGuardianGovernance do createCmd (mkInitialEmitterRegistry rogueRegistryParties minimumRegistrationFee)
   rogueEmRegDisc <- fromSome <$> queryDisclosure rogueGuardianGovernance rogueEmReg
   res <- registerWith rogueEmReg rrReg [rogueEmRegDisc, rrRegDisc]
   expectAbort "registry guardianGovernance mismatch" res
 
-  rogueRrReg <- submit rogueGuardianGovernance do createCmd (mkInitialReplayRootRegistry rogueRegistryParties 0)
+  rogueRrReg <- submit rogueGuardianGovernance do createCmd (mkInitialReplayRootRegistry rogueRegistryParties minimumClaimFee)
   rogueRrRegDisc <- fromSome <$> queryDisclosure rogueGuardianGovernance rogueRrReg
   res <- registerWith emReg rogueRrReg [emRegDisc, rogueRrRegDisc]
   expectAbort "replay root registry guardianGovernance mismatch" res
@@ -1182,13 +1207,14 @@ testSetPeerFeeRequired = do
 
   -- (b) Exact fee from admin's own wallet: succeeds, the registration
   -- publishes, and the fee lands on the fee recipient.
+  balanceBeforeFee <- mockBalance mockAdmin feeRecipient inst
   feePay <- mintAndAllocate mockAdmin admin feeRecipient inst (feeToDecimal 1000)
   (_, msg) <- submitWithDiscs admin [csDisc, emitterDisc] do doSetPeer (Some feePay)
   msg.payload === encodeTransceiverRegistration TransceiverRegistration with
     peerChain = 2
     peerAddress = bytes32FromTail "cc"
   bal <- mockBalance mockAdmin feeRecipient inst
-  bal === feeToDecimal 1000
+  bal - balanceBeforeFee === feeToDecimal 1000
 
 -- | Peers stay replaceable: a second 'SetPeer' for the same chain broadcasts the
 -- new address.
@@ -1274,6 +1300,7 @@ testRegisterManagerReturnsActiveEmitter = do
   (emReg, emRegDisc, rrReg, rrRegDisc) <- coreRegistries gg
   csDisc <- fromSome <$> queryDisclosure gg csId
   (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid (bridgedInstrument gg) admin
+  registrationFees <- registrationFeeAllocationsOf gg csId admin
   (_, _, emitterCid, _, _) <-
     submit (actAs admin <> disclose govDisc <> disclose emRegDisc <> disclose rrRegDisc <> disclose csDisc <> disclose claimedRootsNodeDisc) do
       exerciseCmd govCid RegisterManager with
@@ -1289,8 +1316,8 @@ testRegisterManagerReturnsActiveEmitter = do
         factory
         coreStateCid = csId
         consistencyLevel = 0
-        emitterFeeAllocation = None
-        claimFeeAllocation = None
+        emitterFeeAllocation = registrationFees.emitterFeeAllocation
+        claimFeeAllocation = registrationFees.claimFeeAllocation
         feeAllocation = None
   Some em <- queryContractId gg emitterCid
   em.sequence === 1
@@ -1310,6 +1337,7 @@ testRegisterManagerRejectsOutOfRangeConsistencyLevel = do
   (emReg, emRegDisc, rrReg, rrRegDisc) <- coreRegistries gg
   csDisc <- fromSome <$> queryDisclosure gg csId
   (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid (bridgedInstrument gg) admin
+  registrationFees <- registrationFeeAllocationsOf gg csId admin
   let register cl = exerciseCmd govCid RegisterManager with
         admin
         chainId = cantonChainId
@@ -1323,8 +1351,8 @@ testRegisterManagerRejectsOutOfRangeConsistencyLevel = do
         factory
         coreStateCid = csId
         consistencyLevel = cl
-        emitterFeeAllocation = None
-        claimFeeAllocation = None
+        emitterFeeAllocation = registrationFees.emitterFeeAllocation
+        claimFeeAllocation = registrationFees.claimFeeAllocation
         feeAllocation = None
       discs = actAs admin <> disclose govDisc <> disclose emRegDisc <> disclose rrRegDisc <> disclose csDisc <> disclose claimedRootsNodeDisc
 
@@ -1921,7 +1949,7 @@ testReplaySurvivesAdminTransfer = do
       namespace = mgrAfter.namespace
       replayNodeCid = rootCid
   Some node <- queryContractId gg nodeCid
-  Set.member (suffixAfter 0 vaa.hash) node.consumed === True
+  Set.member (digestSuffixAtDepth 0 vaa.hash) node.consumed === True
   node.namespace === mgrAfter.namespace
 
   -- Replay: resolve the fresh covering node, still rejected (membership).
@@ -2416,6 +2444,7 @@ testNttSend = do
   assert (isLeft res)
 
   -- Exact fee from alice's wallet: succeeds, fee lands on the fee recipient.
+  balanceBeforeFee <- mockBalance mockAdmin feeRecipient inst
   feePay <- mintAndAllocate mockAdmin alice feeRecipient inst (feeToDecimal 1000)
   msg <- submitWithDiscs alice discs do doTransfer (Some feePay)
   msg.sequence === 2   -- deploy's TransceiverInit (0) and SetPeer's registration (1) precede this Transfer
@@ -2438,7 +2467,7 @@ testNttSend = do
     [(_, h)] -> h.amount === 0.01
     _ -> abort ("expected exactly one locked holding, got: " <> show custody)
   bal <- mockBalance mockAdmin feeRecipient inst
-  bal === feeToDecimal 1000
+  bal - balanceBeforeFee === feeToDecimal 1000
   where
     isLeft = \case
       Left _ -> True
@@ -2487,6 +2516,7 @@ testNttTransferByDifferentUser = do
       submitter = gg
       encodedVAA = govSetFeeVAA
 
+  balanceBeforeFee <- mockBalance mockAdmin feeRecipient inst
   feePay <- mintAndAllocate mockAdmin bob feeRecipient inst (feeToDecimal 1000)
   dMgr     <- fromSome <$> queryDisclosure gg managerCid
   dEmitter <- fromSome <$> queryDisclosure gg d'.emitterCid
@@ -2517,7 +2547,7 @@ testNttTransferByDifferentUser = do
     [(_, h)] -> h.amount === 0.01
     _ -> abort ("expected exactly one locked holding, got: " <> show custody)
   bal <- mockBalance mockAdmin feeRecipient inst
-  bal === feeToDecimal 1000
+  bal - balanceBeforeFee === feeToDecimal 1000
   -- The fee lands on feeCustody only, and the fee registry is not gg's.
   nttCustody <- nttCustodyOf gg
   assert (feeRecipient /= gg)
@@ -2648,7 +2678,7 @@ setupFixedManagerOn gg admin config chainId csId = do
         custodyHoldingCids = []
         lastConsolidatedAt = None
     BurnMint -> pure None
-  _ <- registerReplayRoot gg gg namespace defaultSplitThreshold
+  _ <- claimGuardianGovernanceReplayRoot gg csId namespace
   pure (managerCid, factory, ledgerCid)
 
 -- | Anyone can relay: a third party (@relayer@), a stakeholder of nothing, submits
@@ -3593,6 +3623,7 @@ testSetPeerByVaaFeeExecutorSelfFunds = do
       submitter = gg
       encodedVAA = govSetFeeVAA
   (nodeCid, discs) <- setPeerByVaaDiscs gg csId fx (parseVAA setPeerHappyVAA).hash
+  balanceBeforeFee <- mockBalance mockAdmin feeRecipient inst
   feePay <- mintAndAllocate mockAdmin relayer feeRecipient inst (feeToDecimal 1000)
 
   (managerCid', msg) <- submitWithDiscs relayer discs do
@@ -3612,7 +3643,7 @@ testSetPeerByVaaFeeExecutorSelfFunds = do
     peerChain = 3
     peerAddress = bytes32FromTail "ee"
   bal <- mockBalance mockAdmin feeRecipient inst
-  bal === feeToDecimal 1000
+  bal - balanceBeforeFee === feeToDecimal 1000
 
 ----------------------------------------------------------------------
 -- Accept-admin-by-VAA, live two-step harness (dynamic managerAddress)
@@ -3816,6 +3847,7 @@ data RegisterByVaaFixture = RegisterByVaaFixture with
     emReg               : ContractId EmitterRegistry
     rrReg               : ContractId ReplayRootRegistry
     claimedRootsNodeCid : ContractId ReplayNode  -- covers the claim digest of @admin@'s nonce-0 registration
+    registrationFees    : RegistrationFeeAllocations
     discs               : [Disclosure]
 
 registerByVaaFixture : Party -> Party -> ContractId CoreState -> Script RegisterByVaaFixture
@@ -3825,8 +3857,9 @@ registerByVaaFixture gg admin csId = do
   (emReg, emRegDisc, rrReg, rrRegDisc) <- coreRegistries gg
   csDisc <- fromSome <$> queryDisclosure gg csId
   (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid (burnMintInstrumentOf gg admin 0) admin
+  registrationFees <- registrationFeeAllocationsOf gg csId admin
   pure RegisterByVaaFixture with
-    govCid, emReg, rrReg, claimedRootsNodeCid
+    govCid, emReg, rrReg, claimedRootsNodeCid, registrationFees
     discs = [govDisc, emRegDisc, rrRegDisc, csDisc, claimedRootsNodeDisc]
 
 registerManagerByVaaCmd
@@ -3842,8 +3875,8 @@ registerManagerByVaaCmd admin fx csId nonce factory vaaBytes =
     factory
     coreStateCid = csId
     consistencyLevel = 0
-    emitterFeeAllocation = None
-    claimFeeAllocation = None
+    emitterFeeAllocation = fx.registrationFees.emitterFeeAllocation
+    claimFeeAllocation = fx.registrationFees.claimFeeAllocation
     feeAllocation = None
     vaaBytes
     extraArgs = emptyExtraArgs
@@ -3923,6 +3956,7 @@ testRegisterManagerByVaaReplayRejected = do
   (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid (burnMintInstrumentOf gg admin 0) admin
   let discs = [govDisc, emRegDisc, rrRegDisc, csDisc, claimedRootsNodeDisc]
       dummyFactory = BurnMintFactoryCid (coerceContractId emReg)   -- unused; fails first
+  registrationFees <- registrationFeeAllocationsOf gg csId admin
   res <- trySubmitWithDiscs admin discs do
     exerciseCmd govCid RegisterManagerByVaa with
       admin
@@ -3933,8 +3967,8 @@ testRegisterManagerByVaaReplayRejected = do
       factory = dummyFactory
       coreStateCid = csId
       consistencyLevel = 0
-      emitterFeeAllocation = None
-      claimFeeAllocation = None
+      emitterFeeAllocation = registrationFees.emitterFeeAllocation
+      claimFeeAllocation = registrationFees.claimFeeAllocation
       feeAllocation = None
       vaaBytes = registerHappyVAA
       extraArgs = emptyExtraArgs
@@ -4220,6 +4254,7 @@ integrationRegisterByVaa input = do
       actors = actAs input.admin <> readAs input.gg
       instrumentId = burnMintInstrumentOf input.gg input.admin input.nonce
   (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration input.gg input.govCid instrumentId input.admin
+  registrationFees <- registrationFeeAllocationsOf input.gg input.coreStateCid input.admin
   (govCid', managerCid, _emitterCid, ledgerCid, _msg) <- submit actors do
     exerciseCmd input.govCid RegisterManagerByVaa with
       admin = input.admin
@@ -4230,8 +4265,8 @@ integrationRegisterByVaa input = do
       factory
       coreStateCid = input.coreStateCid
       consistencyLevel = 0
-      emitterFeeAllocation = None
-      claimFeeAllocation = None
+      emitterFeeAllocation = registrationFees.emitterFeeAllocation
+      claimFeeAllocation = registrationFees.claimFeeAllocation
       feeAllocation = None
       vaaBytes = parseHexTextOrAbort input.vaaBytes
       extraArgs = emptyExtraArgs
@@ -4260,8 +4295,8 @@ integrationRegisterByVaa input = do
       factory
       coreStateCid = input.coreStateCid
       consistencyLevel = 0
-      emitterFeeAllocation = None
-      claimFeeAllocation = None
+      emitterFeeAllocation = registrationFees.emitterFeeAllocation
+      claimFeeAllocation = registrationFees.claimFeeAllocation
       feeAllocation = None
       vaaBytes = parseHexTextOrAbort input.vaaBytes
       extraArgs = emptyExtraArgs

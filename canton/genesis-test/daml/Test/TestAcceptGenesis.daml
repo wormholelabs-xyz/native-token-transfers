@@ -11,16 +11,19 @@ import DA.Map qualified as Map
 import DA.Optional (fromSome, isNone, isSome)
 import DA.Set qualified as Set
 import DA.Text qualified as T
-import DA.Time (seconds)
+import DA.Time (addRelTime, days, seconds)
 
 import Splice.Api.Token.BurnMintV1 (BurnMintFactory)
 import Splice.Api.Token.HoldingV1 (InstrumentId (..))
+import Splice.Api.Token.AllocationV1 (Allocation, AllocationSpecification (..), Reference (..), SettlementInfo (..), TransferLeg (..))
+import Splice.Api.Token.MetadataV1 (ExtraArgs, emptyMetadata)
+import Token.CIP0056.CoinAllocation (CoinAllocation (..))
 import Token.CIP0056.CoinFactory (CoinFactory (..))
 import Wormhole.Core.Bytes
-import Wormhole.Core.Fees (emptyExtraArgs)
+import Wormhole.Core.Fees (emptyExtraArgs, feeToDecimal)
 import Wormhole.Core.Governance (coreModule)
 import Wormhole.Core.GuardianSet (GuardianSetMember (..), guardianAddressFromPublicKey)
-import Wormhole.Core.Replay (ReplayNode (..), checkReplayNodeRecordsDigest, claimedRootDigest, claimedRootsNamespace, defaultSplitThreshold)
+import Wormhole.Core.Replay (ReplayNode (..), checkReplayNodeRecordsDigest, claimedRootDigest, claimedRootsNamespace)
 import Wormhole.Core.Setup
   ( GenesisGuardian (..), GenesisGuardianSet (..), defaultGovernanceContract, mkInitialClaimedRootsNode, mkInitialCoreState
   , solanaGovernanceChainId )
@@ -158,8 +161,8 @@ parametersFor parties guardians = GenesisParameters with
   governanceContract = defaultGovernanceContract
   initialMessageFee = 0
   feeInstrument = InstrumentId with admin = parties.feeInstrumentAdmin, id = "Amulet"
-  registrationFee = 0
-  replayRootClaimFee = 0
+  registrationFee = minimumRegistrationFee
+  replayRootClaimFee = minimumClaimFee
   firstEmitterId = 0
   firstNttManagerId = 0
   coreGovernanceReplayRecord = emptyReplayRecord
@@ -293,7 +296,6 @@ testAcceptGenesisCreatesEveryRoot = do
   claimedRootsNode.guardianGovernance === gg
   claimedRootsNode.namespace === claimedRootsNamespace
   hexTextOf claimedRootsNode.prefix === ""
-  claimedRootsNode.splitThreshold === defaultSplitThreshold
   claimedRootsNode.consumed === Set.empty
   operatorReplayNodes <- query @ReplayNode parties.operator
   operatorReplayNodes === []
@@ -396,8 +398,8 @@ testAcceptGenesisRejects = do
         , ("message fee", \parameters -> parameters with initialMessageFee = 1)
         , ("fee instrument", \parameters -> parameters with feeInstrument = parameters.feeInstrument with id = "Another")
         , ("fee recipient", \parameters -> parameters with feeCustody = parameters.onboardingFeeAdmin)
-        , ("registration fee", \parameters -> parameters with registrationFee = 1)
-        , ("claim fee", \parameters -> parameters with replayRootClaimFee = 1)
+        , ("registration fee", \parameters -> parameters with registrationFee = minimumRegistrationFee + 1)
+        , ("claim fee", \parameters -> parameters with replayRootClaimFee = minimumClaimFee + 1)
         , ("onboarding fee admin", \parameters -> parameters with onboardingFeeAdmin = parameters.feeCustody)
         , ("NTT custody party", \parameters -> parameters with nttCustody = parameters.onboardingFeeAdmin)
         , ("guardianGovernance", \parameters -> parameters with guardianGovernance = parameters.onboardingFeeAdmin)
@@ -437,6 +439,10 @@ testAcceptGenesisRejects = do
         , rejectedOffer "fee instrument admin is the fee custody party" (preconditionOf "CoreState") \parameters ->
             parameters with feeInstrument = parameters.feeInstrument with admin = parameters.feeCustody
         , rejectedOffer "negative registration fee" (preconditionOf "EmitterRegistry") \parameters -> parameters with registrationFee = -1
+        , rejectedOffer "registration fee 0, below the core floor" (preconditionOf "EmitterRegistry") \parameters ->
+            parameters with registrationFee = minimumRegistrationFee - 1
+        , rejectedOffer "claim fee 0, below the core floor" (preconditionOf "ReplayRootRegistry") \parameters ->
+            parameters with replayRootClaimFee = minimumClaimFee - 1
         , rejectedOffer "registration fee above the bound" (preconditionOf "EmitterRegistry") \parameters ->
             parameters with registrationFee = maxOnboardingFee + 1
         , rejectedOffer "claim fee above the bound" (preconditionOf "ReplayRootRegistry") \parameters ->
@@ -573,20 +579,52 @@ claimedRootsNodeOfFirstGenesis roots = case roots.claimedRootsNodeCid of
   Some claimedRootsNodeCid -> pure claimedRootsNodeCid
   None -> abort "a first genesis returned no claimed-roots node"
 
+-- | A 'CoinAllocation' of @fee@ from @payer@ to the fee recipient of @coreStateCid@, signed by its
+-- fee instrument admin. Registration fees in these tests are the core floor. For an archived
+-- @coreStateCid@ the fee terms come from the active 'CoreState' of @gg@, so the attempt fails on the archive.
+onboardingFeeAllocationOf : Party -> ContractId CoreState -> Party -> Int -> Script (ContractId Allocation, ExtraArgs)
+onboardingFeeAllocationOf gg coreStateCid payer fee = do
+  coreState <- queryContractId gg coreStateCid >>= \case
+    Some namedCoreState -> pure namedCoreState
+    None -> query @CoreState gg >>= \case
+      [(_, activeCoreState)] -> pure activeCoreState
+      activeCoreStates -> abort ("expected one active CoreState, found " <> show (length activeCoreStates))
+  now <- getTime
+  allocationCid <- submit (actAs payer <> actAs coreState.feeInstrument.admin) do
+    createCmd CoinAllocation with
+      allocation = AllocationSpecification with
+        settlement = SettlementInfo with
+          executor = payer
+          settlementRef = Reference with id = "wormhole-onboarding-fee", cid = None
+          requestedAt = now
+          allocateBefore = now
+          settleBefore = addRelTime now (days 1)
+          meta = emptyMetadata
+        transferLegId = "fee"
+        transferLeg = TransferLeg with
+          sender = payer
+          receiver = coreState.feeRecipient
+          amount = feeToDecimal fee
+          instrumentId = coreState.feeInstrument
+          meta = emptyMetadata
+  pure (toInterfaceContractId @Allocation allocationCid, emptyExtraArgs)
+
 -- | 'ClaimReplayRoot' of @(gg, namespace)@ by @gg@, with the covering claimed-roots node.
 claimEarlierPairAsGuardianGovernance : Party -> GenesisRoots -> Text -> Script (Either SubmitError ())
 claimEarlierPairAsGuardianGovernance gg roots namespace =
   claimedRootsNodesCoveringPair gg namespace >>= \case
-    [(claimedRootsNodeCid, _)] -> discardResult $ trySubmit (actAs gg) do
-      exerciseCmd roots.replayRootRegistryCid ClaimReplayRoot with
-        consumer = gg
-        namespace
-        splitThreshold = defaultSplitThreshold
-        payer = gg
-        coreStateCid = Some roots.coreStateCid
-        feeAllocation = None
-        expectedGuardianGovernance = gg
-        claimedRootsNodeCid
+    [(claimedRootsNodeCid, _)] -> do
+      payer <- allocateParty "ClaimFeePayer"
+      claimFeeAllocation <- onboardingFeeAllocationOf gg roots.coreStateCid payer minimumClaimFee
+      discardResult $ trySubmit (actAs gg <> actAs payer) do
+        exerciseCmd roots.replayRootRegistryCid ClaimReplayRoot with
+          consumer = gg
+          namespace
+          payer
+          coreStateCid = roots.coreStateCid
+          feeAllocation = claimFeeAllocation
+          expectedGuardianGovernance = gg
+          claimedRootsNodeCid
     coveringNodes -> abort ("expected one covering claimed-roots node, found " <> show (length coveringNodes))
 
 registerManagerByVaaAttempt : Party -> GenesisRoots -> Party -> Int -> EncodedVaa -> Script (Either SubmitError (ContractId NttManager))
@@ -596,7 +634,9 @@ registerManagerByVaaAttempt gg roots admin instrumentNonce vaaBytes = do
 
 registerManagerByVaaWithClaimedRootsNodeAttempt
   : Party -> GenesisRoots -> Party -> Int -> ContractId ReplayNode -> EncodedVaa -> Script (Either SubmitError (ContractId NttManager))
-registerManagerByVaaWithClaimedRootsNodeAttempt gg roots admin instrumentNonce claimedRootsNodeCid vaaBytes =
+registerManagerByVaaWithClaimedRootsNodeAttempt gg roots admin instrumentNonce claimedRootsNodeCid vaaBytes = do
+  emitterFeeAllocation <- onboardingFeeAllocationOf gg roots.coreStateCid admin minimumRegistrationFee
+  claimFeeAllocation <- onboardingFeeAllocationOf gg roots.coreStateCid admin minimumClaimFee
   fmap (\(_, managerCid, _, _, _) -> managerCid) <$> trySubmit (actAs admin <> readAs gg) do
     exerciseCmd roots.nttGovernanceCid RegisterManagerByVaa with
       admin
@@ -607,8 +647,8 @@ registerManagerByVaaWithClaimedRootsNodeAttempt gg roots admin instrumentNonce c
       factory = BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory roots.coinFactoryCid)
       coreStateCid = roots.coreStateCid
       consistencyLevel = 0
-      emitterFeeAllocation = None
-      claimFeeAllocation = None
+      emitterFeeAllocation
+      claimFeeAllocation
       feeAllocation = None
       vaaBytes
       extraArgs = emptyExtraArgs

@@ -27,7 +27,7 @@ import Token.CIP0056.CoinFactory (CoinFactory (..))
 import Wormhole.Core.Bytes (EmitterAddress, checkHexValueIsWellFormed, hexTextOf)
 import Wormhole.Core.GuardianSet
   ( attachedPublicKeyCount, checkGuardianSetMembersAreWellFormed, numGuardians )
-import Wormhole.Core.Replay (ReplayNode (..), claimedRootsNamespace, defaultSplitThreshold)
+import Wormhole.Core.Replay (ReplayNode (..), claimedRootsNamespace)
 import Wormhole.Core.Setup
   ( GenesisGuardianSet (..), RegistryParties (..), cantonChainId, guardianSetMemberOfGenesisGuardian
   , mkInitialClaimedRootsNode, mkInitialCoreState, mkInitialEmitterRegistry, mkInitialReplayRootRegistry )
@@ -363,7 +363,6 @@ checkInitialClaimedRootsNode gg claimedRootsNodeCid = do
   assertMsg "genesis: claimed-roots ReplayNode guardianGovernance" (claimedRootsNode.guardianGovernance == gg)
   assertMsg "genesis: claimed-roots ReplayNode namespace" (claimedRootsNode.namespace == claimedRootsNamespace)
   assertMsg "genesis: claimed-roots ReplayNode prefix" (hexTextOf claimedRootsNode.prefix == "")
-  assertMsg "genesis: claimed-roots ReplayNode splitThreshold" (claimedRootsNode.splitThreshold == defaultSplitThreshold)
   assertMsg "genesis: claimed-roots ReplayNode consumed" (Set.null claimedRootsNode.consumed)
   assertMsg "genesis: claimed-roots ReplayNode differs from the expected root"
     (claimedRootsNode == mkInitialClaimedRootsNode gg)
