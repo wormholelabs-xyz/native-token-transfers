@@ -166,6 +166,7 @@ parametersFor parties guardians = GenesisParameters with
   firstEmitterId = 0
   firstNttManagerId = 0
   coreGovernanceReplayRecord = emptyReplayRecord
+  messageFeeGovernanceTimestampSeconds = None
   nttGovernanceReplayRecord = emptyReplayRecord
   genesisKind = FirstGenesis
 
@@ -405,6 +406,7 @@ testAcceptGenesisRejects = do
         , ("guardianGovernance", \parameters -> parameters with guardianGovernance = parameters.onboardingFeeAdmin)
         , ("first emitter id", \parameters -> parameters with firstEmitterId = 1)
         , ("first NTT manager id", \parameters -> parameters with firstNttManagerId = 1)
+        , ("message fee governance timestamp", \parameters -> parameters with messageFeeGovernanceTimestampSeconds = Some 1)
         , ("core governance replay record", \parameters -> parameters with
             coreGovernanceReplayRecord = replayRecordOf (Map.fromList [(bytes32Of "core", 1)]) None)
         , ("NTT governance replay record", \parameters -> parameters with
@@ -434,6 +436,9 @@ testAcceptGenesisRejects = do
         , rejectedOffer "governance chain 75 (Canton)" (RejectedWithMessage "genesis: governance chain is the Canton chain") \parameters ->
             parameters with governanceChainId = cantonChainIdForTests
         , rejectedOffer "negative message fee" (preconditionOf "CoreState") \parameters -> parameters with initialMessageFee = -1
+        , rejectedOffer "message fee governance timestamp at a first genesis"
+            (RejectedWithMessage "genesis: a first genesis has no message fee governance timestamp") \parameters ->
+              parameters with messageFeeGovernanceTimestampSeconds = Some 1
         , rejectedOffer "fee instrument admin is gg" (preconditionOf "CoreState") \parameters ->
             parameters with feeInstrument = parameters.feeInstrument with admin = parameters.guardianGovernance
         , rejectedOffer "fee instrument admin is the fee custody party" (preconditionOf "CoreState") \parameters ->
@@ -868,6 +873,7 @@ reGenesisParametersWithGuardians parties earlierRoots genesisGuardianSet = do
     firstNttManagerId = earlierNttGovernance.nextId
     coreGovernanceReplayRecord = replayRecordOf
       earlierCoreState.consumedGovernance earlierCoreState.evictedGovernanceMaxTimestampSeconds
+    messageFeeGovernanceTimestampSeconds = earlierCoreState.messageFeeGovernanceTimestampSeconds
     nttGovernanceReplayRecord = replayRecordOf
       earlierNttGovernance.consumedGovernance earlierNttGovernance.evictedGovernanceMaxTimestampSeconds
     genesisKind = ReGenesisReplacing (earlierGenesisRootsOf earlierRoots)
@@ -958,6 +964,57 @@ testReGenesisReplacesEarlierRoots = do
   newManager.transceiverEmitterId === history.earlierManager.transceiverEmitterId + 1
   emitterRegistries <- query @EmitterRegistry gg
   length emitterRegistries === 1
+
+-- | A re-genesis carries the timestamp of the last applied SetMessageFee: a fee VAA
+-- at or below it is rejected on the new 'CoreState', and a newer one applies.
+testReGenesisCarriesTheMessageFeeGovernanceTimestamp : Script ()
+testReGenesisCarriesTheMessageFeeGovernanceTimestamp = do
+  history <- genesisWithHistory "FeeTimestamp"
+  let gg = history.parties.guardianGovernance
+      setFeeTimestampSeconds = (parseVAA history.setFeeVaa).timestamp
+  Some earlierCoreState <- queryContractId gg history.earlierRoots.coreStateCid
+  earlierCoreState.messageFeeGovernanceTimestampSeconds === Some setFeeTimestampSeconds
+  reGenesisParameters <- reGenesisParametersFor history
+  reGenesisParameters.messageFeeGovernanceTimestampSeconds === Some setFeeTimestampSeconds
+  newRoots <- offerGenesis history.parties reGenesisParameters >>= acceptGenesisRoots reGenesisParameters
+  Some newCoreState <- queryContractId gg newRoots.coreStateCid
+  newCoreState.messageFeeGovernanceTimestampSeconds === Some setFeeTimestampSeconds
+
+  feeVaaBeforeTheLastChange <- signGovernanceVaaWith
+    (standardGovernanceSigning history.key (setFeeTimestampSeconds - 1)) 10 (setMessageFeePayload 2000)
+  feeVaaAtTheLastChange <- signGovernanceVaaWith
+    (standardGovernanceSigning history.key setFeeTimestampSeconds) 11 (setMessageFeePayload 3000)
+  feeVaaAfterTheLastChange <- signGovernanceVaaWith
+    (standardGovernanceSigning history.key (setFeeTimestampSeconds + 10)) 12 (setMessageFeePayload 4000)
+  checkGovernanceCasesRejected
+    [ GovernanceRejectionCase "SetMessageFee older than the carried timestamp"
+        (RejectedWithMessage "setMessageFee: VAA timestamp is not after the last applied message fee change") $
+          discardResult (relayCoreGovernance gg newRoots.coreStateCid history.relayer feeVaaBeforeTheLastChange)
+    , GovernanceRejectionCase "SetMessageFee at the carried timestamp"
+        (RejectedWithMessage "setMessageFee: VAA timestamp is not after the last applied message fee change") $
+          discardResult (relayCoreGovernance gg newRoots.coreStateCid history.relayer feeVaaAtTheLastChange)
+    ]
+  coreStateAfterFee <- relayCoreGovernance gg newRoots.coreStateCid history.relayer feeVaaAfterTheLastChange
+    >>= expectSuccess "SetMessageFee after the carried timestamp"
+  Some coreState <- queryContractId gg coreStateAfterFee
+  coreState.messageFee === 4000
+  coreState.messageFeeGovernanceTimestampSeconds === Some (setFeeTimestampSeconds + 10)
+
+-- | A first genesis without SetMessageFee history re-genesises with no timestamp.
+testReGenesisWithoutAFeeChangeCarriesNoMessageFeeGovernanceTimestamp : Script ()
+testReGenesisWithoutAFeeChangeCarriesNoMessageFeeGovernanceTimestamp = do
+  key <- generateGuardianKey
+  parties <- allocateGenesisParties "NoFeeTimestamp"
+  let gg = parties.guardianGovernance
+      parameters = parametersFor parties [guardianOf key]
+  firstRoots <- offerGenesis parties parameters >>= acceptGenesisRoots parameters
+  Some firstCoreState <- queryContractId gg firstRoots.coreStateCid
+  firstCoreState.messageFeeGovernanceTimestampSeconds === None
+  reGenesisParameters <- reGenesisParametersOf parties firstRoots
+  reGenesisParameters.messageFeeGovernanceTimestampSeconds === None
+  newRoots <- offerGenesis parties reGenesisParameters >>= acceptGenesisRoots reGenesisParameters
+  Some newCoreState <- queryContractId gg newRoots.coreStateCid
+  newCoreState.messageFeeGovernanceTimestampSeconds === None
 
 -- | Replaces the earlier 'CoreState' and 'NttGovernance' of @roots@ with
 -- copies whose replay records hold an eviction floor at @floorSeconds@ and one
@@ -1121,6 +1178,17 @@ testReGenesisRejectsParametersThatDifferFromTheEarlierRoots = do
             (RejectedWithMessage "genesis: core governance replay record differs from the earlier CoreState") $
               acceptReGenesisWith $ withCoreReplayRecord \replayRecord -> replayRecord with
                 evictedGovernanceMaxTimestampSeconds = Some 1
+        , ReGenesisRejectionCase "message fee governance timestamp absent"
+            (RejectedWithMessage "genesis: message fee governance timestamp differs from the earlier CoreState") $
+              acceptReGenesisWith \parameters -> parameters with messageFeeGovernanceTimestampSeconds = None
+        , ReGenesisRejectionCase "message fee governance timestamp below the earlier one"
+            (RejectedWithMessage "genesis: message fee governance timestamp differs from the earlier CoreState") $
+              acceptReGenesisWith \parameters -> parameters with
+                messageFeeGovernanceTimestampSeconds = fmap (subtract 1) parameters.messageFeeGovernanceTimestampSeconds
+        , ReGenesisRejectionCase "message fee governance timestamp above the earlier one"
+            (RejectedWithMessage "genesis: message fee governance timestamp differs from the earlier CoreState") $
+              acceptReGenesisWith \parameters -> parameters with
+                messageFeeGovernanceTimestampSeconds = fmap (+ 1) parameters.messageFeeGovernanceTimestampSeconds
         , ReGenesisRejectionCase "NTT replay record empty"
             (RejectedWithMessage "genesis: NTT governance replay record differs from the earlier NttGovernance") $
               acceptReGenesisWith \parameters -> parameters with nttGovernanceReplayRecord = emptyReplayRecord
