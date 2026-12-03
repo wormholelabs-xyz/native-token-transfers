@@ -78,18 +78,35 @@ One version number identifies one build. Do not use a version number again
 for a different build. Participants use the package name and version to put
 the upgrades of a package in order.
 
-### Version 0.8.x is not upgrade-compatible
+### Version 0.9.x is not upgrade-compatible
 
-Version 0.8.0 builds against core 0.12.4 (`c927dd91...`, SDK 3.7.3) and has
+Version 0.9.0 builds against core 0.12.5 (`f70f3e6a...`, SDK 3.7.3) and has
 the package id
-`3aab0255ccc050084bb20e8c1470a576b3709ef3c59318de2a2133dd0dbb1778`.
-`wormhole-genesis` 0.4.0 builds against `ntt` 0.8.0 and core 0.12.4. It has
+`e12daaf1e204854bf679d0e07bee989484f0708aa92ce57a2eba79c14d754cca`.
+`wormhole-genesis` 0.5.0 builds against `ntt` 0.9.0 and core 0.12.5. It has
 the package id
-`c228961f407d8548b99e4cd7681fcac1bb9d9d7ed5dfa0252c161437506c78e2`.
+`0d18ada624abac23cbaac92d79a49e3c5214f5ba9f07e1e43d91eb252d7bb4db`.
 `ntt/daml.yaml` has no
 `upgrades:` field. Use participants that have no earlier `ntt` package.
 
-Version 0.8.x changes these values:
+Version 0.9.x changes these values:
+
+- Core 0.12.5 is not upgrade-compatible with core 0.12.4.
+- `RegisterManager` and `RegisterManagerByVaa` take `emitterFeeAllocation`
+  and `claimFeeAllocation` as required arguments. The core charges at least 1
+  unit for each registry. The registering admin pays both fees. `gg` cannot
+  pay a fee, so `gg` cannot be the registering admin of `RegisterManager`.
+- The replay root claim has no `splitThreshold`. Each node splits at
+  `replayNodeSplitThreshold` (128).
+- `GenesisParameters` has `messageFeeGovernanceTimestampSeconds`. A first
+  genesis sets `None`. A re-genesis sets the value of
+  `tryMessageFeeGovernanceTimestampForRegenesis` for the earlier `CoreState`.
+  `AcceptGenesis` checks it and copies it into the new `CoreState`.
+- No `ntt` or `wormhole-genesis` choice exercises `ConsumeDigest`. The CI
+  script `ci/check_dars_never_exercise_consume_digest.sh` checks the built
+  DARs.
+
+Version 0.8.x changed these values:
 
 - `NttManager` has one `configEpoch` in place of `factoryEpoch` and
   `peerEpoch`. Governance actions 1, 3 and 4 pin it.
@@ -164,14 +181,14 @@ transaction must archive the earlier root and create the new root. If the
 earlier root stays active, both roots accept one registration VAA. Both
 roots compute one namespace. The core rejects the second claim of that pair
 in the one claimed-roots tree of the `gg`, with "digest already consumed".
-For roots of `ntt` 0.8.0 and core 0.12.4, a re-genesis (`ReGenesisReplacing`,
+For roots of `ntt` 0.9.0 and core 0.12.5, a re-genesis (`ReGenesisReplacing`,
 see "Genesis") is this transaction. It replaces the core roots and the NTT
 root together. `EarlierGenesisRoots` names the templates of these package
 versions. Thus a breaking `ntt` or core version also needs a new
 `wormhole-genesis` version that depends on both package versions.
 
 A breaking core version needs a migration, not only a re-genesis. The
-`NttManager` choices take contract ids of core 0.12.4 templates. Thus a
+`NttManager` choices take contract ids of core 0.12.5 templates. Thus a
 breaking core version also forces a breaking `ntt` version.
 
 A breaking version of `wormhole-core`, `ntt` or `wormhole-genesis` for a
@@ -237,8 +254,9 @@ A re-genesis does not carry a `FeeWithdrawalAuthorization`. Do not carry it
 into the new contracts. The fee withdrawal steps below archive each active
 authorization before the unvet.
 
-A re-genesis already carries the governance replay records. It takes them as
-parameters and checks them against the earlier roots.
+A re-genesis already carries the governance replay records and the message
+fee governance timestamp. It takes them as parameters and checks them against
+the earlier roots.
 The body of `AcceptGenesis` has the authority of its controllers `gg`,
 `feeCustody` and `nttCustody`. It also has the authority of the operator, the
 signatory of the `WormholeGenesisOffer`.
