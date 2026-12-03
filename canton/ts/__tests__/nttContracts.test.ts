@@ -28,7 +28,7 @@ const managerEntries = [
   SANDBOX.lockTransfer.flow,
 ].map((flow) => flow.disclosures.find((entry) => entry.role === "NttManager")!);
 
-describe("NttManager layout (ntt 0.8.0)", () => {
+describe("NttManager layout (ntt 0.9.0)", () => {
   it.each(
     managerEntries.map(
       (entry) => [entry.contractId.slice(0, 12), entry] as const
@@ -52,7 +52,7 @@ describe("NttManager layout (ntt 0.8.0)", () => {
       managerId: 1n,
       factory: { tag: "TransferFactoryCid" },
       paused: false,
-      configEpoch: 1n,
+      configEpoch: 2n,
     });
     expect(manager.peers.get(2)?.decimals).toBe(18);
   });
@@ -97,7 +97,7 @@ describe("NttManager layout (ntt 0.8.0)", () => {
   });
 });
 
-describe("LockedLedger layout (ntt 0.8.0)", () => {
+describe("LockedLedger layout (ntt 0.9.0)", () => {
   const ledgerOf = (flow: { disclosures: readonly { role: string }[] }) =>
     flow.disclosures.find(
       (entry) => entry.role === "LockedLedger"
@@ -355,14 +355,13 @@ function replayNodeBytes(input: ReplayNodeInput = {}): Uint8Array {
       lf.party("gg::1220aa"),
       lf.text("ntt:namespace"),
       lf.variant("DigestNibblePrefix", lf.text(prefix)),
-      lf.int64(128),
       set,
       ...(input.extraField ? [lf.unit()] : []),
     ])
   );
 }
 
-describe("ReplayNode layout (wormhole-core 0.12.4)", () => {
+describe("ReplayNode layout (wormhole-core 0.12.5)", () => {
   const digest = "7e".repeat(32);
 
   it("reads the recorded covering node: the redeemed digest is in its consumed set", () => {
@@ -383,7 +382,6 @@ describe("ReplayNode layout (wormhole-core 0.12.4)", () => {
     expect(node.guardianGovernance).toBe(SETUP.guardianGovernance);
     expect(node.namespace).toBe(served.namespace);
     expect(node.prefix).toBe(served.prefix.value);
-    expect(node.splitThreshold).toBe(128n);
     expect([...node.consumed].sort()).toEqual(
       served.consumed.map.map(([key]) => key.value).sort()
     );
@@ -420,7 +418,7 @@ describe("ReplayNode layout (wormhole-core 0.12.4)", () => {
   });
 
   it.each<[string, ReplayNodeInput, RegExp]>([
-    ["an extra field", { extraField: true }, /7 fields, expected 6/],
+    ["an extra field", { extraField: true }, /6 fields, expected 5/],
     ["a Set with two fields", { setFields: 2 }, /Set has 2 fields/],
     [
       "a set value that is not unit",

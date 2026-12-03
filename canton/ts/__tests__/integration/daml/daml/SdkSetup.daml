@@ -1,8 +1,9 @@
 -- | Ledger setup of the Canton NTT SDK integration test (canton/ts/__tests__/integration).
 --
--- Stands up, under fresh parties: a core (devnet guardian, guardian set 0, fee 0), the NTT
--- governance root, the canonical CoinFactory, and two deployments on Canton's Wormhole chain id
--- (75) with a peer on chain @peerChainId@:
+-- Stands up, under fresh parties: a core (devnet guardian, guardian set 0, message fee 0, registry
+-- fees at the floor), the NTT governance root, the canonical CoinFactory, and three deployments on
+-- Canton's Wormhole chain id (75) with a peer on chain @peerChainId@. Each deployment's admin
+-- registers it and pays both registry fees:
 --
 --   * burning: a burn/mint deployment with 8 token decimals, its instrument bound to its admin;
 --   * locking: a lock/unlock deployment with 10 token decimals over a gg-administered Coin, the
@@ -33,12 +34,12 @@ import Wormhole.Core.Fees (emptyExtraArgs)
 import Wormhole.Core.Setup
   ( RegistryParties (..), mkInitialClaimedRootsNode, mkInitialCoreState, mkInitialEmitterRegistry
   , mkInitialReplayRootRegistry, solanaGovernanceChainId, defaultGovernanceContract )
-import Wormhole.Core.State (Emitter(..), CoreState)
+import Wormhole.Core.State (Emitter(..), CoreState, minimumClaimFee, minimumRegistrationFee)
 import Wormhole.Ntt.Deposit
 import Wormhole.Ntt.Governance
 import Wormhole.Ntt.Ledger (LockedLedger(..))
 import Wormhole.Ntt.Manager
-import Test.TestCore (devnetGenesisGuardianSet)
+import Test.TestCore (devnetGenesisGuardianSet, registrationFeeAllocationsOf)
 import Test.TestNtt
   ( claimedRootsNodeForRegistration, coreRegistries, mintCoin, nttCoinFactorySetup
   , testNttGovernanceRootIdentity )
@@ -96,8 +97,8 @@ sdkSetup input = do
                  defaultGovernanceContract
                  devnetGenesisGuardianSet
                  (InstrumentId with admin = feeInstrumentAdmin, id = "UNUSED") feeCustody)
-  _ <- submit gg do createCmd (mkInitialEmitterRegistry registryParties 0)
-  _ <- submit gg do createCmd (mkInitialReplayRootRegistry registryParties 0)
+  _ <- submit gg do createCmd (mkInitialEmitterRegistry registryParties minimumRegistrationFee)
+  _ <- submit gg do createCmd (mkInitialReplayRootRegistry registryParties minimumClaimFee)
   _ <- submit gg do createCmd (mkInitialClaimedRootsNode gg)
   _ <- submit (actAs gg <> actAs nttCustody) do
     createCmd NttGovernance with
@@ -134,6 +135,8 @@ register gg csId admin config instrumentId factory tokenDecimals toGgCustody inp
   (emReg, emRegDisc, rrReg, rrRegDisc) <- coreRegistries gg
   csDisc <- fromSome <$> queryDisclosure gg csId
   (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid instrumentId admin
+  -- The admin pays both registry fees; the core rejects gg as fee payer.
+  registrationFees <- registrationFeeAllocationsOf gg csId admin
   -- Burn/mint registration is co-signed by gg, the only minter; lock/unlock is admin-only.
   let ggActAs = case config of
         BurnMint -> actAs gg
@@ -154,8 +157,8 @@ register gg csId admin config instrumentId factory tokenDecimals toGgCustody inp
         factory
         coreStateCid = csId
         consistencyLevel = 0
-        emitterFeeAllocation = None
-        claimFeeAllocation = None
+        emitterFeeAllocation = registrationFees.emitterFeeAllocation
+        claimFeeAllocation = registrationFees.claimFeeAllocation
         feeAllocation = None
   Some registered <- queryContractId gg registeredMgrCid
   let registeredAddress = registered.managerAddress

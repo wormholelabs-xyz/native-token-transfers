@@ -22,7 +22,7 @@ register();
 
 const USER = new CantonAddress(SETUP.user) as never;
 const CORE_PACKAGE_ID =
-  "c927dd912428fd4f67152376d6d0ba11b3d196d8e122d94a1bfb75251aebf467";
+  "f70f3e6a121d9bf26fd3018a211e5400536712902ffbcdba458d981357a41a16";
 
 function attestation(vaaHex: string): Ntt.Attestation {
   return deserialize(
@@ -76,7 +76,7 @@ function duplicateRejection(edit: (body: RejectionBody) => void = () => {}) {
 describe("redeemRejectionProvesDigestConsumed", () => {
   it("pins the recorded rejection texts of the replay assertion and the duplicate command id", () => {
     expect(MINT_DIGEST).toBe(
-      "77570828e25c54c1c090d775e85d2a5547c085ad8af36c5decc30948fc51d0dc"
+      "65cf3fc9f86a4ac571aaf8d80c7875bbd80ec590b53a552fc6c7730c29764d63"
     );
     const replay = JSON.parse(SANDBOX.mintReplayError) as RejectionBody;
     expect(replay.code).toBe("DAML_FAILURE");
@@ -87,7 +87,7 @@ describe("redeemRejectionProvesDigestConsumed", () => {
       "UNHANDLED_EXCEPTION/DA.Exception.AssertionFailed:AssertionFailed"
     );
     expect(replay.context["exercise_trace"]).toMatch(
-      /^ {4}in choice c927dd91:Wormhole\.Core\.Replay:ReplayNode:ConsumeDigest on contract /
+      /^ {4}in choice f70f3e6a:Wormhole\.Core\.Replay:ReplayNode:ConsumeDigest on contract /
     );
     expect(replay.context["commands"]).toContain(
       `commandId: '${redeemCommandId(MINT_DIGEST)}'`
@@ -166,7 +166,7 @@ describe("redeemRejectionProvesDigestConsumed", () => {
         replayRejection((body) => {
           body.context["exercise_trace"] = body.context[
             "exercise_trace"
-          ]!.replace("c927dd91:", "0badc0de:");
+          ]!.replace("f70f3e6a:", "0badc0de:");
         }),
       MINT_DIGEST,
     ],
@@ -255,6 +255,13 @@ describe("redeemRejectionProvesDigestConsumed", () => {
 
 type FlowBody = { disclosures: Array<Record<string, unknown>> };
 
+function managerNamespaceOf(flow: unknown): string {
+  const manager = (flow as FlowBody).disclosures.find(
+    (entry) => entry["role"] === "NttManager"
+  )!;
+  return (manager["createArgument"] as { namespace: string }).namespace;
+}
+
 /**
  * The covering ReplayNode of the recorded executed flow, moved to the locking manager's namespace
  * with the release digest in place of the first consumed digest. Both edits keep every length.
@@ -272,8 +279,8 @@ function lockingReplayNodeRecordingReleaseDigest(): Record<string, unknown> {
     blob.write(to, at, "latin1");
   };
   replaceOnce(
-    "ntt:e026058bbbb1eaae3caa91de50ef3cbc721b4f0525646a4af42130eda4bcfe2c",
-    "ntt:fc06cf94ef64f04453c62ed003f3c5f4dd9d31f26e9d5d9bb070937b6847b6ed"
+    managerNamespaceOf(SANDBOX.burnTransfer.flow),
+    managerNamespaceOf(SANDBOX.lockTransfer.flow)
   );
   replaceOnce(MINT_DIGEST, RELEASE_DIGEST);
   node["createdEventBlob"] = blob.toString("base64");

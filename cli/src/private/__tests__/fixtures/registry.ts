@@ -4,9 +4,9 @@ export const RETIRED_CANTON_NAMESPACE =
   "122085bf64156420a95663eb8b8cce516858de1d531d95850debe9ec8d15e3f6263e";
 
 export const TEST_NTT_PACKAGE_ID =
-  "3aab0255ccc050084bb20e8c1470a576b3709ef3c59318de2a2133dd0dbb1778";
+  "e12daaf1e204854bf679d0e07bee989484f0708aa92ce57a2eba79c14d754cca";
 export const TEST_CORE_PACKAGE_ID =
-  "c927dd912428fd4f67152376d6d0ba11b3d196d8e122d94a1bfb75251aebf467";
+  "f70f3e6a121d9bf26fd3018a211e5400536712902ffbcdba458d981357a41a16";
 
 export function retiredCanburnRegistryJson(): any {
   return {

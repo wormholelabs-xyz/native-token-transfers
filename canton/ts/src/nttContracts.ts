@@ -441,7 +441,6 @@ export interface ReplayNodeView {
   namespace: string;
   /** Lowercase hex nibbles, 0 to 63 of them ("" at the root) */
   prefix: string;
-  splitThreshold: bigint;
   /** Consumed digest suffixes, lowercase hex, each 64 - prefix.length nibbles */
   consumed: ReadonlySet<string>;
 }
@@ -478,7 +477,7 @@ function nibbleText(value: LfValue, typeName: string, path: string): string {
  * field (Replay.daml):
  *
  *   consumer : Party, guardianGovernance : Party, namespace : Text,
- *   prefix : DigestNibblePrefix, splitThreshold : Int, consumed : Set DigestNibbleSuffix
+ *   prefix : DigestNibblePrefix, consumed : Set DigestNibbleSuffix
  *
  * A Daml Set is the record `Set { map : Map k () }` (DA.Set.Types); the JSON Ledger API writes it as
  * {"map": [[{"tag": "DigestNibbleSuffix", "value": "<hex>"}, {}], ...]}. Every difference throws: a missing or
@@ -494,20 +493,23 @@ export function decodeReplayNode(createArgument: Uint8Array): ReplayNodeView {
   }
   if (value.kind !== "record")
     replayLayoutError("ReplayNode", "a record", value);
-  if (value.fields.length !== 6)
+  if (value.fields.length !== 5)
     throw new Error(
-      `ReplayNode layout: ${value.fields.length} fields, expected 6`
+      `ReplayNode layout: ${value.fields.length} fields, expected 5`
     );
-  const [consumer, gg, namespace, prefix, splitThreshold, consumed] =
-    value.fields as [LfValue, LfValue, LfValue, LfValue, LfValue, LfValue];
+  const [consumer, gg, namespace, prefix, consumed] = value.fields as [
+    LfValue,
+    LfValue,
+    LfValue,
+    LfValue,
+    LfValue,
+  ];
   if (consumer.kind !== "party")
     replayLayoutError("consumer", "a Party", consumer);
   if (gg.kind !== "party")
     replayLayoutError("guardianGovernance", "a Party", gg);
   if (namespace.kind !== "text")
     replayLayoutError("namespace", "a Text", namespace);
-  if (splitThreshold.kind !== "int64")
-    replayLayoutError("splitThreshold", "an Int", splitThreshold);
   const prefixHex = nibbleText(prefix, "DigestNibblePrefix", "prefix");
   if (prefixHex.length > 63)
     throw new Error(
@@ -539,7 +541,6 @@ export function decodeReplayNode(createArgument: Uint8Array): ReplayNodeView {
     guardianGovernance: gg.value,
     namespace: namespace.value,
     prefix: prefixHex,
-    splitThreshold: splitThreshold.value,
     consumed: suffixes,
   };
 }
