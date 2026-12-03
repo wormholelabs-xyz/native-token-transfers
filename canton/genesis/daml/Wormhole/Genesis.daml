@@ -8,8 +8,8 @@
 -- VAA path. It creates only the roots and checks each against the agreed parameters.
 --
 -- A re-genesis ('ReGenesisReplacing') names the earlier roots. 'AcceptGenesis' checks
--- that the parameters equal what they imply (governance replay records, guardian sets,
--- next ids), archives them and creates the new roots in one transaction. So one gg has
+-- that the parameters equal what they imply (governance replay records, the message fee
+-- governance timestamp, guardian sets, next ids), archives them and creates the new roots in one transaction. So one gg has
 -- one set of active roots, earlier governance VAAs stay consumed or below the eviction
 -- floor, the guardian set index stays, and new emitter and manager ids exceed the
 -- earlier ones. The new 'NttGovernance' keeps the earlier root identity. The earlier
@@ -34,7 +34,8 @@ import Wormhole.Core.Setup
 import Wormhole.Core.State
   ( CoreState (..), EmitterRegistry (..), GovernanceReplayRecord (..), RegenesisGuardianSets (..)
   , ReplayRootRegistry (..), checkConsumedGovernanceIsBounded, maxEmitterId
-  , tryGovernanceReplayRecordForRegenesis, tryGovernanceReplayRecordForRegenesisFromRecords, tryGuardianSetsForRegenesis )
+  , tryGovernanceReplayRecordForRegenesis, tryGovernanceReplayRecordForRegenesisFromRecords, tryGuardianSetsForRegenesis
+  , tryMessageFeeGovernanceTimestampForRegenesis )
 import Wormhole.Ntt.Bytes (NttGovernanceRootIdentity)
 import Wormhole.Ntt.Governance (NttGovernance (..), nttGovernanceReplayRecordOf)
 import Wormhole.Ntt.Manager (nttGovernanceRootIdentityFor)
@@ -178,6 +179,8 @@ checkFirstGenesisStartsEmpty parameters = do
     (Map.null parameters.coreGovernanceReplayRecord.consumedGovernance)
   assertMsg "genesis: a first genesis has no evicted core governance timestamp floor"
     (isNone parameters.coreGovernanceReplayRecord.evictedGovernanceMaxTimestampSeconds)
+  assertMsg "genesis: a first genesis has no message fee governance timestamp"
+    (isNone parameters.messageFeeGovernanceTimestampSeconds)
   assertMsg "genesis: a first genesis has no consumed NTT governance digest"
     (Map.null parameters.nttGovernanceReplayRecord.consumedGovernance)
   assertMsg "genesis: a first genesis has no evicted NTT governance timestamp floor"
@@ -226,6 +229,10 @@ archiveEarlierRootsMatchingParameters parameters earlierRoots = do
   earlierCoreReplayRecord <- either assertFail pure (tryGovernanceReplayRecordForRegenesis [earlierCoreState])
   assertMsg "genesis: core governance replay record differs from the earlier CoreState"
     (parameters.coreGovernanceReplayRecord == earlierCoreReplayRecord)
+  earlierMessageFeeGovernanceTimestampSeconds <- either assertFail pure
+    (tryMessageFeeGovernanceTimestampForRegenesis [earlierCoreState])
+  assertMsg "genesis: message fee governance timestamp differs from the earlier CoreState"
+    (parameters.messageFeeGovernanceTimestampSeconds == earlierMessageFeeGovernanceTimestampSeconds)
   earlierNttReplayRecord <- either assertFail pure (tryGovernanceReplayRecordForRegenesisFromRecords [nttGovernanceReplayRecordOf earlierNttGovernance])
   assertMsg "genesis: NTT governance replay record differs from the earlier NttGovernance"
     (parameters.nttGovernanceReplayRecord == earlierNttReplayRecord)
@@ -256,6 +263,7 @@ expectedCoreStateOf parameters lineage = (expectedFirstCoreStateOf parameters) w
   messageFee = parameters.initialMessageFee
   consumedGovernance = parameters.coreGovernanceReplayRecord.consumedGovernance
   evictedGovernanceMaxTimestampSeconds = parameters.coreGovernanceReplayRecord.evictedGovernanceMaxTimestampSeconds
+  messageFeeGovernanceTimestampSeconds = parameters.messageFeeGovernanceTimestampSeconds
 
 expectedNttGovernanceOf : GenesisParameters -> GenesisLineage -> NttGovernance
 expectedNttGovernanceOf parameters lineage = NttGovernance with
@@ -313,6 +321,8 @@ checkGenesisRootsMatchParameters parameters lineage roots = do
     (coreState.consumedGovernance == parameters.coreGovernanceReplayRecord.consumedGovernance)
   assertMsg "genesis: CoreState evictedGovernanceMaxTimestampSeconds"
     (coreState.evictedGovernanceMaxTimestampSeconds == parameters.coreGovernanceReplayRecord.evictedGovernanceMaxTimestampSeconds)
+  assertMsg "genesis: CoreState messageFeeGovernanceTimestampSeconds"
+    (coreState.messageFeeGovernanceTimestampSeconds == parameters.messageFeeGovernanceTimestampSeconds)
   assertMsg "genesis: CoreState differs from the expected root" (coreState == expectedCoreState)
 
   emitterRegistry <- fetch roots.emitterRegistryCid
