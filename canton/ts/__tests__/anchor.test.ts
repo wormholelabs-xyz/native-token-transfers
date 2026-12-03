@@ -112,7 +112,7 @@ describe("layer 1: pinned package ids", () => {
         ...policyOf("burning"),
         nttPackageIds: ["ab".repeat(32)],
       })
-    ).toThrow(/layer 1: NttManager .* has package e12daaf1.*; pinned: abab/);
+    ).toThrow(/layer 1: NttManager .* has package fb8acee0.*; pinned: abab/);
   });
 
   it("refuses a core contract of another core package", () => {
@@ -121,7 +121,7 @@ describe("layer 1: pinned package ids", () => {
         ...policyOf("burning"),
         corePackageIds: ["cd".repeat(32)],
       })
-    ).toThrow(/layer 1: transceiver Emitter .* has package f70f3e6a/);
+    ).toThrow(/layer 1: transceiver Emitter .* has package 929e95ce/);
   });
 });
 

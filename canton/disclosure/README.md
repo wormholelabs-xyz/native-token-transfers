@@ -414,7 +414,7 @@ The registry API reads `NttManager`, `CoinFactory`, `Coin` and
 `TransferPreapproval` as `gg` only. `gg` is a stakeholder of each of these templates.
 
 The two parties must be different. `gg` signs `ReplayRootRegistry` (core
-0.9.0), so the service serves the `register` flow with the `gg` reader. The
+0.9.0 and later), so the service serves the `register` flow with the `gg` reader. The
 `gg` parameter of `register` must be the `--guardian-governance-party` value.
 
 The `reserveCustodian` of a deployment owns its lock/unlock reserve. It is

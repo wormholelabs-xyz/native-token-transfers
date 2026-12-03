@@ -13,11 +13,12 @@
 # an interface implementer.
 sdk-version: 3.7.3
 name: ntt
-version: 0.9.0
+version: 0.9.1
 source: daml
-# 0.9.x is not upgrade-compatible: it builds against wormhole-core 0.12.5, which
+# 0.9.x is not upgrade-compatible: it builds against wormhole-core 0.12.6, which
 # is not upgrade-compatible with 0.12.4, and the RegisterManager and
 # RegisterManagerByVaa fee allocation arguments are required.
+# 0.9.1 replaces 0.9.0 (SyncTransfer carries guardianGovernance; gg is never a transfer sender).
 dependencies:
   - daml-prim
   - daml-stdlib
@@ -25,7 +26,7 @@ build-options:
   # Daml-LF 2.3 (Protocol Versions 36 and 37), matching wormhole-core.
   - --target=2.3
 data-dependencies:
-  - ../dars/wormhole-core-0.12.5.dar
+  - ../dars/wormhole-core-0.12.6.dar
   - ../dars/token-cip0056-0.2.0.dar
   - ../dars/splice-api-token-holding-v1-1.0.0.dar
   - ../dars/splice-api-token-metadata-v1-1.0.0.dar

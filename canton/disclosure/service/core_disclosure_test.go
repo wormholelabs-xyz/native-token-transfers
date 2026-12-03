@@ -26,8 +26,8 @@ import (
 const (
 	testCoreDisclosureURL     = "http://127.0.0.1:7600"
 	testCoreActiveAtOffset    = 42
-	vendoredCoreDARPath       = "../../dars/wormhole-core-0.12.5.dar"
-	vendoredCoreDARMainPrefix = "wormhole-core-0.12.5-"
+	vendoredCoreDARPath       = "../../dars/wormhole-core-0.12.6.dar"
+	vendoredCoreDARMainPrefix = "wormhole-core-0.12.6-"
 )
 
 // testContractID is a valid Canton contract id that spells label in hex after the 00 version prefix.

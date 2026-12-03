@@ -413,6 +413,7 @@ mergeCustodyHoldings manager transferFactoryCid holdingCids extraArgs = do
       receiver = manager.reserveCustodian
       amount = total
       instrumentId = manager.instrumentId
+      guardianGovernance = manager.guardianGovernance
     ReceiverHoldingsSumToAmount
     holdingCids
     extraArgs
@@ -442,6 +443,7 @@ receiveDonation manager donor amount donorHoldingCids extraArgs = do
       receiver = manager.reserveCustodian
       amount
       instrumentId = manager.instrumentId
+      guardianGovernance = manager.guardianGovernance
     ReceiverHoldingsSumToAmount
     donorHoldingCids
     extraArgs
@@ -671,6 +673,7 @@ template NttManager
                     receiver = newReserveCustodian
                     amount = ledger.balance
                     instrumentId
+                    guardianGovernance
                   SenderOutflowAndReceiverInflowEqualAmount
                   ledger.custodyHoldingCids
                   extraArgs
@@ -933,6 +936,7 @@ template NttManager
                 receiver = custodian
                 amount
                 instrumentId
+                guardianGovernance
               ReceiverHoldingsSumToAmount
               inputHoldingCids
               extraArgs
@@ -1033,6 +1037,7 @@ template NttManager
             receiver = recipient
             amount = releaseAmount
             instrumentId
+            guardianGovernance
           SenderOutflowEqualsAmount
           ledger.custodyHoldingCids
           extraArgs

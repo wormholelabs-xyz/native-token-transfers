@@ -20,10 +20,11 @@ transferValidity = hours 24
 
 -- | Value-moving part of a CIP-56 transfer; a record so sender and receiver cannot be swapped.
 data SyncTransfer = SyncTransfer with
-    sender       : Party
-    receiver     : Party
-    amount       : Decimal
-    instrumentId : InstrumentId
+    sender             : Party
+    receiver           : Party
+    amount             : Decimal
+    instrumentId       : InstrumentId
+    guardianGovernance : Party  -- the deployment's gg; 'settleSyncTransfer' rejects it as sender
   deriving (Eq, Show)
 
 -- | How 'executeSyncTransfer' proves that exactly the requested amount moved.
@@ -95,6 +96,9 @@ checkSenderOutflowEqualsAmount syncTransfer inputHoldingCids inputTotal senderCh
 
 -- | Exercise the transfer; abort unless it completed in this transaction.
 -- Returns the receiver's new holdings and the sender's change holdings.
+--
+-- SECURITY: the registry's transfer body runs with the sender's authority
+-- ('TIV1.TransferFactory_Transfer' controller), so the sender must not be gg.
 settleSyncTransfer
   :  ContractId TIV1.TransferFactory
   -> SyncTransfer
@@ -102,6 +106,8 @@ settleSyncTransfer
   -> ExtraArgs
   -> Update ([ContractId Holding], [ContractId Holding])
 settleSyncTransfer factoryCid syncTransfer inputHoldingCids extraArgs = do
+  assertMsg "ntt: transfer sender must not be guardianGovernance"
+    (syncTransfer.sender /= syncTransfer.guardianGovernance)
   now <- getTime
   transferResult <- exercise factoryCid TIV1.TransferFactory_Transfer with
     expectedAdmin = syncTransfer.instrumentId.admin

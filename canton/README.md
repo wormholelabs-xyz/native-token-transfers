@@ -80,18 +80,22 @@ the upgrades of a package in order.
 
 ### Version 0.9.x is not upgrade-compatible
 
-Version 0.9.0 builds against core 0.12.5 (`f70f3e6a...`, SDK 3.7.3) and has
+Version 0.9.1 builds against core 0.12.6 (`929e95ce...`, SDK 3.7.3) and has
 the package id
-`e12daaf1e204854bf679d0e07bee989484f0708aa92ce57a2eba79c14d754cca`.
-`wormhole-genesis` 0.5.0 builds against `ntt` 0.9.0 and core 0.12.5. It has
+`fb8acee08df9d709f996d330782b2b709502968f5db1d7df054af672a39e5755`.
+`wormhole-genesis` 0.5.1 builds against `ntt` 0.9.1 and core 0.12.6. It has
 the package id
-`0d18ada624abac23cbaac92d79a49e3c5214f5ba9f07e1e43d91eb252d7bb4db`.
+`fbab0ef9e3730735191320841cf7db14ad06facdaf0dba131d2b61ae2ae3eee6`.
+Version 0.9.1 replaces 0.9.0 (`e12daaf1...`). `settleSyncTransfer` rejects
+`guardianGovernance` as the transfer sender. Core 0.12.6 executes each fee
+allocation in `FeeChargeAuthorityScope`.
 `ntt/daml.yaml` has no
 `upgrades:` field. Use participants that have no earlier `ntt` package.
 
 Version 0.9.x changes these values:
 
-- Core 0.12.5 is not upgrade-compatible with core 0.12.4.
+- Core 0.12.6 replaces core 0.12.5. Core 0.12.5 is not upgrade-compatible
+  with core 0.12.4.
 - `RegisterManager` and `RegisterManagerByVaa` take `emitterFeeAllocation`
   and `claimFeeAllocation` as required arguments. The core charges at least 1
   unit for each registry. The registering admin pays both fees. `gg` cannot
@@ -181,14 +185,14 @@ transaction must archive the earlier root and create the new root. If the
 earlier root stays active, both roots accept one registration VAA. Both
 roots compute one namespace. The core rejects the second claim of that pair
 in the one claimed-roots tree of the `gg`, with "digest already consumed".
-For roots of `ntt` 0.9.0 and core 0.12.5, a re-genesis (`ReGenesisReplacing`,
+For roots of `ntt` 0.9.1 and core 0.12.6, a re-genesis (`ReGenesisReplacing`,
 see "Genesis") is this transaction. It replaces the core roots and the NTT
 root together. `EarlierGenesisRoots` names the templates of these package
 versions. Thus a breaking `ntt` or core version also needs a new
 `wormhole-genesis` version that depends on both package versions.
 
 A breaking core version needs a migration, not only a re-genesis. The
-`NttManager` choices take contract ids of core 0.12.5 templates. Thus a
+`NttManager` choices take contract ids of core 0.12.6 templates. Thus a
 breaking core version also forces a breaking `ntt` version.
 
 A breaking version of `wormhole-core`, `ntt` or `wormhole-genesis` for a
