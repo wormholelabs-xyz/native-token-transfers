@@ -94,7 +94,8 @@ allocation in `FeeChargeAuthorityScope`.
 
 Version 0.9.x changes these values:
 
-- Core 0.12.5 is not upgrade-compatible with core 0.12.4.
+- Core 0.12.6 replaces core 0.12.5. Core 0.12.5 is not upgrade-compatible
+  with core 0.12.4.
 - `RegisterManager` and `RegisterManagerByVaa` take `emitterFeeAllocation`
   and `claimFeeAllocation` as required arguments. The core charges at least 1
   unit for each registry. The registering admin pays both fees. `gg` cannot
@@ -184,14 +185,14 @@ transaction must archive the earlier root and create the new root. If the
 earlier root stays active, both roots accept one registration VAA. Both
 roots compute one namespace. The core rejects the second claim of that pair
 in the one claimed-roots tree of the `gg`, with "digest already consumed".
-For roots of `ntt` 0.9.0 and core 0.12.5, a re-genesis (`ReGenesisReplacing`,
+For roots of `ntt` 0.9.1 and core 0.12.6, a re-genesis (`ReGenesisReplacing`,
 see "Genesis") is this transaction. It replaces the core roots and the NTT
 root together. `EarlierGenesisRoots` names the templates of these package
 versions. Thus a breaking `ntt` or core version also needs a new
 `wormhole-genesis` version that depends on both package versions.
 
 A breaking core version needs a migration, not only a re-genesis. The
-`NttManager` choices take contract ids of core 0.12.5 templates. Thus a
+`NttManager` choices take contract ids of core 0.12.6 templates. Thus a
 breaking core version also forces a breaking `ntt` version.
 
 A breaking version of `wormhole-core`, `ntt` or `wormhole-genesis` for a

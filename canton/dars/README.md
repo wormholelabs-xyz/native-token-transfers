@@ -24,8 +24,8 @@ The main package id is
 The sha256 of the DAR is
 `987a854f5207031dfbf59085988d0491505e70094dc631fc38cdfdcb1ab4ae9e`.
 
-Version 0.12.6 has no `upgrades:` baseline. It is not upgrade-compatible
-with 0.12.4. Version 0.12.0 is not
+Version 0.12.6 has no `upgrades:` baseline. It replaces 0.12.5. Version 0.12.5
+is not upgrade-compatible with 0.12.4. Version 0.12.0 is not
 upgrade-compatible with 0.11.1: the `GuardianSet` type and the VAA choice
 signatures changed. A contract of an earlier version cannot run under 0.12.x,
 so 0.12.x starts from a fresh genesis.

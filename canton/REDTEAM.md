@@ -113,7 +113,7 @@ From `ntt` 0.9.1, `settleSyncTransfer` rejects gg as the sender of each transfer
 This covers the user of `Transfer`.
 It also covers the donor of `TopUpCustody` and of `ReplaceCustodyByDonation`.
 The registry transfer body runs with the authority of the sender only.
-`testSettleSyncTransferRejectsGgAsSender` runs the lock, top-up, replacement and direct-settle cases.
+`testSettleSyncTransferRejectsGuardianGovernanceAsSender` runs the lock, top-up, replacement and direct-settle cases.
 
 ### Follow-up: a hand-off moves only the ledger balance
 
@@ -169,7 +169,7 @@ compute the namespace from the instrument, the registering admin and the
 `nextId` of the root. The caller cannot choose it. `nextId` increases by one
 for each registration, so each deployment of one root has its own namespace.
 
-Core 0.12.5 permits one root for each (consumer, namespace) pair.
+Core 0.12.6 permits one root for each (consumer, namespace) pair.
 `ClaimReplayRoot` records the pair digest in the claimed-roots tree of `gg`.
 A second claim of the pair fails with "digest already consumed". A second
 `NttGovernance` root of one `gg` at a used `nextId` computes a used namespace.
@@ -181,7 +181,7 @@ not cover the pair digest. The core rejects it with "replay node does not
 cover digest".
 
 This guarantee holds only in one core version. A breaking core version
-cannot fetch a `ReplayNode` or an `Emitter` of core 0.12.5. It also forces a
+cannot fetch a `ReplayNode` or an `Emitter` of core 0.12.6. It also forces a
 breaking `ntt` version, so each `NttManager` and `LockedLedger` must move. A
 re-genesis carries none of these contracts. If a migration starts from empty
 contracts, these attacks become possible:

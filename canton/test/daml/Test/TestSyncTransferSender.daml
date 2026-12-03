@@ -32,8 +32,8 @@ template GuardianGovernanceSyncTransferHarness
 guardianGovernanceSenderRejection : Text
 guardianGovernanceSenderRejection = "ntt: transfer sender must not be guardianGovernance"
 
-testSettleSyncTransferRejectsGgAsSender : Script ()
-testSettleSyncTransferRejectsGgAsSender = do
+testSettleSyncTransferRejectsGuardianGovernanceAsSender : Script ()
+testSettleSyncTransferRejectsGuardianGovernanceAsSender = do
   env <- redTeamSetup
   admin <- allocateParty "SenderCheckAdmin"
   alice <- allocateParty "SenderCheckAlice"
