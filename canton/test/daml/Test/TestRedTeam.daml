@@ -32,7 +32,7 @@ import Wormhole.Core.GuardianSet (guardianAddressFromPublicKey)
 import Wormhole.Core.Setup
   ( GenesisGuardianSet (..), GenesisGuardian (..), RegistryParties (..), mkInitialClaimedRootsNode, mkInitialCoreState, mkInitialEmitterRegistry, mkInitialReplayRootRegistry
   , solanaGovernanceChainId, defaultGovernanceContract )
-import Wormhole.Core.State (CoreState, Emitter (..), PublishMessage (..))
+import Wormhole.Core.State (CoreState, Emitter (..), PublishMessage (..), minimumClaimFee, minimumRegistrationFee)
 import Wormhole.Core.VAA (parseVAA, spkiPrefixSecp256k1)
 import Wormhole.Ntt.Bytes
 import Wormhole.Ntt.Deposit
@@ -40,6 +40,7 @@ import Wormhole.Ntt.Governance
 import Wormhole.Ntt.Ledger
 import Wormhole.Ntt.Manager
 import Wormhole.Ntt.Payload
+import Test.TestCore (registrationFeeAllocationsOf)
 import Test.TestNtt (ForgedHolding (..), MockTransferFactory (..), bytes32FromTail, burnMintInstrumentOf, cantonChainId, claimedRootsNodeForRegistration, coreRegistries, resolveEmitter, testNttGovernanceRootIdentity)
 import Test.TestReplay (coveringNode)
 
@@ -133,8 +134,8 @@ redTeamSetupWithPartyHintPrefix partyHintPrefix = do
     createCmd (mkInitialCoreState gg solanaGovernanceChainId defaultGovernanceContract
                  (GenesisGuardianSet with guardianSetIndex = 0, guardians = [genesisGuardianOf guardianKey])
                  (InstrumentId with admin = feeInstrumentAdmin, id = "UNUSED") feeCustody)
-  _ <- submit gg do createCmd (mkInitialEmitterRegistry registryParties 0)
-  _ <- submit gg do createCmd (mkInitialReplayRootRegistry registryParties 0)
+  _ <- submit gg do createCmd (mkInitialEmitterRegistry registryParties minimumRegistrationFee)
+  _ <- submit gg do createCmd (mkInitialReplayRootRegistry registryParties minimumClaimFee)
   _ <- submit gg do createCmd (mkInitialClaimedRootsNode gg)
   _ <- submit (actAs gg <> actAs nttCustody) do
     createCmd NttGovernance with guardianGovernance = gg, nttCustody, nextId = 0, rootIdentity = testNttGovernanceRootIdentity, consumedGovernance = Map.empty, evictedGovernanceMaxTimestampSeconds = None
@@ -178,6 +179,7 @@ registerManagerAttemptWithDecimals env admin coSigners instrumentId tokenConfig 
   [(govCid, _)] <- query @NttGovernance env.gg
   (emitterRegistryCid, _, replayRootRegistryCid, _) <- coreRegistries env.gg
   (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg govCid instrumentId admin
+  registrationFees <- registrationFeeAllocationsOf env.gg env.coreStateCid admin
   fmap (\(_, managerCid, _, _, _) -> managerCid) <$> trySubmit (withReads env (admin :: coSigners) []) do
     exerciseCmd govCid RegisterManager with
       admin
@@ -192,8 +194,8 @@ registerManagerAttemptWithDecimals env admin coSigners instrumentId tokenConfig 
       factory
       coreStateCid = env.coreStateCid
       consistencyLevel = 0
-      emitterFeeAllocation = None
-      claimFeeAllocation = None
+      emitterFeeAllocation = registrationFees.emitterFeeAllocation
+      claimFeeAllocation = registrationFees.claimFeeAllocation
       feeAllocation = None
 
 setTestPeer : RedTeamEnv -> ContractId NttManager -> Script (ContractId NttManager)
@@ -778,6 +780,7 @@ testRedTeamGovernanceForgeriesRejected = do
           tokenDecimals = 8
           initialAdmin = RegisteringAdminIsInitialAdmin
         (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg govCid (burnMintInstrumentOf env.gg adminE 0) adminE
+        registrationFees <- registrationFeeAllocationsOf env.gg env.coreStateCid adminE
         fmap (const ()) <$> trySubmit (withReads env [adminE] []) do
           exerciseCmd govCid RegisterManagerByVaa with
             admin = adminE
@@ -788,8 +791,8 @@ testRedTeamGovernanceForgeriesRejected = do
             factory
             coreStateCid = env.coreStateCid
             consistencyLevel = 0
-            emitterFeeAllocation = None
-            claimFeeAllocation = None
+            emitterFeeAllocation = registrationFees.emitterFeeAllocation
+            claimFeeAllocation = registrationFees.claimFeeAllocation
             feeAllocation = None
             vaaBytes
             extraArgs = emptyExtraArgs
@@ -1384,8 +1387,8 @@ testRedTeamAdminTransferMovesOnlyTheLedgerBalance = do
 
 -- | gg is never a reserve custodian, and @nttCustody@ never holds the admin
 -- role: a root, a manager, a registration, or a hand-off that would make
--- either true is rejected. Registering with gg as admin assigns the reserve
--- to @nttCustody@.
+-- either true is rejected. gg cannot register as admin, since gg never pays
+-- an onboarding fee; a gg admin's reserve custodian is @nttCustody@.
 testRedTeamReserveCustodianIsNeverGuardianGovernance : Script ()
 testRedTeamReserveCustodianIsNeverGuardianGovernance = do
   env <- redTeamSetup
@@ -1423,13 +1426,14 @@ testRedTeamReserveCustodianIsNeverGuardianGovernance = do
         fmap (const ()) <$> registerManagerAttempt env env.nttCustody []
           (issuerInstrument env) LockUnlock
           (TransferFactoryCid (toInterfaceContractId @TransferFactory env.issuerFactoryCid))
+    , AttackCase "gg registers a deployment as its admin" "fee payer must not be guardianGovernance" $
+        fmap (const ()) <$> registerManagerAttempt env env.gg []
+          (issuerInstrument env) LockUnlock
+          (TransferFactoryCid (toInterfaceContractId @TransferFactory env.issuerFactoryCid))
     ]
 
-  quorumLock <- registerManagerAs env env.gg [] (issuerInstrument env) LockUnlock
-    (TransferFactoryCid (toInterfaceContractId @TransferFactory env.issuerFactoryCid))
-  quorumManager <- managerOf env quorumLock
-  quorumManager.admin === env.gg
-  quorumManager.reserveCustodian === env.nttCustody
+  reserveCustodianFor ReserveCustodyParties with guardianGovernance = env.gg, nttCustody = env.nttCustody, admin = env.gg
+    === env.nttCustody
 
 -- | The namespace of a party id is the fingerprint of @hint::fingerprint@.
 -- The IDE ledger allocates ids with no namespace, so the root ceremony, not
@@ -1791,6 +1795,7 @@ testRedTeamLockUnlockAdminCannotUseGgAuthority = do
   [(govCid, _)] <- query @NttGovernance env.gg
   (emitterRegistryCid, _, replayRootRegistryCid, _) <- coreRegistries env.gg
   (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg govCid (burnMintInstrumentOf env.gg admin 1) admin
+  registrationFees <- registrationFeeAllocationsOf env.gg env.coreStateCid admin
   ledger.balance === 0.0
 
   checkAttacksRejected
@@ -1828,7 +1833,7 @@ testRedTeamLockUnlockAdminCannotUseGgAuthority = do
             factory = burnMintFactory
             coreStateCid = env.coreStateCid
             consistencyLevel = 0
-            emitterFeeAllocation = None
-            claimFeeAllocation = None
+            emitterFeeAllocation = registrationFees.emitterFeeAllocation
+            claimFeeAllocation = registrationFees.claimFeeAllocation
             feeAllocation = None
     ]

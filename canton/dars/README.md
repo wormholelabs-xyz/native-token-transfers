@@ -17,14 +17,15 @@ Developers work on it in `wormholelabs-xyz/wormhole` under `canton/core`. This
 repo does not build it. This repo uses it as a pinned artifact, as it uses the
 Splice interfaces below.
 
-Provenance: built from wormhole integration/canton cbfd471d2,
-commit `cbfd471d20ff214acd20929d794415ebda4c6574`, version 0.12.4, SDK 3.7.3,
-LF target 2.3. The main package id is
-`c927dd912428fd4f67152376d6d0ba11b3d196d8e122d94a1bfb75251aebf467`.
+Provenance: built from wormhole branch review-fixes/wh1215-core-version-bump
+(PR #137), commit `e53ff9769`, version 0.12.5, SDK 3.7.3, LF target 2.3.
+The main package id is
+`f70f3e6a121d9bf26fd3018a211e5400536712902ffbcdba458d981357a41a16`.
 The sha256 of the DAR is
-`ea495a08b8b9be9c4e3823a56bd2194dd9918e71666de579613b20aa8a3e9b04`.
+`498300fc356a04d67d9bff7ab099696075ad9534896cf64479e94a28884ff712`.
 
-Version 0.12.4 has no `upgrades:` baseline. Version 0.12.0 is not
+Version 0.12.5 has no `upgrades:` baseline. It is not upgrade-compatible
+with 0.12.4. Version 0.12.0 is not
 upgrade-compatible with 0.11.1: the `GuardianSet` type and the VAA choice
 signatures changed. A contract of an earlier version cannot run under 0.12.x,
 so 0.12.x starts from a fresh genesis.
@@ -53,6 +54,20 @@ with `mkInitialClaimedRootsNode gg`. A re-genesis with the same `gg` keeps
 the tree.
 
 Version 0.12.4 changes comments and private names only.
+
+Version 0.12.5 has these changes for `ntt`:
+
+- `VAA.sequence` is a `VaaSequence`: 8 bytes, 16 lowercase hex digits. It
+  has no conversion to `Int`.
+- `CoreState` has `messageFeeGovernanceTimestampSeconds`. `SetMessageFee`
+  needs a VAA timestamp after the stored one.
+  `tryMessageFeeGovernanceTimestampForRegenesis` gives the value for a
+  re-genesis.
+- `ConsumeDigest` has the controllers consumer and `guardianGovernance`.
+  `ReplayNode` and `ClaimReplayRoot` have no `splitThreshold`.
+- `RegisterEmitter` and `ClaimReplayRoot` take `coreStateCid` and
+  `feeAllocation` as required arguments. The registration fee and the claim
+  fee are 1 or more (`minimumRegistrationFee`, `minimumClaimFee`).
 
 `guardianGovernance` (`gg`) is the only core anchor. It signs `CoreState`,
 `EmitterRegistry`, `ReplayRootRegistry`, each `Emitter` and each
@@ -136,7 +151,7 @@ host vets the package id.
 
 | DAR                                                    | consumed by  | sha256                                                             |
 | ------------------------------------------------------ | ------------ | ------------------------------------------------------------------ |
-| `wormhole-core-0.12.4.dar`                             | each package | `ea495a08b8b9be9c4e3823a56bd2194dd9918e71666de579613b20aa8a3e9b04` |
+| `wormhole-core-0.12.5.dar`                             | each package | `498300fc356a04d67d9bff7ab099696075ad9534896cf64479e94a28884ff712` |
 | `token-cip0056-0.2.0.dar`                              | each package | `fd193587c74f590bd6a1c782e56a351301e596f57ca3c4cb3dd180cfd3a19e02` |
 | `splice-api-token-metadata-v1-1.0.0.dar`               | each package | `455eb160cb5abd4ae9918a6fbb9dad471f721adda39f0e5c76feef08d05637fc` |
 | `splice-api-token-holding-v1-1.0.0.dar`                | each package | `ef75f8eb41a65810221784fdb78bb9dfac7cb22245aba14fa7cb7f69c34e0175` |

@@ -32,8 +32,8 @@ const (
 	maxCoreContractIDHexLength = 254
 )
 
-// pinnedCorePackageID is the main package id of canton/dars/wormhole-core-0.12.4.dar.
-const pinnedCorePackageID = "c927dd912428fd4f67152376d6d0ba11b3d196d8e122d94a1bfb75251aebf467"
+// pinnedCorePackageID is the main package id of canton/dars/wormhole-core-0.12.5.dar.
+const pinnedCorePackageID = "f70f3e6a121d9bf26fd3018a211e5400536712902ffbcdba458d981357a41a16"
 
 var (
 	errCoreDisclosureAnswerRejected = errors.New("disclosure-service: core disclosure service answer rejected")

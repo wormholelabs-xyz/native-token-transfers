@@ -34,12 +34,12 @@ import Wormhole.Core.Fees (emptyExtraArgs)
 import Wormhole.Core.Setup
   ( RegistryParties (..), mkInitialClaimedRootsNode, mkInitialCoreState, mkInitialEmitterRegistry
   , mkInitialReplayRootRegistry, solanaGovernanceChainId, defaultGovernanceContract )
-import Wormhole.Core.State (Emitter(..), CoreState)
+import Wormhole.Core.State (Emitter(..), CoreState, minimumClaimFee, minimumRegistrationFee)
 import Wormhole.Core.VAA (parseVAA)
 import Wormhole.Ntt.Deposit
 import Wormhole.Ntt.Governance
 import Wormhole.Ntt.Manager
-import Test.TestCore (devnetGenesisGuardianSet)
+import Test.TestCore (devnetGenesisGuardianSet, registrationFeeAllocationsOf)
 import Test.TestNtt
   ( claimedRootsNodeForRegistration, coreRegistries, coinsOwnedBy, nttCoinFactorySetup
   , resolveEmitter, testNttGovernanceRootIdentity )
@@ -94,8 +94,8 @@ tiltE2eSetup input = do
                  defaultGovernanceContract
                  devnetGenesisGuardianSet
                  (InstrumentId with admin = feeInstrumentAdmin, id = "UNUSED") feeCustody)
-  _ <- submit gg do createCmd (mkInitialEmitterRegistry registryParties 0)
-  _ <- submit gg do createCmd (mkInitialReplayRootRegistry registryParties 0)
+  _ <- submit gg do createCmd (mkInitialEmitterRegistry registryParties minimumRegistrationFee)
+  _ <- submit gg do createCmd (mkInitialReplayRootRegistry registryParties minimumClaimFee)
   _ <- submit gg do createCmd (mkInitialClaimedRootsNode gg)
 
   -- NTT governance root, as 'Test.TestNtt.createNttGovernanceRoot' builds it.
@@ -117,6 +117,7 @@ tiltE2eSetup input = do
   (emReg, emRegDisc, rrReg, rrRegDisc) <- coreRegistries gg
   csDisc <- fromSome <$> queryDisclosure gg csId
   (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid instrumentId admin
+  registrationFees <- registrationFeeAllocationsOf gg csId admin
   (_, registeredMgrCid, emitterCid, _, _) <-
     submit (actAs admin <> actAs gg <> disclose govDisc <> disclose emRegDisc <> disclose rrRegDisc
               <> disclose csDisc <> disclose claimedRootsNodeDisc) do
@@ -133,8 +134,8 @@ tiltE2eSetup input = do
         factory = BurnMintFactoryCid factoryCid
         coreStateCid = csId
         consistencyLevel = 0
-        emitterFeeAllocation = None
-        claimFeeAllocation = None
+        emitterFeeAllocation = registrationFees.emitterFeeAllocation
+        claimFeeAllocation = registrationFees.claimFeeAllocation
         feeAllocation = None
 
   -- The EVM peer. RegisterManager returns the live post-registration transceiver.

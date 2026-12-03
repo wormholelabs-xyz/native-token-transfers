@@ -20,7 +20,7 @@ import Splice.Api.Token.AllocationV1 (Allocation)
 import Splice.Api.Token.HoldingV1 (InstrumentId (..))
 import Splice.Api.Token.MetadataV1 (ExtraArgs)
 import Wormhole.Core.Bytes (EncodedVaa, VaaDigest, checkHexValueIsWellFormed)
-import Wormhole.Core.Replay (ReplayNode, defaultSplitThreshold)
+import Wormhole.Core.Replay (ReplayNode)
 import Wormhole.Core.State
   ( Emitter, CoreState, EmitterRegistry, ReplayRootRegistry, WormholeMessage
   , RegisterEmitter (..), ClaimReplayRoot (..), ParseAndVerifyVAA (..), PublishMessage (..)
@@ -74,8 +74,8 @@ template NttGovernance
     -- ('requireCanonicalFactory'), and the instrument id is hash-committed to the
     -- registering admin ('nttInstrumentIdFor'), keeping it exclusive to one deployment.
     --
-    -- Fee allocations fund the registries' onboarding fees; @None@ when a registry
-    -- charges none. INVARIANT: gg never pays fees; it is requester/consumer of the
+    -- Fee allocations fund the registries' onboarding fees; the core charges at
+    -- least 1 unit for each. INVARIANT: gg never pays fees; it is requester/consumer of the
     -- nested 'RegisterEmitter'/'ClaimReplayRoot' for authority only, @admin@ is the
     -- co-controlling @payer@, so charges draw from the registering admin's allocations.
     --
@@ -96,8 +96,8 @@ template NttGovernance
         factory               : NttFactory  -- the registry's factory, typed by mode
         coreStateCid          : ContractId CoreState  -- also funds the TransceiverInit broadcast
         consistencyLevel      : Int
-        emitterFeeAllocation  : Optional (ContractId Allocation, ExtraArgs)
-        claimFeeAllocation    : Optional (ContractId Allocation, ExtraArgs)
+        emitterFeeAllocation  : (ContractId Allocation, ExtraArgs)  -- the EmitterRegistry registration fee
+        claimFeeAllocation    : (ContractId Allocation, ExtraArgs)  -- the ReplayRootRegistry claim fee
         feeAllocation         : Optional (ContractId Allocation, ExtraArgs)  -- the TransceiverInit message fee
       -- Burn/mint: gg co-signs because it lends its mint authority to the
       -- deployment, a governance action ('RegisterManagerByVaa' is the VAA-gated
@@ -151,8 +151,8 @@ template NttGovernance
         factory               : NttFactory
         coreStateCid          : ContractId CoreState  -- VAA verification needs it even at zero fees
         consistencyLevel      : Int
-        emitterFeeAllocation  : Optional (ContractId Allocation, ExtraArgs)
-        claimFeeAllocation    : Optional (ContractId Allocation, ExtraArgs)
+        emitterFeeAllocation  : (ContractId Allocation, ExtraArgs)  -- the EmitterRegistry registration fee
+        claimFeeAllocation    : (ContractId Allocation, ExtraArgs)  -- the ReplayRootRegistry claim fee
         feeAllocation         : Optional (ContractId Allocation, ExtraArgs)  -- the TransceiverInit message fee
         vaaBytes              : EncodedVaa
         extraArgs             : ExtraArgs
@@ -259,8 +259,8 @@ data ManagerRegistration = ManagerRegistration with
     factory               : NttFactory
     coreStateCid          : ContractId CoreState  -- also funds the TransceiverInit broadcast
     consistencyLevel      : Int                   -- the TransceiverInit broadcast
-    emitterFeeAllocation  : Optional (ContractId Allocation, ExtraArgs)
-    claimFeeAllocation    : Optional (ContractId Allocation, ExtraArgs)
+    emitterFeeAllocation  : (ContractId Allocation, ExtraArgs)
+    claimFeeAllocation    : (ContractId Allocation, ExtraArgs)
     feeAllocation         : Optional (ContractId Allocation, ExtraArgs)  -- the TransceiverInit message fee
 
 -- | Registration body shared by 'RegisterManager' and 'RegisterManagerByVaa':
@@ -295,7 +295,7 @@ registerManagerBody ManagerRegistration{..} = do
     (_, emitterCid) <- exercise emitterRegistryCid RegisterEmitter with
       requester = guardianGovernance
       payer = admin
-      coreStateCid = Some coreStateCid
+      coreStateCid
       feeAllocation = emitterFeeAllocation
       expectedGuardianGovernance = guardianGovernance
     emitter <- fetch emitterCid
@@ -312,9 +312,8 @@ registerManagerBody ManagerRegistration{..} = do
     rootCid <- exercise replayRootRegistryCid ClaimReplayRoot with
       consumer = guardianGovernance
       namespace
-      splitThreshold = defaultSplitThreshold
       payer = admin
-      coreStateCid = Some coreStateCid
+      coreStateCid
       feeAllocation = claimFeeAllocation
       expectedGuardianGovernance = guardianGovernance
       claimedRootsNodeCid

@@ -36,6 +36,7 @@ import Wormhole.Core.State (Emitter, CoreState)
 import Wormhole.Ntt.Governance (NttGovernance, RegisterManager (..))
 import Token.CIP0056.CoinFactory (CoinFactory (..))
 import Wormhole.Ntt.Manager qualified as M
+import Test.TestCore (registrationFeeAllocationsOf)
 import Test.TestNtt
   ( MockBurnMintFactory (..)
   , nttSetup, nttCoinFactorySetup, claimedRootsNodeForRegistration, coreRegistries, cantonChainId, deploy, expectAbort )
@@ -248,6 +249,7 @@ registerBurnMint gg admin inst factoryCid csId = do
   (emReg, emRegDisc, rrReg, rrRegDisc) <- coreRegistries gg
   csDisc <- fromSome <$> queryDisclosure gg csId
   (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid inst admin
+  registrationFees <- registrationFeeAllocationsOf gg csId admin
   let register = exerciseCmd govCid RegisterManager with
         admin
         chainId = cantonChainId
@@ -261,8 +263,8 @@ registerBurnMint gg admin inst factoryCid csId = do
         factory = M.BurnMintFactoryCid factoryCid
         coreStateCid = csId
         consistencyLevel = 0
-        emitterFeeAllocation = None
-        claimFeeAllocation = None
+        emitterFeeAllocation = registrationFees.emitterFeeAllocation
+        claimFeeAllocation = registrationFees.claimFeeAllocation
         feeAllocation = None
   pure ([govDisc, emRegDisc, rrRegDisc, csDisc, claimedRootsNodeDisc], (\(_, managerCid, emitterCid, _, _) -> (managerCid, emitterCid)) <$> register)
 

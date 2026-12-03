@@ -9,13 +9,17 @@ import DA.Assert ((===))
 import DA.Map qualified as Map
 import DA.Optional (fromOptional, fromSome)
 import DA.Text qualified as T
+import Splice.Api.Token.AllocationV1 (Allocation)
 import Splice.Api.Token.HoldingV1 (InstrumentId(..))
+import Splice.Api.Token.MetadataV1 (ExtraArgs)
 import Wormhole.Core.Bytes
+import Wormhole.Core.Fees (feeToDecimal)
 import Wormhole.Core.GuardianSet
 import Wormhole.Core.Replay
 import Wormhole.Core.State
 import Wormhole.Core.Setup
 import Wormhole.Core.VAA ()   -- HasField instances for VAA record-dot access
+import Test.MockToken (mintAndAllocate)
 
 -- The well-known devnet guardian address used across Wormhole's Tilt setup.
 devnetGuardian : GuardianAddress
@@ -51,7 +55,7 @@ setup : Script (Party, ContractId CoreState)
 setup = setupWithInstrument None
 
 -- | 'setup' with a caller-supplied fee instrument (plain 'setup' uses a
--- placeholder, never validated since fees default to 0). Fee recipient is
+-- placeholder whose admin mints the onboarding fees). Fee recipient is
 -- @feeCustody@. The core rejects @guardianGovernance@ as the fee recipient,
 -- and @guardianGovernance@ and @feeCustody@ as the fee instrument admin.
 setupWithInstrument : Optional InstrumentId -> Script (Party, ContractId CoreState)
@@ -67,8 +71,8 @@ setupWithInstrument mInstrument = do
                  defaultGovernanceContract
                  devnetGenesisGuardianSet
                  feeInstrument feeCustody)
-  _ <- submit guardianGovernance do createCmd (mkInitialEmitterRegistry registryParties 0)
-  _ <- submit guardianGovernance do createCmd (mkInitialReplayRootRegistry registryParties 0)
+  _ <- submit guardianGovernance do createCmd (mkInitialEmitterRegistry registryParties minimumRegistrationFee)
+  _ <- submit guardianGovernance do createCmd (mkInitialReplayRootRegistry registryParties minimumClaimFee)
   _ <- submit guardianGovernance do createCmd (mkInitialClaimedRootsNode guardianGovernance)
   pure (guardianGovernance, csId)
 
@@ -89,19 +93,74 @@ claimedRootsNodeCovering guardianGovernance consumer namespace = do
       pure (nodeCid, nodeDisclosure)
     coveringNodes -> abort ("expected one covering claimed-roots node, found " <> show (length coveringNodes))
 
+-- | An onboarding fee paid through the one 'CoreState' of a guardianGovernance.
+data OnboardingFeePayment = OnboardingFeePayment with
+    coreStateCid        : ContractId CoreState
+    coreStateDisclosure : Disclosure
+    feeAllocation       : (ContractId Allocation, ExtraArgs)
+
+-- | Mints an allocation of @fee@ from @payer@ to the feeRecipient of the 'CoreState' of @guardianGovernance@,
+-- signed by its fee instrument admin (Test.MockToken).
+payOnboardingFee : Party -> Party -> Int -> Script OnboardingFeePayment
+payOnboardingFee guardianGovernance payer fee = do
+  coreStates <- query @CoreState guardianGovernance
+  coreStateCid <- case filter (\(_, coreState) -> coreState.guardianGovernance == guardianGovernance) coreStates of
+    [(oneCoreStateCid, _)] -> pure oneCoreStateCid
+    others -> abort ("expected one CoreState of the guardianGovernance, found " <> show (length others))
+  payOnboardingFeeThrough guardianGovernance coreStateCid payer fee
+
+-- | 'payOnboardingFee' through @coreStateCid@, for a guardianGovernance with more than one 'CoreState'.
+payOnboardingFeeThrough : Party -> ContractId CoreState -> Party -> Int -> Script OnboardingFeePayment
+payOnboardingFeeThrough guardianGovernance coreStateCid payer fee = do
+  Some coreState <- queryContractId guardianGovernance coreStateCid
+  coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
+  feeAllocation <- mintAndAllocate coreState.feeInstrument.admin payer coreState.feeRecipient coreState.feeInstrument (feeToDecimal fee)
+  pure OnboardingFeePayment with coreStateCid, coreStateDisclosure, feeAllocation
+
+-- | A 'CoreState' of @guardianGovernance@ with its own fee custody and placeholder fee instrument, so a
+-- registry of that anchor can charge its fee. Returns the cid.
+createFeeChargingCoreState : Party -> Text -> Script (ContractId CoreState)
+createFeeChargingCoreState guardianGovernance partyLabel = do
+  feeCustody <- allocateParty ("FeeCustody" <> partyLabel)
+  feeInstrumentAdmin <- allocateParty ("UnusedFeeInstrumentAdmin" <> partyLabel)
+  submit (actAs guardianGovernance <> actAs feeCustody) do
+    createCmd (mkInitialCoreState guardianGovernance solanaGovernanceChainId defaultGovernanceContract
+                 devnetGenesisGuardianSet
+                 (InstrumentId with admin = feeInstrumentAdmin, id = "UNUSED") feeCustody)
+
+-- | The registration and claim fee allocations @admin@ attaches to an NTT registration.
+data RegistrationFeeAllocations = RegistrationFeeAllocations with
+    coreStateDisclosure  : Disclosure
+    emitterFeeAllocation : (ContractId Allocation, ExtraArgs)
+    claimFeeAllocation   : (ContractId Allocation, ExtraArgs)
+
+-- | Mints the fees of the 'EmitterRegistry' and 'ReplayRootRegistry' of @guardianGovernance@, paid by
+-- @admin@ through @coreStateCid@.
+registrationFeeAllocationsOf : Party -> ContractId CoreState -> Party -> Script RegistrationFeeAllocations
+registrationFeeAllocationsOf guardianGovernance coreStateCid admin = do
+  [(_, emitterRegistry)] <- query @EmitterRegistry guardianGovernance
+  [(_, replayRootRegistry)] <- query @ReplayRootRegistry guardianGovernance
+  emitterFeePayment <- payOnboardingFeeThrough guardianGovernance coreStateCid admin emitterRegistry.registrationFee
+  claimFeePayment <- payOnboardingFeeThrough guardianGovernance coreStateCid admin replayRootRegistry.claimFee
+  pure RegistrationFeeAllocations with
+    coreStateDisclosure = claimFeePayment.coreStateDisclosure
+    emitterFeeAllocation = emitterFeePayment.feeAllocation
+    claimFeeAllocation = claimFeePayment.feeAllocation
+
 -- | Register an emitter for @owner@ the production way: the requester submits
--- alone against the disclosed 'EmitterRegistry' (gg signature inherited from
--- the registry). Zero-fee registries need no CoreState.
+-- alone against the disclosed 'EmitterRegistry' and 'CoreState' (gg signature
+-- inherited from the registry) and pays the registration fee.
 registerEmitter : Party -> Party -> Script (ContractId Emitter)
 registerEmitter guardianGovernance owner = do
-  [(regCid, _)] <- query @EmitterRegistry guardianGovernance
+  [(regCid, registry)] <- query @EmitterRegistry guardianGovernance
   regDisc <- fromSome <$> queryDisclosure guardianGovernance regCid
-  (_, emCid) <- submit (actAs owner <> disclose regDisc) do
+  payment <- payOnboardingFee guardianGovernance owner registry.registrationFee
+  (_, emCid) <- submit (actAs owner <> disclose regDisc <> disclose payment.coreStateDisclosure) do
     exerciseCmd regCid RegisterEmitter with
       requester = owner
       payer = owner    -- direct registration: own payer, controller set collapses
-      coreStateCid = None
-      feeAllocation = None
+      coreStateCid = payment.coreStateCid
+      feeAllocation = payment.feeAllocation
       expectedGuardianGovernance = guardianGovernance
   pure emCid
 
@@ -255,7 +314,7 @@ testParseAndVerifyVAA = do
       encodedVAA = govSetFeeVAA
   vaa.guardianSetIndex === 0
   vaa.emitterChain === 1
-  vaa.sequence === 1
+  vaa.sequence === parseHexTextOrAbort "0000000000000001"
 
 -- | ParseAndVerifyVAA is genuinely permissionless: an external party with no
 -- relationship to CoreState verifies a VAA as itself, given only CoreState
@@ -271,7 +330,7 @@ testParseAndVerifyVAAByExternalVerifier = do
       encodedVAA = govSetFeeVAA
   vaa.guardianSetIndex === 0
   vaa.emitterChain === 1
-  vaa.sequence === 1
+  vaa.sequence === parseHexTextOrAbort "0000000000000001"
 
 -- | Integration entrypoint (Go test via `dpm script` against a live sandbox).
 -- Same scenario as 'testParseAndVerifyVAAByExternalVerifier'; returns the
@@ -287,7 +346,7 @@ integrationParseAndVerifyVAAByExternalVerifier = do
       encodedVAA = govSetFeeVAA
   vaa.guardianSetIndex === 0
   vaa.emitterChain === 1
-  vaa.sequence === 1
+  vaa.sequence === parseHexTextOrAbort "0000000000000001"
   pure tokenBridge
 
 -- | A SetMessageFee governance VAA verifies and updates the fee. A relayer
@@ -336,11 +395,11 @@ testArchives : Script ()
 testArchives = do
   (gg, csId) <- setup
   Some cs <- queryContractId gg csId
+  bob <- allocateParty "ArchBob"
+  emId <- registerEmitter gg bob
   -- CoreState is co-signed, so archiving needs guardianGovernance and feeRecipient.
   submitMustFail gg do archiveCmd csId
   submit (actAs gg <> actAs cs.feeRecipient) do archiveCmd csId
-  bob <- allocateParty "ArchBob"
-  emId <- registerEmitter gg bob
   -- Emitter is signed by owner and guardianGovernance; both must authorize.
   submitMustFail bob do archiveCmd emId
   submit (actAs bob <> actAs gg) do archiveCmd emId
