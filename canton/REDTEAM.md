@@ -440,10 +440,10 @@ signed the handoff.
 ### Fix
 
 The manager has one `configEpoch`. Each `SetPeer`, `SetFactory`,
-`SetFactoryByVaa` and `TransferAdmin` increases it by 1. Only
-`ProposeAdminTransfer` creates an `AdminTransferProposal`, with the current
-`configEpoch` and with `gg` as a signatory. The accept-admin, rotate and
-set-peer actions pin `configEpoch` at the same wire position as before.
+`SetFactoryByVaa`, `TransferAdmin`, `SetPaused` and governance-VAA change
+increases it by 1. From `ntt` 0.11.0, `ProposeAdminTransfer` sets
+`pendingAdmin` on the manager, and each increase of `configEpoch` clears it.
+The governance actions pin `configEpoch` at the same wire position as before.
 
 Operator rule: the quorum signs a governance VAA for the current
 `configEpoch` only. A VAA for a future epoch can become valid after an
