@@ -396,7 +396,10 @@ export class NttManualRoute<N extends Network>
         return {
           ...receipt,
           state: TransferState.DestinationFinalized,
-        } satisfies CompletedTransferReceipt<NttRoute.ManualAttestationReceipt> as R;
+          finalizedBy: "ledgerRejection",
+        } satisfies CompletedTransferReceipt<NttRoute.ManualAttestationReceipt> & {
+          finalizedBy: NttRoute.DestinationFinalizationEvidence;
+        } as R;
       throw rejection;
     }
     return {
@@ -544,13 +547,11 @@ export class NttManualRoute<N extends Network>
     // Into Canton, getIsApproved and getIsExecuted read a ReplayNode blob that the flow service can
     // forge: the state advances only on the committed redeem that complete records.
     if (NttRoute.isCanton(receipt.to)) {
-      if (isRedeemed(receipt) && recordsCommittedRedeem(receipt)) {
+      if (isRedeemed(receipt) && recordsCommittedRedeem(receipt))
         receipt = {
           ...receipt,
           state: TransferState.DestinationFinalized,
         } satisfies CompletedTransferReceipt<NttRoute.ManualAttestationReceipt> as R;
-        yield receipt;
-      }
       yield receipt;
       return;
     }

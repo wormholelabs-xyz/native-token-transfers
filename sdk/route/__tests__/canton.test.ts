@@ -447,7 +447,7 @@ describe("Manual route with a Canton leg", () => {
       "a redeemed receipt with the committed redeem",
       TransferState.DestinationInitiated,
       { destinationTxs: [LEDGER_TX] },
-      [TransferState.DestinationFinalized, TransferState.DestinationFinalized],
+      [TransferState.DestinationFinalized],
     ],
   ] as const)(
     "tracks %s into Canton on ledger evidence only, not on a forged getIsApproved or getIsExecuted",
@@ -489,6 +489,7 @@ describe("Manual route with a Canton leg", () => {
       );
       expect(destination.calls.map((call) => call.method)).toEqual(["redeem"]);
       expect(completed.state).toBe(TransferState.DestinationInitiated);
+      expect(completed.finalizedBy).toBeUndefined();
       expect(completed.destinationTxs).toEqual([
         { chain: "Canton", txid: "canton-tx-0" },
       ]);
@@ -542,6 +543,8 @@ describe("Manual route with a Canton leg", () => {
         receipt
       );
       expect(completed.state).toBe(TransferState.DestinationFinalized);
+      expect(completed.finalizedBy).toBe("ledgerRejection");
+      expect(completed.destinationTxs).toBeUndefined();
       const check = destination.calls.find(
         (call) => call.method === "redeemRejectionProvesDigestConsumed"
       )!;

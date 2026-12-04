@@ -127,11 +127,17 @@ export namespace NttRoute {
     attestation: VAA<"Ntt:WormholeTransfer">;
   };
 
+  /** The ledger evidence a Canton receipt reached DestinationFinalized on, when the receipt holds no destination transaction */
+  export type DestinationFinalizationEvidence =
+    /** The participant rejected the redeem with an answer that proves the VAA digest consumed */
+    "ledgerRejection";
+
   export type ManualTransferReceipt<
     SC extends Chain = Chain,
     DC extends Chain = Chain,
   > = _TransferReceipt<ManualAttestationReceipt, SC, DC> & {
     params: ValidatedParams;
+    finalizedBy?: DestinationFinalizationEvidence;
   };
 
   export function resolveSupportedNetworks(config: Config): Network[] {

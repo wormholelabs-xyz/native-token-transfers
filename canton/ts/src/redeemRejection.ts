@@ -18,6 +18,20 @@ const REPLAY_ASSERTION_TRACE =
 
 const DUPLICATE_COMMAND_CODE = "DUPLICATE_COMMAND";
 const DUPLICATE_COMMAND_CAUSE = "Command submission already exists.";
+/** ChangeId(<userId>,<commandId>,Set(<actAs parties>)); user ids, command ids and party ids hold no comma or parenthesis */
+const DUPLICATE_CHANGE_ID = /^ChangeId\(([^,()]+),([^,()]+),Set\(([^()]*)\)\)$/;
+/** The commandId field of the rejected submission's commands text: "{..., commandId: '<id>', ...}" */
+const COMMANDS_COMMAND_ID_FIELD = /(?:\{|, )commandId: '([^']*)'(?=, |\})/g;
+
+function commandIdOfChangeId(changeId: string): string | undefined {
+  return DUPLICATE_CHANGE_ID.exec(changeId)?.[2];
+}
+
+/** The one commandId field of a commands text; undefined when it has none or more than one */
+function commandIdOfCommands(commands: string): string | undefined {
+  const fields = [...commands.matchAll(COMMANDS_COMMAND_ID_FIELD)];
+  return fields.length === 1 ? fields[0]![1] : undefined;
+}
 
 interface LedgerRejectionBody {
   code: string;
@@ -57,10 +71,8 @@ function isReplayAssertionOfPinnedCore(
   if (packagePrefix === undefined) return false;
   if (!corePackageIds.some((id) => id.startsWith(packagePrefix))) return false;
   const commands = body.context["commands"];
-  return (
-    typeof commands === "string" &&
-    commands.includes(`commandId: '${commandId}'`)
-  );
+  if (typeof commands !== "string") return false;
+  return commandIdOfCommands(commands) === commandId;
 }
 
 function isDuplicateOfAcceptedCommand(
@@ -71,7 +83,8 @@ function isDuplicateOfAcceptedCommand(
   if (body.cause !== DUPLICATE_COMMAND_CAUSE) return false;
   if (body.context["accepted"] !== "true") return false;
   const changeId = body.context["changeId"];
-  return typeof changeId === "string" && changeId.includes(`,${commandId},`);
+  if (typeof changeId !== "string") return false;
+  return commandIdOfChangeId(changeId) === commandId;
 }
 
 /**
@@ -81,7 +94,7 @@ function isDuplicateOfAcceptedCommand(
  * the delivering transaction, so either answer means the transfer completed.
  *
  * SECURITY: only a CantonLedgerError counts (the participant's HTTP answer); the match is on exact codes and
- * causes plus the command id, never on a substring of free text.
+ * causes plus the command id parsed from its field.
  */
 export function redeemRejectionProvesDigestConsumed(
   rejection: unknown,

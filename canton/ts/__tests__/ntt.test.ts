@@ -11,6 +11,7 @@ import {
   CantonLocalSigner,
   CantonLedgerClient,
 } from "@wormhole-foundation/sdk-canton";
+import type { CantonNttContracts, NttFlowSource } from "../src/index.js";
 import {
   CantonNtt,
   NttAnchorError,
@@ -26,6 +27,7 @@ import {
   collect,
   contractsOf,
   copy,
+  flowSourceOf,
   mockFetch,
   nttOf,
   recordedFlowSource,
@@ -49,6 +51,20 @@ function holdingsLedger(holdings: unknown) {
     "/v2/state/ledger-end": [{ json: { offset: 100 } }],
     "/v2/state/active-contracts": [{ json: holdings }],
   });
+}
+
+type FlowBody = { disclosures: Array<Record<string, unknown>> };
+
+/** The recorded executed set-peer flow with the release flow's ReplayNode, of the lock/unlock namespace */
+function replayNodeOfAnotherTrie(): { flowUrl: string; flow: unknown } {
+  const releaseNode = (SANDBOX.release.flow as FlowBody).disclosures.find(
+    (entry) => entry["role"] === "covering ReplayNode"
+  )!;
+  const flow = copy(SANDBOX.executed.after.flow) as FlowBody;
+  flow.disclosures = flow.disclosures.map((entry) =>
+    entry["role"] === "covering ReplayNode" ? releaseNode : entry
+  );
+  return { flowUrl: SANDBOX.executed.after.flowUrl, flow };
 }
 
 function attestation(vaaHex: string): Ntt.Attestation {
@@ -170,6 +186,30 @@ describe("configured tokenDecimals", () => {
         } as never
       )
     ).rejects.toThrow(/contracts\.ntt\.tokenDecimals/);
+  });
+
+  it("the CantonNttContracts type requires tokenDecimals", () => {
+    const { tokenDecimals: _unset, ...withoutDecimals } =
+      contractsOf("burning").ntt;
+    // @ts-expect-error tokenDecimals is required
+    const missing: CantonNttContracts = withoutDecimals;
+    const present: CantonNttContracts = contractsOf("burning").ntt;
+    expect(missing.tokenDecimals).toBeUndefined();
+    expect(present.tokenDecimals).toBe(8);
+  });
+
+  it("getTokenDecimals returns the configured value when the summary read fails", async () => {
+    const recorded = recordedFlowSource();
+    const summaryDown: NttFlowSource = {
+      flow: (flow, parameters) => recorded.flow(flow, parameters),
+      managers: () => Promise.reject(new Error("flow service down")),
+    };
+    expect(
+      await nttOf("burning", { flowSource: summaryDown }).getTokenDecimals()
+    ).toBe(8);
+    await expect(
+      nttOf("burning", { flowSource: summaryDown }).getMode()
+    ).rejects.toThrow(/flow service down/);
   });
 
   it("getTokenDecimals refuses a /v1/managers value that differs from the config", async () => {
@@ -530,6 +570,59 @@ describe("transfer", () => {
     expect(requests).toHaveLength(0);
   });
 
+  it.each([
+    ["-1", -1],
+    ["11", 11],
+    ["2.5", 2.5],
+    ["NaN", Number.NaN],
+  ])(
+    "refuses options.tokenDecimals %s before any request",
+    async (_caseName, tokenDecimals) => {
+      const { fetchFunction, requests } = holdingsLedger(
+        SANDBOX.burnTransfer.holdings
+      );
+      await expect(
+        collect(
+          nttOf("burning", { ledgerFetch: fetchFunction }).transfer(
+            USER,
+            100_000_000n,
+            ETHEREUM_RECIPIENT,
+            {
+              queue: false,
+              recipientManager: ETHEREUM_PEER_MANAGER,
+              tokenDecimals,
+            }
+          )
+        )
+      ).rejects.toThrow(
+        /The transfer tokenDecimals must be an integer from 0 to 10, got/
+      );
+      expect(requests).toHaveLength(0);
+    }
+  );
+
+  it.each([[0], [10]])(
+    "takes options.tokenDecimals %s past the bounds check to the manager comparison",
+    async (tokenDecimals) => {
+      await expect(
+        collect(
+          nttOf("burning", {
+            ledgerFetch: holdingsLedger(SANDBOX.burnTransfer.holdings)
+              .fetchFunction,
+          }).transfer(USER, 100_000_000n, ETHEREUM_RECIPIENT, {
+            queue: false,
+            recipientManager: ETHEREUM_PEER_MANAGER,
+            tokenDecimals,
+          })
+        )
+      ).rejects.toThrow(
+        new RegExp(
+          `the NttManager has tokenDecimals 8, the amount was scaled with ${tokenDecimals}; nothing has been submitted`
+        )
+      );
+    }
+  );
+
   it("refuses an amount scaled with other decimals than the submitted manager's", async () => {
     // The caller scaled the amount with 10 decimals; the submitted manager has 8.
     const scaledWithTen = holdingsLedger(SANDBOX.burnTransfer.holdings);
@@ -730,19 +823,52 @@ describe("redeem", () => {
     );
   });
 
-  it("keeps the VAA redeemable when the flow service has no DepositPreapproval", async () => {
-    const source = new StaticNttFlowSource({ flows: [], managers: MANAGERS });
-    await expect(
-      collect(
+  it.each([
+    [
+      "the served ReplayNode does not record the digest",
+      [SANDBOX.executed.before],
+      /HTTP 404: no recorded flow; nothing has been submitted; the flow service reports the digest not consumed \(unverified; the ledger decides on submit\) \(a burning-mode recipient needs a DepositPreapproval\)$/,
+    ],
+    [
+      "the served ReplayNode records the digest",
+      [SANDBOX.executed.after],
+      /; nothing has been submitted; the flow service reports the digest consumed \(unverified; the ledger decides on submit\)$/,
+    ],
+    [
+      "the served ReplayNode fails the anchor check",
+      [replayNodeOfAnotherTrie()],
+      /; nothing has been submitted; the flow service returned a node that fails the anchor check \(the ReplayNode .* has namespace .*, not the NttManager's .*\)$/,
+    ],
+    [
+      "the ReplayNode read fails",
+      [],
+      /; nothing has been submitted; the flow service did not answer whether the digest is consumed$/,
+    ],
+  ] as const)(
+    "a mint flow 404 reports what the served ReplayNode says of the digest: %s",
+    async (_caseName, flows, expected) => {
+      const setPeerFlows = flowSourceOf(flows, SANDBOX.managers);
+      const source: NttFlowSource = {
+        flow: (flow, parameters) => {
+          if (flow === "mint")
+            return new StaticNttFlowSource({
+              flows: [],
+              managers: MANAGERS,
+            }).flow(flow, parameters);
+          return setPeerFlows.flow(flow, parameters);
+        },
+        managers: () => setPeerFlows.managers(),
+      };
+      const refusal = await collect(
         nttOf("burning", { flowSource: source }).redeem(
-          [attestation(SANDBOX.mint.vaa)],
+          [attestation(SANDBOX.executed.vaa)],
           USER
         )
-      )
-    ).rejects.toThrow(
-      /nothing has been submitted, the VAA stays redeemable \(a burning-mode recipient needs a DepositPreapproval\)/
-    );
-  });
+      ).catch((err: Error) => err);
+      expect(refusal).toBeInstanceOf(Error);
+      expect((refusal as Error).message).toMatch(expected);
+    }
+  );
 });
 
 describe("stale contracts", () => {
@@ -898,7 +1024,7 @@ describe("release coverage", () => {
         )
       )
     ).rejects.toThrow(
-      /the LockedLedger tracks no custody holding; the VAA stays redeemable; nothing has been submitted/
+      /the LockedLedger tracks no custody holding; the flow service reports the digest not consumed \(unverified; the ledger decides on submit\); nothing has been submitted$/
     );
     expect(served()).toBe(2);
   });

@@ -735,7 +735,7 @@ describe("cantonRedeem", () => {
     expect(context.submits()).toHaveLength(0);
   });
 
-  test("404 for mint: the VAA stays redeemable", async () => {
+  test("404 for mint: nothing is submitted, and an unread ReplayNode leaves the digest state open", async () => {
     const context = setup({
       deployment: "sbxburn",
       routes: {
@@ -744,7 +744,9 @@ describe("cantonRedeem", () => {
     });
     await expect(
       cantonRedeem(context.clients, redeemInput(context), { dryRun: false })
-    ).rejects.toThrow(/nothing has been submitted, the VAA stays redeemable/);
+    ).rejects.toThrow(
+      /nothing has been submitted; the flow service did not answer whether the digest is consumed$/
+    );
     expect(context.submits()).toHaveLength(0);
   });
 
