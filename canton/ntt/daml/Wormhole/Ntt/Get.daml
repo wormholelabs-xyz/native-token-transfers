@@ -1,0 +1,128 @@
+-- | Minimal parser monad for the wire codecs in "Wormhole.Ntt.Payload"; walks a
+-- 'HexBytes' buffer by byte offset.
+module Wormhole.Ntt.Get
+  ( Get
+  , runGet
+  , getBytes
+  , getBytes32As
+  , getUint8
+  , getUint16
+  , getUint64
+  , getUint64AsDecimal
+  , twoToThe32
+  , maxUint64
+  , getLengthPrefixed
+  , remainingBytes
+  , assertPrefix
+  ) where
+
+import Wormhole.Core.Bytes
+
+-- | Parser over a 'HexBytes' buffer: buffer and offset in, failure message or
+-- value and next offset out. Only the offset advances.
+newtype Get a = Get (HexBytes -> Int -> Either Text (a, Int))
+
+instance Functor Get where
+  fmap f (Get parse) = Get $ \buffer offset -> case parse buffer offset of
+    Left err -> Left err
+    Right (parsed, nextOffset) -> Right (f parsed, nextOffset)
+
+instance Applicative Get where
+  pure parsed = Get $ \_ offset -> Right (parsed, offset)
+  Get parseFn <*> Get parseArg = Get $ \buffer offset -> case parseFn buffer offset of
+    Left err -> Left err
+    Right (f, offsetAfterFn) -> case parseArg buffer offsetAfterFn of
+      Left err -> Left err
+      Right (parsed, offsetAfterArg) -> Right (f parsed, offsetAfterArg)
+
+instance Action Get where
+  Get parse >>= next = Get $ \buffer offset -> case parse buffer offset of
+    Left err -> Left err
+    Right (parsed, nextOffset) -> case next parsed of
+      Get parseNext -> parseNext buffer nextOffset
+
+-- | Run from offset 0; the parser must consume the buffer exactly. This is the
+-- single trailing-bytes check for every decoder in "Wormhole.Ntt.Payload".
+-- The buffer can come from the Ledger API, so its type rule runs again.
+runGet : Get a -> HexBytes -> Either Text a
+runGet (Get parse) buffer
+  | not (checkHexValueIsWellFormed buffer) = Left "malformed buffer: not whole bytes of lowercase hex"
+  | otherwise = case parse buffer 0 of
+      Left err -> Left err
+      Right (parsed, consumed) ->
+        let total = byteLength buffer
+        in if consumed == total
+             then Right parsed
+             else Left ("length: consumed " <> show consumed <> " of " <> show total
+               <> " bytes, " <> show (total - consumed) <> " left over")
+
+-- | Failure is a 'Left'; 'abort' skips the rest of the 'do' block.
+instance ActionFail Get where
+  fail msg = Get $ \_ _ -> Left msg
+
+instance CanAbort Get where
+  abort = fail
+
+-- | Bytes left from the current offset; consumes nothing.
+remainingBytes : Get Int
+remainingBytes = Get $ \buffer offset -> Right (byteLength buffer - offset, offset)
+
+-- | Consume exactly @count@ bytes. Single bounds check for all primitives.
+getBytes : Int -> Get HexBytes
+getBytes count = Get $ \buffer offset ->
+  let total = byteLength buffer
+  in if offset + count > total
+       then Left ("getBytes: need " <> show count <> " bytes at offset " <> show offset
+         <> ", only " <> show (total - offset) <> " left")
+       else Right (sliceBytes offset count buffer, offset + count)
+
+-- | A 32-byte field (address, id, binding) as its constrained type.
+getBytes32As : HexEncodedBytes a => Get a
+getBytes32As = do
+  fieldBytes <- getBytes 32
+  either abort pure (parseHexBytesAs fieldBytes)
+
+-- | Big-endian unsigned wire integers. Daml 'Int' is signed 64-bit, so 'getUint64'
+-- aborts at or above 2^63; a wire amount decodes with 'getUint64AsDecimal'.
+getUint8 : Get Int
+getUint8 = getUint 1
+
+getUint16 : Get Int
+getUint16 = getUint 2
+
+getUint64 : Get Int
+getUint64 = getUint 8
+
+getUint : Int -> Get Int
+getUint byteCount = bytesToInt <$> getBytes byteCount
+
+-- | @2^32@ as 'Decimal'.
+twoToThe32 : Decimal
+twoToThe32 = 4294967296.0
+
+-- | @2^64 - 1@ as 'Decimal', inside the 28 integer digits of 'Decimal'.
+maxUint64 : Decimal
+maxUint64 = 18446744073709551615.0
+
+-- | A uint64 as an integer 'Decimal', read as two 4-byte halves
+-- (@high * 2^32 + low@), so the whole range up to @2^64 - 1@ decodes.
+getUint64AsDecimal : Get Decimal
+getUint64AsDecimal = do
+  high <- getUint 4
+  low <- getUint 4
+  pure (intToDecimal high * twoToThe32 + intToDecimal low)
+
+-- | uint16 byte length, then that many bytes; inverse of
+-- 'Wormhole.Ntt.Payload.encodeLengthPrefixed'.
+getLengthPrefixed : Get HexBytes
+getLengthPrefixed = do
+  fieldByteLength <- getUint16
+  getBytes fieldByteLength
+
+-- | Consume a fixed leading tag and require a match; width comes from @expected@.
+assertPrefix : HexBytes -> Get ()
+assertPrefix expected = do
+  actual <- getBytes (byteLength expected)
+  if actual == expected
+    then pure ()
+    else abort ("prefix: " <> hexTextOf actual)

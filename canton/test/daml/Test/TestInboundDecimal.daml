@@ -1,0 +1,178 @@
+-- | Inbound amounts stay in 'Decimal' from the wire decode to the payout, so a
+-- uint64 wire amount at or above 2^63, or a rescale above the 'Int' range,
+-- releases and mints the exact token amount.
+module Test.TestInboundDecimal where
+
+import Daml.Script
+import DA.Assert ((===))
+import DA.Foldable (forA_)
+import DA.Text qualified as T
+
+import Splice.Api.Token.HoldingV1 (InstrumentId (..))
+import Splice.Api.Token.BurnMintV1 (BurnMintFactory)
+import Splice.Api.Token.TransferInstructionV1 (TransferFactory)
+import Token.CIP0056.CoinFactory (CoinFactory (..))
+import Wormhole.Core.Bytes
+import Wormhole.Ntt.Amount
+import Wormhole.Ntt.Get (runGet)
+import Wormhole.Ntt.Manager
+import Wormhole.Ntt.Payload
+import Test.TestNtt (bytes32FromTail, cantonChainId)
+import Test.TestRedTeam
+
+----------------------------------------------------------------------
+-- Decode plus untrim, table-driven
+----------------------------------------------------------------------
+
+-- | A NativeTokenTransfer with @decimals@ and the big-endian 8-byte @amountHex@.
+nativeTokenTransferBytes : Int -> Text -> HexBytes
+nativeTokenTransferBytes decimals amountHex =
+  nativeTokenTransferPrefix
+    <> intToHexByte decimals
+    <> parseHexTextOrAbort amountHex
+    <> hexBytesOf (bytes32FromTail "dd" : UniversalAddress)
+    <> hexBytesOf (bytes32FromTail "ee" : UniversalAddress)
+    <> intToBytesN cantonChainId 2
+
+data InboundAmountRow = InboundAmountRow with
+    label            : Text
+    wireDecimals     : Int
+    amountHex        : Text     -- 8 bytes, big-endian
+    wireAmount       : Decimal  -- the decoded integer
+    tokenDecimals    : Int
+    expectedPayout   : Decimal
+
+inboundAmountRows : [InboundAmountRow]
+inboundAmountRows =
+  [ InboundAmountRow "10^17 at 8 into 10 (the finding)" 8 "016345785d8a0000" 100000000000000000.0 10 1000000000.0
+  , InboundAmountRow "2^63 at 8 into 10" 8 "8000000000000000" 9223372036854775808.0 10 92233720368.54775808
+  , InboundAmountRow "2^64 - 1 at 8 into 10" 8 "ffffffffffffffff" 18446744073709551615.0 10 184467440737.09551615
+  , InboundAmountRow "2^64 - 1 at 8 into 0" 8 "ffffffffffffffff" 18446744073709551615.0 0 184467440737.0
+  , InboundAmountRow "2^64 - 1 at 0 into 10" 0 "ffffffffffffffff" 18446744073709551615.0 10 18446744073709551615.0
+  , InboundAmountRow "zero at 8 into 10" 8 "0000000000000000" 0.0 10 0.0
+  , InboundAmountRow "1 at 8 into 6 truncates to 0" 8 "0000000000000001" 1.0 6 0.0
+  , InboundAmountRow "123456789 at 8 into 6 truncates" 8 "00000000075bcd15" 123456789.0 6 1.234567
+  , InboundAmountRow "equal decimals" 8 "00000000075bcd15" 123456789.0 8 1.23456789
+  , InboundAmountRow "token decimals 0" 8 "00000000075bcd15" 123456789.0 0 1.0
+  , InboundAmountRow "high and low halves" 8 "0000000100000001" 4294967297.0 8 42.94967297
+  ]
+
+testInboundAmountDecodesAndUntrimsInDecimal : Script ()
+testInboundAmountDecodesAndUntrimsInDecimal =
+  forA_ inboundAmountRows \row -> do
+    let decoded = decodeNativeTokenTransfer (nativeTokenTransferBytes row.wireDecimals row.amountHex)
+    assertMsg (row.label <> ": decoded amount " <> show decoded.amount)
+      (decoded.amount == row.wireAmount)
+    assertMsg (row.label <> ": decoded decimals " <> show decoded.decimals)
+      (decoded.decimals == row.wireDecimals)
+    let payout = untrimToDecimal decoded.amount decoded.decimals row.tokenDecimals
+    assertMsg (row.label <> ": payout " <> show payout <> ", expected " <> show row.expectedPayout)
+      (payout == row.expectedPayout)
+
+-- | Wire decimals above 'maxTrimmedDecimals' abort at decode.
+testInboundWireDecimalsAboveEightRejected : Script ()
+testInboundWireDecimalsAboveEightRejected =
+  forA_ [9, 18, 255] \wireDecimals ->
+    case runGet getNativeTokenTransfer (nativeTokenTransferBytes wireDecimals "0000000000000001") of
+      Right decoded -> abort ("wire decimals " <> show wireDecimals <> " decoded: " <> show decoded)
+      Left err -> assertMsg ("wire decimals " <> show wireDecimals <> ": " <> err)
+        ("wire decimals above 8" `T.isInfixOf` err)
+
+-- | Wire decimals 0 and 8 decode: both ends of the range.
+testInboundWireDecimalsBoundsAccepted : Script ()
+testInboundWireDecimalsBoundsAccepted =
+  forA_ [0, 8] \wireDecimals ->
+    (decodeNativeTokenTransfer (nativeTokenTransferBytes wireDecimals "0000000000000001")).decimals
+      === wireDecimals
+
+-- | The outbound encoder writes a wire amount at or above 2^63 and reads it back.
+testNativeTokenTransferRoundTripsAboveInt64 : Script ()
+testNativeTokenTransferRoundTripsAboveInt64 =
+  forA_ [0.0, 1.0, 9223372036854775807.0, 9223372036854775808.0, 18446744073709551615.0] \wireAmount -> do
+    let transfer = decodeNativeTokenTransfer (nativeTokenTransferBytes 8 "0000000000000000")
+        withAmount = transfer with amount = wireAmount
+    decodeNativeTokenTransfer (encodeNativeTokenTransfer withAmount) === withAmount
+
+----------------------------------------------------------------------
+-- Release and mint of 10^17 at 8 wire decimals into a 10-decimal token
+----------------------------------------------------------------------
+
+tenDecimalTokenUnitsPerWhole : Decimal
+tenDecimalTokenUnitsPerWhole = 10000000000.0
+
+-- | A lock/unlock deployment of a 10-decimal issuer token.
+deployTenDecimalLockUnlock : RedTeamEnv -> Party -> Script (ContractId NttManager)
+deployTenDecimalLockUnlock env admin =
+  registerManagerAttemptWithDecimals env admin [] (issuerInstrument env) LockUnlock
+    (TransferFactoryCid (toInterfaceContractId @TransferFactory env.issuerFactoryCid)) 10
+    >>= either (\err -> abort ("registration failed: " <> rejectionText err)) pure
+    >>= setTestPeer env
+
+-- | A burn/mint deployment of a 10-decimal gg instrument.
+deployTenDecimalBurnMint : RedTeamEnv -> Party -> Script (ContractId NttManager)
+deployTenDecimalBurnMint env admin = do
+  coinFactoryCid <- submit env.gg do createCmd CoinFactory with admin = env.gg
+  registerManagerAttemptWithDecimals env admin [env.gg]
+    (InstrumentId with admin = env.gg, id = nttInstrumentIdFor admin 0) BurnMint
+    (BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory coinFactoryCid)) 10
+    >>= either (\err -> abort ("registration failed: " <> rejectionText err)) pure
+    >>= setTestPeer env
+
+-- | @user@ locks @rawAmount@ units of the 10-decimal token.
+lockTenDecimalFrom : RedTeamEnv -> Party -> ContractId NttManager -> Int -> Script ()
+lockTenDecimalFrom env user managerCid rawAmount = do
+  coinCid <- mintIssuerCoin env user (intToDecimal rawAmount / tenDecimalTokenUnitsPerWhole)
+  transferAttempt env user managerCid (outboundTransferOf rawAmount [coinCid])
+    >>= either (\err -> abort ("lock failed: " <> rejectionText err)) pure
+
+testReleaseOfTenToTheSeventeenIntoTenDecimalToken : Script ()
+testReleaseOfTenToTheSeventeenIntoTenDecimalToken = do
+  env <- redTeamSetup
+  admin <- allocateParty "DecimalReleaseAdmin"
+  alice <- allocateParty "DecimalReleaseAlice"
+  bob <- allocateParty "DecimalReleaseBob"
+  managerCid <- deployTenDecimalLockUnlock env admin
+  -- 10^9 tokens: two locks, each below the Int range of a 10-decimal raw amount.
+  lockTenDecimalFrom env alice managerCid 5000000000000000000
+  lockTenDecimalFrom env alice managerCid 5000000000000000000
+  manager <- managerOf env managerCid
+  (_, lockedLedger) <- ledgerOf env manager.managerAddress
+  lockedLedger.balance === 1000000000.0
+  releaseVaa <- signInboundTransfer env.guardianKey
+    (inboundTransferTo manager.managerAddress bob 1 100000000000000000)
+  releaseAttempt env managerCid (inboundCallBy env bob bob) releaseVaa >>= expectAccepted "release"
+  coinBalance env.issuer bob (issuerInstrument env) >>= (=== 1000000000.0)
+  (_, drained) <- ledgerOf env manager.managerAddress
+  drained.balance === 0.0
+
+testMintOfTenToTheSeventeenIntoTenDecimalToken : Script ()
+testMintOfTenToTheSeventeenIntoTenDecimalToken = do
+  env <- redTeamSetup
+  admin <- allocateParty "DecimalMintAdmin"
+  bob <- allocateParty "DecimalMintBob"
+  relayer <- allocateParty "DecimalMintRelayer"
+  managerCid <- deployTenDecimalBurnMint env admin
+  manager <- managerOf env managerCid
+  mintVaa <- signInboundTransfer env.guardianKey
+    (inboundTransferTo manager.managerAddress bob 1 100000000000000000)
+  mintAttempt env managerCid (inboundCallBy env relayer bob) mintVaa >>= expectAccepted "mint"
+  coinBalance env.gg bob manager.instrumentId >>= (=== 1000000000.0)
+
+-- | A wire amount at decimals 9 is rejected before any value moves.
+testReleaseRejectsWireDecimalsAboveEight : Script ()
+testReleaseRejectsWireDecimalsAboveEight = do
+  env <- redTeamSetup
+  admin <- allocateParty "DecimalRejectAdmin"
+  alice <- allocateParty "DecimalRejectAlice"
+  bob <- allocateParty "DecimalRejectBob"
+  managerCid <- deployTenDecimalLockUnlock env admin
+  lockTenDecimalFrom env alice managerCid 10000000000
+  manager <- managerOf env managerCid
+  checkAttacksRejected
+    [ AttackCase "release at wire decimals 9" "wire decimals above 8" $ do
+        vaaBytes <- signInboundTransfer env.guardianKey
+          ((inboundTransferTo manager.managerAddress bob 1 1000000000) with wireDecimals = 9)
+        releaseAttempt env managerCid (inboundCallBy env bob bob) vaaBytes
+    ]
+  (_, lockedLedger) <- ledgerOf env manager.managerAddress
+  lockedLedger.balance === 1.0

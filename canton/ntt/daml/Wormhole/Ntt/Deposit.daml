@@ -1,0 +1,54 @@
+-- | Recipient's standing consent to receive burn/mint deposits of one instrument
+-- (analog of Canton Coin's @TransferPreapproval@); the recipient can be offline.
+--
+-- A choice body carries only the signatories' and controllers' authority, so a
+-- relayer cannot sign for the recipient's holding. The owner signs once by creating
+-- this contract; every mint then runs inside 'Deposit' with that signature in scope.
+--
+-- Signed by @owner@ alone. 'Deposit' is controlled by the instrument admin (burn/mint:
+-- guardian governance), whose authority 'Wormhole.Ntt.Manager.NttManager' supplies
+-- from its own signatory on an inbound mint.
+module Wormhole.Ntt.Deposit where
+
+import Splice.Api.Token.HoldingV1 (Holding, InstrumentId (..))
+import Splice.Api.Token.MetadataV1 (ExtraArgs (..))
+import Splice.Api.Token.BurnMintV1
+  (BurnMintFactory, BurnMintFactory_BurnMint (..), BurnMintOutput (..))
+
+template DepositPreapproval
+  with
+    owner        : Party
+    instrumentId : InstrumentId
+  where
+    signatory owner
+    -- Admin controls 'Deposit'; observer lets its tooling and disclosed relayers resolve it.
+    observer instrumentId.admin
+
+    -- | Mint @amount@ to @owner@. Runs under the instrument admin's inherited
+    -- authority; @factoryCid@ is the deployment's committed factory from
+    -- 'Wormhole.Ntt.Manager.Mint', so a relayer cannot supply its own.
+    nonconsuming choice Deposit : ()
+      with
+        amount      : Decimal
+        factoryCid  : ContractId BurnMintFactory
+        extraArgs   : ExtraArgs
+      controller instrumentId.admin
+      do
+        _ <- exercise factoryCid BurnMintFactory_BurnMint with
+          expectedAdmin = instrumentId.admin
+          instrumentId
+          inputHoldingCids = [] : [ContractId Holding]
+          outputs =
+            [ BurnMintOutput with
+                owner
+                amount
+                context = extraArgs.context
+            ]
+          extraActors = [owner]
+          extraArgs
+        pure ()
+
+    -- | Owner withdraws consent; no expiry, no admin-side cancel.
+    choice Revoke : ()
+      controller owner
+      do pure ()

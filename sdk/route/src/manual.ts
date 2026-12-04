@@ -11,6 +11,7 @@ import {
   TokenId,
   TransactionId,
   TransferState,
+  VAA,
   Wormhole,
   WormholeMessageId,
   amount,
@@ -25,6 +26,7 @@ import {
   isNative,
   guardians,
   chainToPlatform,
+  toUniversal,
 } from "@wormhole-foundation/sdk-connect";
 import * as routes from "@wormhole-foundation/sdk-connect/routes";
 import { NttRoute } from "./types.js";
@@ -38,6 +40,87 @@ type QR = routes.QuoteResult<Op, Vp>;
 type Q = routes.Quote<Op, Vp>;
 
 type R = NttRoute.ManualTransferReceipt;
+
+/** A Canton source leg: its contracts and the party that sent the transfer */
+type CantonSource = { contracts: NttRoute.Contracts; sender: string };
+
+/** The Canton Ntt reads the message id of a transfer's update as a party (CantonNtt.getMessageId) */
+type MessageIdReader = {
+  getMessageId(txid: string, readAs: string): Promise<WormholeMessageId>;
+};
+
+/** The Canton Ntt classifies a redeem rejection of its signer (CantonNtt.redeemRejectionProvesDigestConsumed) */
+type RedeemRejectionClassifier = {
+  redeemRejectionProvesDigestConsumed(
+    rejection: unknown,
+    attestation: VAA<"Ntt:WormholeTransfer">
+  ): boolean;
+};
+
+/** Whether a ledger rejection of a Canton redeem proves the VAA digest consumed */
+function cantonRejectionProvesRedeemed(
+  ntt: unknown,
+  rejection: unknown,
+  attestation: VAA<"Ntt:WormholeTransfer">
+): boolean {
+  const classifier = ntt as Partial<RedeemRejectionClassifier>;
+  if (typeof classifier.redeemRejectionProvesDigestConsumed !== "function")
+    return false;
+  return classifier.redeemRejectionProvesDigestConsumed(rejection, attestation);
+}
+
+/** A redeem into Canton counts only with the committed update ids of the signer's redeem */
+function recordsCommittedRedeem(receipt: {
+  destinationTxs?: TransactionId[];
+}): boolean {
+  return (
+    receipt.destinationTxs !== undefined && receipt.destinationTxs.length > 0
+  );
+}
+
+/**
+ * The message id of a Canton transfer, read from its update on the participant. With the source
+ * leg (a receipt of initiate has it), the update is read as the sender party, which a token that
+ * acts as the sender may do. Without it (resume has only the transaction id), the Canton core's
+ * parseTransaction reads the update as the parties of CantonPlatformOptions.readAs, else as any
+ * party, which needs a token with the CanReadAsAnyParty right.
+ */
+async function cantonMessageId<N extends Network>(
+  wh: Wormhole<N>,
+  chain: Chain,
+  txid: string,
+  source?: CantonSource
+): Promise<WormholeMessageId> {
+  const fromChain = wh.getChain(chain);
+  if (source) {
+    const ntt = (await fromChain.getProtocol("Ntt", {
+      ntt: source.contracts,
+    })) as unknown as Partial<MessageIdReader>;
+    if (typeof ntt.getMessageId === "function")
+      return ntt.getMessageId(txid, source.sender);
+  }
+  const [msg] = await fromChain.parseTransaction(txid);
+  if (!msg)
+    throw new Error(`No Wormhole message found in Canton update ${txid}`);
+  return msg;
+}
+
+/**
+ * The VAA of a source transaction. For Canton the message id is read from the update on the
+ * participant (see cantonMessageId), not looked up by transaction id on Wormholescan.
+ */
+async function transferVaa<N extends Network>(
+  wh: Wormhole<N>,
+  chain: Chain,
+  txid: string,
+  timeout?: number,
+  cantonSource?: CantonSource
+) {
+  if (!NttRoute.isCanton(chain))
+    return wh.getVaa(txid, "Ntt:WormholeTransfer", timeout);
+  const msg = await cantonMessageId(wh, chain, txid, cantonSource);
+  return wh.getVaa(msg, "Ntt:WormholeTransfer", timeout);
+}
 
 export function nttManualRoute(config: NttRoute.Config) {
   class NttRouteImpl<N extends Network> extends NttManualRoute<N> {
@@ -119,6 +202,13 @@ export class NttManualRoute<N extends Network>
       request.destination.id
     );
 
+    const decimalsError = NttRoute.checkCantonConfigDecimals(
+      request,
+      srcContracts,
+      dstContracts
+    );
+    if (decimalsError) return { valid: false, error: decimalsError, params };
+
     const validatedParams: Vp = {
       amount: params.amount,
       normalizedParams: {
@@ -144,6 +234,12 @@ export class NttManualRoute<N extends Network>
       params.normalizedParams.amount,
       request.destination.decimals
     );
+
+    try {
+      await NttRoute.checkCantonLegs(request, params.normalizedParams);
+    } catch (err) {
+      return { success: false, error: err as Error };
+    }
 
     const result: QR = {
       success: true,
@@ -195,18 +291,49 @@ export class NttManualRoute<N extends Network>
     quote: Q,
     to: ChainAddress
   ): Promise<R> {
-    const { params } = quote;
     const { fromChain } = request;
     const sender = Wormhole.parseAddress(signer.chain(), signer.address());
+
+    // A Canton amount is in units of its manager's decimals; check them again before sending.
+    await NttRoute.checkCantonLegs(request, quote.params.normalizedParams);
+    // A Canton recipient is a party ("<hint>::<namespace>"); the VAA will hold only its hash.
+    const recipient = NttRoute.isCanton(to.chain)
+      ? canonicalAddress(to)
+      : undefined;
+    const params: Vp = {
+      ...quote.params,
+      normalizedParams: {
+        ...quote.params.normalizedParams,
+        ...(recipient !== undefined && recipient.includes("::")
+          ? { recipient }
+          : {}),
+        // A Canton sender is a party; track reads the transfer's update as it.
+        ...(NttRoute.isCanton(fromChain.chain)
+          ? { sender: signer.address() }
+          : {}),
+      },
+    };
 
     const ntt = await fromChain.getProtocol("Ntt", {
       ntt: params.normalizedParams.sourceContracts,
     });
+    // The Canton transfer compares the scale of this amount with the manager it submits against,
+    // and refuses a peer whose manager is not the destination the route selected.
+    const transferOptions = NttRoute.isCanton(fromChain.chain)
+      ? {
+          ...params.normalizedParams.options,
+          tokenDecimals: params.normalizedParams.amount.decimals,
+          recipientManager: toUniversal(
+            to.chain,
+            params.normalizedParams.destinationContracts.manager
+          ),
+        }
+      : params.normalizedParams.options;
     const initXfer = ntt.transfer(
       sender,
       amount.units(params.normalizedParams.amount),
       to,
-      params.normalizedParams.options
+      transferOptions
     );
     const txids = await signSendWait(fromChain, initXfer, signer);
 
@@ -220,21 +347,61 @@ export class NttManualRoute<N extends Network>
   }
 
   async complete(signer: Signer, receipt: R): Promise<R> {
-    if (!isAttested(receipt)) {
-      if (isRedeemed(receipt)) return receipt;
+    const isCantonDestination = NttRoute.isCanton(receipt.to);
+    if (!isAttested(receipt) && !isRedeemed(receipt))
       throw new Error(
         "The source must be finalized in order to complete the transfer"
       );
-    }
+    // Into Canton, a redeemed receipt without the committed redeem has only the flow service's word
+    // (getIsApproved): submit, and the ledger answers.
+    if (
+      isRedeemed(receipt) &&
+      (!isCantonDestination || recordsCommittedRedeem(receipt))
+    )
+      return receipt;
+    const vaa = receipt.attestation.attestation;
 
     const toChain = this.wh.getChain(receipt.to);
     const ntt = await toChain.getProtocol("Ntt", {
       ntt: receipt.params.normalizedParams.destinationContracts,
     });
     const sender = Wormhole.parseAddress(signer.chain(), signer.address());
-    const completeXfer = ntt.redeem([receipt.attestation.attestation], sender);
+    // A Canton redeem needs the recipient party when the signer is not the recipient; the VAA
+    // holds only its hash. Other platforms read the recipient from the VAA.
+    const { recipient } = receipt.params.normalizedParams;
+    if (
+      isCantonDestination &&
+      recipient === undefined &&
+      !NttRoute.cantonPartyAddress(signer.address()).equals(
+        vaa.payload["nttManagerPayload"].payload.recipientAddress
+      )
+    )
+      throw new Error(
+        "the receipt has no Canton recipient party; set it with NttRoute.withCantonRecipient"
+      );
+    const completeXfer = ntt.redeem(
+      [vaa],
+      sender,
+      isCantonDestination && recipient !== undefined ? { recipient } : undefined
+    );
 
-    const txids = await signSendWait(toChain, completeXfer, signer);
+    let txids: TransactionId[];
+    try {
+      txids = await signSendWait(toChain, completeXfer, signer);
+    } catch (rejection) {
+      if (
+        isCantonDestination &&
+        cantonRejectionProvesRedeemed(ntt, rejection, vaa)
+      )
+        return {
+          ...receipt,
+          state: TransferState.DestinationFinalized,
+          finalizedBy: "ledgerRejection",
+        } satisfies CompletedTransferReceipt<NttRoute.ManualAttestationReceipt> & {
+          finalizedBy: NttRoute.DestinationFinalizationEvidence;
+        } as R;
+      throw rejection;
+    }
     return {
       ...receipt,
       state: TransferState.DestinationInitiated,
@@ -243,7 +410,7 @@ export class NttManualRoute<N extends Network>
   }
 
   async resume(tx: TransactionId): Promise<R> {
-    const vaa = await this.wh.getVaa(tx.txid, "Ntt:WormholeTransfer");
+    const vaa = await transferVaa(this.wh, tx.chain, tx.txid);
     if (!vaa) throw new Error("No VAA found for transaction: " + tx.txid);
 
     const msgId: WormholeMessageId = {
@@ -307,13 +474,9 @@ export class NttManualRoute<N extends Network>
               wormhole: whTransceiver,
             },
           },
-          destinationContracts: {
-            token: dstInfo.token,
-            manager: dstInfo.manager,
-            transceiver: {
-              wormhole: dstInfo.transceiver["wormhole"]!,
-            },
-          },
+          // The whole config entry: a Canton destination needs its `canton` settings and
+          // tokenDecimals to build the Ntt client that tracks and redeems the transfer.
+          destinationContracts: dstInfo,
         },
       },
     };
@@ -351,7 +514,16 @@ export class NttManualRoute<N extends Network>
   public override async *track(receipt: R, timeout?: number) {
     if (isSourceInitiated(receipt) || isSourceFinalized(receipt)) {
       const { txid } = receipt.originTxs[receipt.originTxs.length - 1]!;
-      const vaa = await this.wh.getVaa(txid, "Ntt:WormholeTransfer", timeout);
+      const { sourceContracts, sender } = receipt.params.normalizedParams;
+      const vaa = await transferVaa(
+        this.wh,
+        receipt.from,
+        txid,
+        timeout,
+        sender !== undefined
+          ? { contracts: sourceContracts, sender }
+          : undefined
+      );
       if (!vaa) throw new Error("No VAA found for transaction: " + txid);
 
       const msgId: WormholeMessageId = {
@@ -370,6 +542,18 @@ export class NttManualRoute<N extends Network>
       } satisfies AttestedTransferReceipt<NttRoute.ManualAttestationReceipt> as R;
 
       yield receipt;
+    }
+
+    // Into Canton, getIsApproved and getIsExecuted read a ReplayNode blob that the flow service can
+    // forge: the state advances only on the committed redeem that complete records.
+    if (NttRoute.isCanton(receipt.to)) {
+      if (isRedeemed(receipt) && recordsCommittedRedeem(receipt))
+        receipt = {
+          ...receipt,
+          state: TransferState.DestinationFinalized,
+        } satisfies CompletedTransferReceipt<NttRoute.ManualAttestationReceipt> as R;
+      yield receipt;
+      return;
     }
 
     const toChain = this.wh.getChain(receipt.to);
