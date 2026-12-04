@@ -39,13 +39,13 @@ import {
 } from "./config.js";
 import { chainLegIdentity } from "./transfer-route.js";
 import {
+  buildSolanaStatusRpc,
   checkSolanaPeerIsRegistryManager,
   parseSolanaKeypairFileText,
   checkRegistryDecimalsMatchChain,
   checkSolanaKeyFileMode,
   runSolanaRedeemSteps,
   sendSignedSolanaTransaction,
-  type SolanaStatusRpc,
 } from "./solana-pure.js";
 
 registerNttPayloads();
@@ -139,24 +139,6 @@ function buildSolanaNtt(
   );
 }
 
-function statusRpc(connection: Connection): SolanaStatusRpc {
-  return {
-    async getSignatureConfirmationStatus(signature) {
-      const status = (
-        await connection.getSignatureStatus(signature, {
-          searchTransactionHistory: true,
-        })
-      ).value;
-      if (!status) return undefined;
-      return {
-        confirmationStatus: status.confirmationStatus ?? "processed",
-        failed: status.err !== null,
-      };
-    },
-    getFinalizedBlockHeight: () => connection.getBlockHeight("finalized"),
-  };
-}
-
 async function waitFinalized(
   connection: Connection,
   signature: string
@@ -208,7 +190,7 @@ async function driveTransaction(
     const signature = encoding.b58.encode(transaction.signatures[0]);
     console.log(`  ${unsigned.description}: tx ${signature}`);
     await sendSignedSolanaTransaction(
-      statusRpc(connection),
+      buildSolanaStatusRpc(connection),
       signature,
       lastValidBlockHeight,
       () => connection.sendRawTransaction(transaction.serialize())
@@ -236,7 +218,7 @@ async function driveTransaction(
     const signature = encoding.b58.encode(transaction.signature);
     console.log(`  ${unsigned.description}: tx ${signature}`);
     await sendSignedSolanaTransaction(
-      statusRpc(connection),
+      buildSolanaStatusRpc(connection),
       signature,
       lastValidBlockHeight,
       () => connection.sendRawTransaction(transaction.serialize())

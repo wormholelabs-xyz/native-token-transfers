@@ -168,7 +168,11 @@ Limits:
 - The CLI signs a Solana transaction first. It prints the signature, then it sends.
   After the signature, a send error gives "result unknown; do not re-run; check the signature".
   A read error during the wait continues the bounded poll. A poll that ends without an answer gives the same message.
-  The CLI reports "expired, safe to retry" only when a second status read after the block-height limit finds no transaction.
+  A failed status is final only at `finalized`. A failed status at `processed` or `confirmed` continues the poll.
+  At the cap, the "result unknown" message gives the last status and the command `solana confirm -v <signature>`.
+  The CLI reports "expired, safe to retry" only after the finalized block height passes the limit and two polls in a row find no transaction.
+  A present status or a read error starts the count again. A node behind the finalized slot does not count.
+  The CLI never reports "expired" for a signature that it saw in a status read.
   If the sequence read fails after the confirmation, the CLI shows the signature without a sequence.
 - A Canton send prints its transfer nonce. To retry the same transfer, use `--transfer-nonce` with that value.
   The command id is then the same, and the participant rejects a duplicate.
