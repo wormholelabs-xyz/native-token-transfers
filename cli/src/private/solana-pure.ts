@@ -247,3 +247,7 @@ export async function runSolanaRedeemSteps(
   await steps.checkRecipientTokenAccount();
   return steps.driveRedeem(options.dryRun);
 }
+
+export function buildSolanaStatusRpc(_connection: unknown): never {
+  throw new Error("buildSolanaStatusRpc: not implemented");
+}

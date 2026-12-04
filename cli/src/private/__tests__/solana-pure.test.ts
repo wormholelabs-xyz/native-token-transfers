@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import {
   SolanaConfirmationUnknownError,
   SolanaTransactionExpiredError,
+  buildSolanaStatusRpc,
   checkSolanaKeyFileMode,
   checkSolanaPeerIsRegistryManager,
   checkRegistryDecimalsMatchChain,
@@ -10,6 +11,9 @@ import {
   parseSolanaKeypairFileText,
   runSolanaRedeemSteps,
   waitForSolanaConfirmation,
+  type SolanaFinalizedPosition,
+  type SolanaSignatureStatusRead,
+  type SolanaStatusConnection,
   type SolanaStatusRpc,
 } from "../solana-pure.js";
 import { parseHex32 } from "../types.js";
@@ -42,253 +46,380 @@ describe("parseSolanaKeypairFileText", () => {
   });
 });
 
+const FINALIZED_SLOT = 500;
+const CURRENT_CONTEXT_SLOT = 600;
+const STALE_CONTEXT_SLOT = 400;
+
+type ScriptedStatusRead =
+  | "absent"
+  | "absentFromStaleNode"
+  | "throw"
+  | { commitment: "processed" | "confirmed" | "finalized"; failed: boolean };
+
+const processedFailed = { commitment: "processed", failed: true } as const;
+const processedSucceeded = { commitment: "processed", failed: false } as const;
+const confirmedFailed = { commitment: "confirmed", failed: true } as const;
+const confirmedSucceeded = { commitment: "confirmed", failed: false } as const;
+const finalizedFailed = { commitment: "finalized", failed: true } as const;
+const finalizedSucceeded = { commitment: "finalized", failed: false } as const;
+
+/** Each list is read in call order; the last entry repeats. */
 function fakeStatusRpc(script: {
-  statuses: (string | null | "throw" | "failed")[];
-  finalizedBlockHeights: (number | "throw")[];
-}): SolanaStatusRpc {
-  let statusCallCount = 0;
-  let heightCallCount = 0;
-  return {
-    async getSignatureConfirmationStatus() {
-      const status =
-        script.statuses[Math.min(statusCallCount, script.statuses.length - 1)];
-      statusCallCount++;
-      if (status === "throw") throw new Error("status read failed");
-      if (status === "failed")
-        return { confirmationStatus: "confirmed", failed: true };
-      return status === null
-        ? undefined
-        : { confirmationStatus: status, failed: false };
-    },
-    async getFinalizedBlockHeight() {
-      const height =
-        script.finalizedBlockHeights[
-          Math.min(heightCallCount, script.finalizedBlockHeights.length - 1)
-        ];
-      heightCallCount++;
-      if (height === "throw") throw new Error("height read failed");
-      return height;
-    },
+  statuses: readonly ScriptedStatusRead[];
+  finalizedBlockHeights: readonly (number | "throw")[];
+}) {
+  let statusReadCount = 0;
+  let finalizedReadCount = 0;
+  function nextStatusRead(): SolanaSignatureStatusRead {
+    const scripted =
+      script.statuses[Math.min(statusReadCount, script.statuses.length - 1)];
+    statusReadCount++;
+    if (scripted === "throw") throw new Error("status read failed");
+    if (scripted === "absent")
+      return { contextSlot: CURRENT_CONTEXT_SLOT, status: undefined };
+    if (scripted === "absentFromStaleNode")
+      return { contextSlot: STALE_CONTEXT_SLOT, status: undefined };
+    return { contextSlot: CURRENT_CONTEXT_SLOT, status: scripted };
+  }
+  function nextFinalizedPosition(): SolanaFinalizedPosition {
+    const blockHeight =
+      script.finalizedBlockHeights[
+        Math.min(finalizedReadCount, script.finalizedBlockHeights.length - 1)
+      ];
+    finalizedReadCount++;
+    if (blockHeight === "throw") throw new Error("height read failed");
+    return { blockHeight, slot: FINALIZED_SLOT };
+  }
+  const rpc: SolanaStatusRpc = {
+    readSignatureStatus: async () => nextStatusRead(),
+    readFinalizedPosition: async () => nextFinalizedPosition(),
   };
+  Object.assign(rpc, {
+    async getSignatureConfirmationStatus() {
+      const status = nextStatusRead().status;
+      return (
+        status && {
+          confirmationStatus: status.commitment,
+          failed: status.failed,
+        }
+      );
+    },
+    getFinalizedBlockHeight: async () => nextFinalizedPosition().blockHeight,
+  });
+  return { rpc, statusReadCount: () => statusReadCount };
 }
 
 const noSleep = async () => {};
+const LAST_VALID_BLOCK_HEIGHT = 200;
+const BELOW_LIMIT = 100;
+const PAST_LIMIT = 201;
 
-describe("waitForSolanaConfirmation", () => {
-  test("confirms", async () => {
-    await expect(
-      waitForSolanaConfirmation(
-        fakeStatusRpc({
-          statuses: [null, "confirmed"],
-          finalizedBlockHeights: [100],
-        }),
-        "sig",
-        200,
-        {
-          pollIntervalMs: 1,
-          wallClockCapMs: 10_000,
-          sleep: noSleep,
-        }
-      )
-    ).resolves.toBeUndefined();
-  });
+async function pollOutcome(
+  rpc: SolanaStatusRpc,
+  signature: string,
+  wallClockCapMs = 10_000
+): Promise<{ outcome: "confirmed" } | { outcome: "error"; error: Error }> {
+  try {
+    await waitForSolanaConfirmation(rpc, signature, LAST_VALID_BLOCK_HEIGHT, {
+      pollIntervalMs: 1,
+      wallClockCapMs,
+      sleep: noSleep,
+    });
+    return { outcome: "confirmed" };
+  } catch (err) {
+    return { outcome: "error", error: err as Error };
+  }
+}
 
-  test("block height passes the limit: expired, safe to retry", async () => {
-    await expect(
-      waitForSolanaConfirmation(
-        fakeStatusRpc({ statuses: [null], finalizedBlockHeights: [100, 201] }),
-        "sig",
-        200,
-        {
-          pollIntervalMs: 1,
-          wallClockCapMs: 10_000,
-          sleep: noSleep,
-        }
-      )
-    ).rejects.toBeInstanceOf(SolanaTransactionExpiredError);
-  });
+type ExpectedPollOutcome =
+  | "confirmed"
+  | "failedOnChain"
+  | "unknown"
+  | "expired";
 
-  test("wall-clock cap first: unknown", async () => {
-    await expect(
-      waitForSolanaConfirmation(
-        fakeStatusRpc({ statuses: [null], finalizedBlockHeights: [100] }),
-        "sig",
-        200,
-        {
-          pollIntervalMs: 1,
-          wallClockCapMs: 0,
-          sleep: noSleep,
-        }
-      )
-    ).rejects.toBeInstanceOf(SolanaConfirmationUnknownError);
-  });
-});
+function expectPollOutcome(
+  result: Awaited<ReturnType<typeof pollOutcome>>,
+  expected: ExpectedPollOutcome,
+  signature: string
+) {
+  if (expected === "confirmed") {
+    expect(result.outcome).toBe("confirmed");
+    return;
+  }
+  expect(result.outcome).toBe("error");
+  if (result.outcome !== "error") return;
+  const { error } = result;
+  if (expected === "failedOnChain") {
+    expect(error).not.toBeInstanceOf(SolanaConfirmationUnknownError);
+    expect(error).not.toBeInstanceOf(SolanaTransactionExpiredError);
+    expect(error.message).toBe(`${signature} failed on chain`);
+  }
+  if (expected === "unknown") {
+    expect(error).toBeInstanceOf(SolanaConfirmationUnknownError);
+    expect(error).not.toBeInstanceOf(SolanaTransactionExpiredError);
+    expect(error.message).not.toContain("safe to retry");
+    expect(error.message).toContain("do not re-run");
+    expect(error.message).toContain(signature);
+  }
+  if (expected === "expired") {
+    expect(error).toBeInstanceOf(SolanaTransactionExpiredError);
+    expect(error.message).toContain("safe to retry");
+  }
+}
 
-describe("waitForSolanaConfirmation recheck after the height limit", () => {
+describe("waitForSolanaConfirmation: a failure is final only at finalized", () => {
   test.each([
     [
-      "stale status, recheck finds it confirmed: confirmed",
-      [null, "confirmed"],
-      "resolves",
+      "processed failed, then confirmed succeeded: confirmed",
+      [processedFailed, confirmedSucceeded],
+      "confirmed",
     ],
-    ["recheck finds it processed: unknown", [null, "processed"], "unknown"],
-    ["recheck finds nothing: expired", [null, null], "expired"],
-  ] as const)("%s", async (_caseName, statuses, expectedOutcome) => {
-    const waiting = waitForSolanaConfirmation(
-      fakeStatusRpc({ statuses: [...statuses], finalizedBlockHeights: [201] }),
-      "sig",
-      200,
-      { pollIntervalMs: 1, wallClockCapMs: 10_000, sleep: noSleep }
-    );
-    if (expectedOutcome === "resolves")
-      await expect(waiting).resolves.toBeUndefined();
-    if (expectedOutcome === "unknown")
-      await expect(waiting).rejects.toBeInstanceOf(
-        SolanaConfirmationUnknownError
-      );
-    if (expectedOutcome === "expired")
-      await expect(waiting).rejects.toBeInstanceOf(
-        SolanaTransactionExpiredError
-      );
-  });
-});
-
-describe("waitForSolanaConfirmation keeps an earlier observation of the signature", () => {
-  // Status reads per poll: one below the limit, two (read and recheck) past it.
-  test.each([
     [
-      "present, then absent on the recheck past the limit: unknown",
-      { statuses: ["processed", null], finalizedBlockHeights: [201] },
+      "confirmed failed, then finalized succeeded: confirmed",
+      [confirmedFailed, finalizedSucceeded],
+      "confirmed",
+    ],
+    ["confirmed failed in every poll: unknown", [confirmedFailed], "unknown"],
+    [
+      "processed failed in every poll (a null commitment reads as processed): unknown",
+      [processedFailed],
       "unknown",
     ],
+    ["finalized failed: failed on chain", [finalizedFailed], "failedOnChain"],
     [
-      "absent in every poll, limit passed in poll 3: expired",
-      {
-        statuses: [null, null, null, null],
-        finalizedBlockHeights: [100, 100, 201],
-      },
-      "expired",
-    ],
-    [
-      "present in poll 1, absent in poll 3 past the limit: unknown",
-      {
-        statuses: ["processed", null, null, null],
-        finalizedBlockHeights: [100, 100, 201],
-      },
-      "unknown",
-    ],
-    [
-      "present, height read throws, absent past the limit: unknown",
-      {
-        statuses: ["processed", null, null],
-        finalizedBlockHeights: ["throw", 201],
-      },
-      "unknown",
-    ],
-    [
-      "failed: failed on chain",
-      { statuses: [null, "failed"], finalizedBlockHeights: [201] },
+      "confirmed failed, then finalized failed: failed on chain",
+      [confirmedFailed, finalizedFailed],
       "failedOnChain",
     ],
+    ["confirmed succeeded: confirmed", [confirmedSucceeded], "confirmed"],
+    ["finalized succeeded: confirmed", [finalizedSucceeded], "confirmed"],
     [
-      "confirmed on the recheck: confirmed",
-      { statuses: ["processed", "confirmed"], finalizedBlockHeights: [201] },
-      "resolves",
+      "absent, then confirmed succeeded: confirmed",
+      ["absent", confirmedSucceeded],
+      "confirmed",
     ],
-  ] as const)("%s", async (_caseName, script, expectedOutcome) => {
-    const waiting = waitForSolanaConfirmation(
-      fakeStatusRpc({
-        statuses: [...script.statuses],
-        finalizedBlockHeights: [...script.finalizedBlockHeights],
-      }),
-      "sig-observed",
-      200,
-      { pollIntervalMs: 1, wallClockCapMs: 10_000, sleep: noSleep }
-    );
-    if (expectedOutcome === "resolves") {
-      await expect(waiting).resolves.toBeUndefined();
-      return;
-    }
-    const error = await waiting.then(
-      () => undefined,
-      (err: Error) => err
-    );
-    expect(error).toBeInstanceOf(Error);
-    if (expectedOutcome === "unknown") {
-      expect(error).toBeInstanceOf(SolanaConfirmationUnknownError);
-      expect(error).not.toBeInstanceOf(SolanaTransactionExpiredError);
-      expect(error!.message).not.toContain("safe to retry");
-      expect(error!.message).toContain("do not re-run");
-    }
-    if (expectedOutcome === "expired") {
-      expect(error).toBeInstanceOf(SolanaTransactionExpiredError);
-      expect(error!.message).toContain("safe to retry");
-    }
-    if (expectedOutcome === "failedOnChain") {
-      expect(error).not.toBeInstanceOf(SolanaConfirmationUnknownError);
-      expect(error).not.toBeInstanceOf(SolanaTransactionExpiredError);
-      expect(error!.message).toBe("sig-observed failed on chain");
-    }
+    [
+      "processed succeeded in every poll: unknown",
+      [processedSucceeded],
+      "unknown",
+    ],
+  ] as const)("%s", async (_caseName, statuses, expected) => {
+    const { rpc } = fakeStatusRpc({
+      statuses,
+      finalizedBlockHeights: [BELOW_LIMIT],
+    });
+    expectPollOutcome(await pollOutcome(rpc, "sig", 20), expected, "sig");
   });
+
+  test.each([
+    [confirmedFailed, "failed at confirmed, not finalized"],
+    [processedFailed, "failed at processed, not finalized"],
+    [processedSucceeded, "succeeded at processed, not finalized"],
+  ] as const)(
+    "unknown at the cap names the last status %o and the manual check",
+    async (status, expectedStatusText) => {
+      const { rpc } = fakeStatusRpc({
+        statuses: [status],
+        finalizedBlockHeights: [BELOW_LIMIT],
+      });
+      const result = await pollOutcome(rpc, "sig-cap", 20);
+      expectPollOutcome(result, "unknown", "sig-cap");
+      if (result.outcome !== "error") return;
+      expect(result.error.message).toContain(expectedStatusText);
+      expect(result.error.message).toContain("solana confirm -v sig-cap");
+    }
+  );
+});
+
+describe("waitForSolanaConfirmation: expired needs two absent polls in a row past the limit", () => {
+  test.each([
+    [
+      "absent in two polls past the limit: expired after 2 status reads",
+      { statuses: ["absent"], finalizedBlockHeights: [PAST_LIMIT] },
+      10_000,
+      "expired",
+      2,
+    ],
+    [
+      "absent, status read error, absent, then confirmed: the error resets the count",
+      {
+        statuses: ["absent", "throw", "absent", confirmedSucceeded],
+        finalizedBlockHeights: [PAST_LIMIT],
+      },
+      10_000,
+      "confirmed",
+      4,
+    ],
+    [
+      "absent, height read error, absent, then confirmed: the error resets the count",
+      {
+        statuses: ["absent", "absent", "absent", confirmedSucceeded],
+        finalizedBlockHeights: [PAST_LIMIT, "throw", PAST_LIMIT],
+      },
+      10_000,
+      "confirmed",
+      4,
+    ],
+    [
+      "absent, status read error, absent, absent: expired after 4 status reads",
+      {
+        statuses: ["absent", "throw", "absent", "absent"],
+        finalizedBlockHeights: [PAST_LIMIT],
+      },
+      10_000,
+      "expired",
+      4,
+    ],
+    [
+      "absent below the limit, then absent past the limit once, then confirmed: confirmed",
+      {
+        statuses: ["absent", "absent", confirmedSucceeded],
+        finalizedBlockHeights: [BELOW_LIMIT, PAST_LIMIT],
+      },
+      10_000,
+      "confirmed",
+      3,
+    ],
+    [
+      "absent below the limit, then absent in two polls past the limit: expired",
+      {
+        statuses: ["absent"],
+        finalizedBlockHeights: [BELOW_LIMIT, PAST_LIMIT],
+      },
+      10_000,
+      "expired",
+      3,
+    ],
+    [
+      "absent past the limit, processed, absent, then confirmed: a present status resets the count",
+      {
+        statuses: ["absent", processedSucceeded, "absent", confirmedSucceeded],
+        finalizedBlockHeights: [PAST_LIMIT],
+      },
+      10_000,
+      "confirmed",
+      4,
+    ],
+    [
+      "absent from a node behind the finalized slot in every poll: unknown",
+      {
+        statuses: ["absentFromStaleNode"],
+        finalizedBlockHeights: [PAST_LIMIT],
+      },
+      20,
+      "unknown",
+      undefined,
+    ],
+    [
+      "absent, absent from a node behind the finalized slot, absent, then confirmed: confirmed",
+      {
+        statuses: [
+          "absent",
+          "absentFromStaleNode",
+          "absent",
+          confirmedSucceeded,
+        ],
+        finalizedBlockHeights: [PAST_LIMIT],
+      },
+      10_000,
+      "confirmed",
+      4,
+    ],
+    [
+      "cap reached after one absent poll past the limit: unknown",
+      { statuses: ["absent"], finalizedBlockHeights: [PAST_LIMIT] },
+      0,
+      "unknown",
+      1,
+    ],
+    [
+      "observed at processed, then absent past the limit: unknown, never expired",
+      {
+        statuses: [processedSucceeded, "absent"],
+        finalizedBlockHeights: [PAST_LIMIT],
+      },
+      10_000,
+      "unknown",
+      undefined,
+    ],
+    [
+      "observed failed at processed, then absent past the limit: unknown, never expired",
+      {
+        statuses: [processedFailed, "absent"],
+        finalizedBlockHeights: [PAST_LIMIT],
+      },
+      10_000,
+      "unknown",
+      undefined,
+    ],
+  ] as const)(
+    "%s",
+    async (
+      _caseName,
+      script,
+      wallClockCapMs,
+      expected,
+      expectedStatusReadCount
+    ) => {
+      const { rpc, statusReadCount } = fakeStatusRpc(script);
+      expectPollOutcome(
+        await pollOutcome(rpc, "sig-absent", wallClockCapMs),
+        expected,
+        "sig-absent"
+      );
+      if (expectedStatusReadCount !== undefined)
+        expect(statusReadCount()).toBe(expectedStatusReadCount);
+    }
+  );
 });
 
 describe("waitForSolanaConfirmation read errors", () => {
   test.each([
     [
       "status read throws, then confirmed: confirmed",
-      { statuses: ["throw", "confirmed"], finalizedBlockHeights: [100] },
-      "resolves",
+      {
+        statuses: ["throw", confirmedSucceeded],
+        finalizedBlockHeights: [BELOW_LIMIT],
+      },
+      "confirmed",
     ],
     [
       "height read throws, then confirmed: confirmed",
-      { statuses: [null, "confirmed"], finalizedBlockHeights: ["throw", 100] },
-      "resolves",
+      {
+        statuses: ["absent", confirmedSucceeded],
+        finalizedBlockHeights: ["throw", BELOW_LIMIT],
+      },
+      "confirmed",
     ],
     [
       "status read always throws: unknown",
-      { statuses: ["throw"], finalizedBlockHeights: [100] },
+      { statuses: ["throw"], finalizedBlockHeights: [BELOW_LIMIT] },
       "unknown",
     ],
     [
       "height read always throws: unknown",
-      { statuses: [null], finalizedBlockHeights: ["throw"] },
+      { statuses: ["absent"], finalizedBlockHeights: ["throw"] },
       "unknown",
     ],
-    [
-      "recheck after the limit throws: unknown",
-      { statuses: [null, "throw"], finalizedBlockHeights: [201] },
-      "unknown",
-    ],
-  ] as const)("%s", async (_caseName, script, expectedOutcome) => {
-    const waiting = waitForSolanaConfirmation(
-      fakeStatusRpc({
-        statuses: [...script.statuses],
-        finalizedBlockHeights: [...script.finalizedBlockHeights],
-      }),
-      "sig-777",
-      200,
-      { pollIntervalMs: 1, wallClockCapMs: 20, sleep: noSleep }
-    );
-    if (expectedOutcome === "resolves") {
-      await expect(waiting).resolves.toBeUndefined();
-      return;
-    }
-    await expect(waiting).rejects.toBeInstanceOf(
-      SolanaConfirmationUnknownError
-    );
-    await waiting.catch((err: Error) => {
-      expect(err.message).toContain("sig-777");
-      expect(err.message).toContain("do not re-run; check the signature");
-    });
+  ] as const)("%s", async (_caseName, script, expected) => {
+    const { rpc } = fakeStatusRpc(script);
+    const result = await pollOutcome(rpc, "sig-777", 20);
+    expectPollOutcome(result, expected, "sig-777");
+    if (result.outcome === "error")
+      expect(result.error.message).toContain("last read error");
   });
 });
 
 describe("sendSignedSolanaTransaction", () => {
   test("a send error after signing is unknown and names the signature", async () => {
+    const { rpc, statusReadCount } = fakeStatusRpc({
+      statuses: ["absent"],
+      finalizedBlockHeights: [BELOW_LIMIT],
+    });
     const sending = sendSignedSolanaTransaction(
-      fakeStatusRpc({ statuses: [null], finalizedBlockHeights: [100] }),
+      rpc,
       "sig-123",
-      200,
+      LAST_VALID_BLOCK_HEIGHT,
       async () => {
         throw new Error("socket hang up");
       },
@@ -300,6 +431,122 @@ describe("sendSignedSolanaTransaction", () => {
     await sending.catch((err: Error) =>
       expect(err.message).toContain("sig-123")
     );
+    expect(statusReadCount()).toBe(0);
+  });
+});
+
+describe("buildSolanaStatusRpc", () => {
+  function fakeStatusConnection(script: {
+    signatureStatus: {
+      confirmationStatus?: string | null;
+      err: unknown;
+    } | null;
+    contextSlot: number;
+    epochInfo: { absoluteSlot: number; blockHeight?: number };
+  }) {
+    const calls: { method: string; argument: unknown }[] = [];
+    const connection: SolanaStatusConnection = {
+      async getSignatureStatus(signature, config) {
+        calls.push({
+          method: "getSignatureStatus",
+          argument: { signature, config },
+        });
+        return {
+          context: { slot: script.contextSlot },
+          value: script.signatureStatus as any,
+        };
+      },
+      async getEpochInfo(commitment) {
+        calls.push({ method: "getEpochInfo", argument: commitment });
+        return script.epochInfo;
+      },
+    };
+    return { connection, calls };
+  }
+
+  test("the finalized position read passes finalized and returns height and slot", async () => {
+    const { connection, calls } = fakeStatusConnection({
+      signatureStatus: null,
+      contextSlot: 1,
+      epochInfo: { absoluteSlot: 900, blockHeight: 850 },
+    });
+    expect(
+      await buildSolanaStatusRpc(connection).readFinalizedPosition()
+    ).toEqual({
+      blockHeight: 850,
+      slot: 900,
+    });
+    expect(calls).toEqual([{ method: "getEpochInfo", argument: "finalized" }]);
+  });
+
+  test("a finalized position read without a block height throws", async () => {
+    const { connection } = fakeStatusConnection({
+      signatureStatus: null,
+      contextSlot: 1,
+      epochInfo: { absoluteSlot: 900 },
+    });
+    await expect(
+      buildSolanaStatusRpc(connection).readFinalizedPosition()
+    ).rejects.toThrow(/block height/);
+  });
+
+  test.each([
+    ["absent", null, { contextSlot: 77, status: undefined }],
+    [
+      "null commitment with an error reads as processed and failed",
+      { confirmationStatus: null, err: { InstructionError: [0, "Custom"] } },
+      { contextSlot: 77, status: { commitment: "processed", failed: true } },
+    ],
+    [
+      "missing commitment reads as processed",
+      { err: null },
+      { contextSlot: 77, status: { commitment: "processed", failed: false } },
+    ],
+    [
+      "confirmed with an error",
+      {
+        confirmationStatus: "confirmed",
+        err: { InstructionError: [0, "Custom"] },
+      },
+      { contextSlot: 77, status: { commitment: "confirmed", failed: true } },
+    ],
+    [
+      "finalized without an error",
+      { confirmationStatus: "finalized", err: null },
+      { contextSlot: 77, status: { commitment: "finalized", failed: false } },
+    ],
+  ] as const)(
+    "status read: %s",
+    async (_caseName, signatureStatus, expected) => {
+      const { connection, calls } = fakeStatusConnection({
+        signatureStatus,
+        contextSlot: 77,
+        epochInfo: { absoluteSlot: 1, blockHeight: 1 },
+      });
+      expect(
+        await buildSolanaStatusRpc(connection).readSignatureStatus("sig")
+      ).toEqual(expected);
+      expect(calls).toEqual([
+        {
+          method: "getSignatureStatus",
+          argument: {
+            signature: "sig",
+            config: { searchTransactionHistory: true },
+          },
+        },
+      ]);
+    }
+  );
+
+  test("an unknown commitment text throws", async () => {
+    const { connection } = fakeStatusConnection({
+      signatureStatus: { confirmationStatus: "rooted", err: null },
+      contextSlot: 77,
+      epochInfo: { absoluteSlot: 1, blockHeight: 1 },
+    });
+    await expect(
+      buildSolanaStatusRpc(connection).readSignatureStatus("sig")
+    ).rejects.toThrow(/rooted/);
   });
 });
 
