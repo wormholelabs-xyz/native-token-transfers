@@ -344,3 +344,8 @@ export async function runSolanaRedeemSteps(
   await steps.checkRecipientTokenAccount();
   return steps.driveRedeem(options.dryRun);
 }
+
+export class SolanaTransactionFailedError extends Error {}
+export function highestObservedSlotOfSolanaOutcomeError(_error: Error): never {
+  throw new Error("not implemented");
+}

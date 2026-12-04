@@ -5,6 +5,8 @@ import { validateRegistry, requireDeployment } from "../config.js";
 import {
   TransferBroadcastUnconfirmedError,
   evmSendWithSigner,
+  readEvmInboundViews,
+  type EthereumCallResult,
   type EthereumReceiptSummary,
   type EthereumSigner,
   type EthereumTransactionRequest,
@@ -282,5 +284,117 @@ describe("evmSendWithSigner", () => {
       await evmSendWithSigner(signer, sendParameters, { dryRun: true })
     ).toBeUndefined();
     expect(broadcasts.length).toBe(0);
+  });
+});
+
+describe("readEvmInboundViews", () => {
+  const inboundManagerAbi = new Interface([
+    "function isMessageApproved(bytes32) view returns (bool)",
+    "function isMessageExecuted(bytes32) view returns (bool)",
+    "function getInboundQueuedTransfer(bytes32) view returns (tuple(uint72 amount, uint64 txTimestamp, address recipient))",
+    "function rateLimitDuration() view returns (uint64)",
+  ]);
+  const NOT_IMPLEMENTED_REVERT_DATA = id("NotImplemented()").slice(0, 10);
+  const DIGEST = parseHex32("ab".repeat(32));
+  const READ_BLOCK = 1234n;
+
+  function fakeViewSigner(script: {
+    approved: boolean;
+    executed: boolean;
+    queue:
+      | { kind: "revert"; revertData: string }
+      | { kind: "entry"; txTimestampSeconds: bigint };
+    rateLimitDurationSeconds: bigint;
+  }) {
+    const calls: { selector: string; blockNumber: bigint }[] = [];
+    const signer = {
+      async callAtBlock(
+        request: EthereumTransactionRequest,
+        blockNumber: bigint
+      ): Promise<EthereumCallResult> {
+        const selector = request.data.slice(0, 10);
+        calls.push({ selector, blockNumber });
+        expect(request.to).toBe(ethereum.manager);
+        const fn = inboundManagerAbi.getFunction(selector)!;
+        if (fn.name === "isMessageApproved")
+          return {
+            kind: "returned",
+            returnData: inboundManagerAbi.encodeFunctionResult(fn, [
+              script.approved,
+            ]),
+          };
+        if (fn.name === "isMessageExecuted")
+          return {
+            kind: "returned",
+            returnData: inboundManagerAbi.encodeFunctionResult(fn, [
+              script.executed,
+            ]),
+          };
+        if (fn.name === "rateLimitDuration")
+          return {
+            kind: "returned",
+            returnData: inboundManagerAbi.encodeFunctionResult(fn, [
+              script.rateLimitDurationSeconds,
+            ]),
+          };
+        if (script.queue.kind === "revert")
+          return { kind: "reverted", revertData: script.queue.revertData };
+        return {
+          kind: "returned",
+          returnData: inboundManagerAbi.encodeFunctionResult(fn, [
+            [5n, script.queue.txTimestampSeconds, SENDER],
+          ]),
+        };
+      },
+    } as unknown as EthereumSigner;
+    return { signer, calls };
+  }
+
+  test.each([
+    [
+      "NotImplemented revert: no queue",
+      { kind: "revert", revertData: NOT_IMPLEMENTED_REVERT_DATA },
+      { kind: "NoQueue" },
+    ],
+    [
+      "zero txTimestamp: empty queue",
+      { kind: "entry", txTimestampSeconds: 0n },
+      { kind: "Empty" },
+    ],
+    [
+      "queued entry",
+      { kind: "entry", txTimestampSeconds: 1_700_000_000n },
+      {
+        kind: "Queued",
+        txTimestampSeconds: 1_700_000_000n,
+        rateLimitDurationSeconds: 86_400n,
+      },
+    ],
+  ] as const)("%s", async (_caseName, queue, expectedQueue) => {
+    const { signer, calls } = fakeViewSigner({
+      approved: true,
+      executed: true,
+      queue,
+      rateLimitDurationSeconds: 86_400n,
+    });
+    expect(
+      await readEvmInboundViews(signer, ethereum.manager, DIGEST, READ_BLOCK)
+    ).toEqual({ approved: true, executed: true, queue: expectedQueue });
+    for (const call of calls) expect(call.blockNumber).toBe(READ_BLOCK);
+  });
+
+  test.each([
+    ["another revert", "0x08c379a0"],
+    ["an empty revert", "0x"],
+  ])("%s on the queue view throws", async (_caseName, revertData) => {
+    const { signer } = fakeViewSigner({
+      approved: true,
+      executed: true,
+      queue: { kind: "revert", revertData },
+      rateLimitDurationSeconds: 86_400n,
+    });
+    await expect(
+      readEvmInboundViews(signer, ethereum.manager, DIGEST, READ_BLOCK)
+    ).rejects.toThrow(/getInboundQueuedTransfer reverted/);
   });
 });

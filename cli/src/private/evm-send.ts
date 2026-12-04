@@ -424,3 +424,8 @@ export async function evmRedeemWithSigner(
   );
   return { txHash: receipt.hash };
 }
+
+export type EthereumCallResult = unknown;
+export function readEvmInboundViews(..._args: unknown[]): never {
+  throw new Error("not implemented");
+}
