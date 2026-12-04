@@ -581,7 +581,11 @@ export async function solanaRelease(
       readStateBeforeSubmit: () =>
         readSolanaInboundTransferState(connection, ntt, attestation, undefined),
       readManagerIsPaused: async () => (await ntt.getConfig()).paused,
-      async submitRelease(dryRun) {
+      async submitRelease(dryRun, releaseAction) {
+        if (releaseAction.kind !== "ReleaseQueuedTransfer")
+          throw new Error(
+            `Solana releases only a queued transfer; got ${releaseAction.kind}`
+          );
         await checkRecipientTokenAccountExists(connection, ntt, attestation);
         const config = await ntt.getConfig();
         const nttMessage = attestation.payload.nttManagerPayload;

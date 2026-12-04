@@ -362,8 +362,7 @@ async function runRedeem(redeemArguments: RedeemArguments): Promise<void> {
         network: registry.network,
         manager: ethereum.manager,
         transceiver: ethereum.transceiver,
-        vaaBytes: parsedVaa.bytes,
-        managerMessageDigest: parsedVaa.managerMessageDigest,
+        parsedVaa,
       },
       options
     );
@@ -435,7 +434,7 @@ async function runRelease(releaseArguments: ReleaseArguments): Promise<void> {
       {
         network: registry.network,
         manager: ethereum.manager,
-        managerMessageDigest: parsedVaa.managerMessageDigest,
+        parsedVaa,
       },
       options
     );

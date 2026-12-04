@@ -47,6 +47,8 @@ export interface ParsedTransferVaa {
   recipientManager: Hex32;
   /** keccak256(emitter chain u16 || NttManagerMessage): TransceiverStructs.nttManagerMessageDigest and the Solana inbox item seed. */
   managerMessageDigest: ManagerMessageDigestHex32;
+  /** NttManagerMessage fields, the executeMsg argument. */
+  managerMessage: { id: Hex32; sender: Hex32; payload: Uint8Array };
   recipientAddress: Hex32;
   recipientChainId: WormholeChainId;
   trimmedAmount: { amount: bigint; decimals: number };
@@ -148,8 +150,8 @@ function parseNttTransferPayload(
   transceiverMessage.checkFullyConsumed();
 
   const managerMessage = new ByteReader(managerPayload, "NttManagerMessage");
-  managerMessage.take(32); // id
-  managerMessage.take(32); // sender
+  const managerMessageId = hex32FromBytes(managerMessage.take(32));
+  const managerMessageSender = hex32FromBytes(managerMessage.take(32));
   const transferPayload = managerMessage.take(managerMessage.u16());
   managerMessage.checkFullyConsumed();
 
@@ -176,6 +178,11 @@ function parseNttTransferPayload(
       emitterChainId,
       managerPayload
     ),
+    managerMessage: {
+      id: managerMessageId,
+      sender: managerMessageSender,
+      payload: transferPayload,
+    },
     recipientAddress,
     recipientChainId,
     trimmedAmount: { amount, decimals },

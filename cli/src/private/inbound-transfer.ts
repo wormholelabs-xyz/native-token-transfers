@@ -9,15 +9,22 @@ import {
   type ManagerMessageDigestHex32,
 } from "./types.js";
 
+/** How a permissionless call pays a releasable transfer. */
+export type InboundReleaseAction =
+  /** Solana release_inbound, EVM completeInboundQueuedTransfer. */
+  | { kind: "ReleaseQueuedTransfer"; releaseTimestampSeconds: bigint }
+  /** EVM executeMsg: approved after the threshold fell below the attestation count. */
+  | { kind: "ExecuteApprovedMessage" };
+
 export type InboundTransferState =
   | { kind: "NotReceived" }
   | { kind: "NotApproved" }
   | { kind: "QueuedUntil"; releaseTimestampSeconds: bigint }
-  | { kind: "ReleasableNow"; releaseTimestampSeconds: bigint }
+  | { kind: "ReleasableNow"; releaseAction: InboundReleaseAction }
   | { kind: "Released" };
 
-/** The manager executed the message; a redeem only queues or pays before this point. */
-export function isInboundTransferExecuted(
+/** A redeem has no effect from this state on; release or wait. */
+export function isInboundTransferPastRedeem(
   state: InboundTransferState
 ): boolean {
   return (
@@ -42,7 +49,9 @@ export function describeInboundTransferState(
     case "QueuedUntil":
       return `queued by the inbound rate limit until ${formatUnixSeconds(state.releaseTimestampSeconds)}`;
     case "ReleasableNow":
-      return `queued by the inbound rate limit; releasable since ${formatUnixSeconds(state.releaseTimestampSeconds)}`;
+      return state.releaseAction.kind === "ReleaseQueuedTransfer"
+        ? `queued by the inbound rate limit; releasable since ${formatUnixSeconds(state.releaseAction.releaseTimestampSeconds)}`
+        : "approved, not executed; releasable now through executeMsg";
     case "Released":
       return "released: the recipient has the tokens";
   }
@@ -101,7 +110,13 @@ export function classifySolanaInboxReleaseStatus(
   const { releaseTimestampSeconds } = releaseStatus;
   return releaseTimestampSeconds > clusterUnixTimestampSeconds
     ? { kind: "QueuedUntil", releaseTimestampSeconds }
-    : { kind: "ReleasableNow", releaseTimestampSeconds };
+    : {
+        kind: "ReleasableNow",
+        releaseAction: {
+          kind: "ReleaseQueuedTransfer",
+          releaseTimestampSeconds,
+        },
+      };
 }
 
 // Clock sysvar: slot u64, epoch_start_timestamp i64, epoch u64, leader_schedule_epoch u64, unix_timestamp i64.
@@ -140,6 +155,8 @@ export type EvmInboundQueue =
     };
 
 export interface EvmInboundViews {
+  /** messageAttestations: transceivers that attested, at any threshold. */
+  attestationCount: number;
   approved: boolean;
   executed: boolean;
   queue: EvmInboundQueue;
@@ -148,6 +165,8 @@ export interface EvmInboundViews {
 /**
  * isMessageExecuted is true for a queued transfer too (ManagerBase._replayProtect runs before the
  * rate limit). completeInboundQueuedTransfer releases when block.timestamp - txTimestamp >= duration.
+ * attestationReceived executes on approval, so approved and not executed means the threshold fell
+ * after the attestations; executeMsg executes it.
  */
 export function classifyEvmInboundViews(
   views: EvmInboundViews,
@@ -158,7 +177,14 @@ export function classifyEvmInboundViews(
       throw new Error(
         "the manager queue holds this transfer, but the message is not executed"
       );
-    return views.approved ? { kind: "NotApproved" } : { kind: "NotReceived" };
+    if (views.approved)
+      return {
+        kind: "ReleasableNow",
+        releaseAction: { kind: "ExecuteApprovedMessage" },
+      };
+    return views.attestationCount > 0
+      ? { kind: "NotApproved" }
+      : { kind: "NotReceived" };
   }
   if (views.queue.kind !== "Queued") return { kind: "Released" };
   if (views.queue.rateLimitDurationSeconds <= 0n)
@@ -168,7 +194,13 @@ export function classifyEvmInboundViews(
   const releaseTimestampSeconds =
     views.queue.txTimestampSeconds + views.queue.rateLimitDurationSeconds;
   return blockTimestampSeconds >= releaseTimestampSeconds
-    ? { kind: "ReleasableNow", releaseTimestampSeconds }
+    ? {
+        kind: "ReleasableNow",
+        releaseAction: {
+          kind: "ReleaseQueuedTransfer",
+          releaseTimestampSeconds,
+        },
+      }
     : { kind: "QueuedUntil", releaseTimestampSeconds };
 }
 
@@ -192,7 +224,7 @@ export function checkEvmReceiptLogsAgreeWithState(
   manager: EvmAddress,
   digest: ManagerMessageDigestHex32,
   state: InboundTransferState,
-  options: { requireRedeemedLog: boolean }
+  options: { requireRedeemedLogForReleasedState: boolean }
 ): void {
   let queuedLogFound = false;
   let redeemedLogFound = false;
@@ -223,7 +255,11 @@ export function checkEvmReceiptLogsAgreeWithState(
     throw new Error(
       "the receipt has both InboundTransferQueued and TransferRedeemed for this digest"
     );
-  if (options.requireRedeemedLog && !redeemedLogFound)
+  if (
+    options.requireRedeemedLogForReleasedState &&
+    state.kind === "Released" &&
+    !redeemedLogFound
+  )
     throw new Error(
       `the receipt has no TransferRedeemed log from manager ${manager} for digest 0x${digest}`
     );
@@ -284,14 +320,14 @@ export async function runInboundRedeem(
   options: { dryRun: boolean }
 ): Promise<InboundFlowResult> {
   const stateBefore = await steps.readStateBeforeSubmit();
-  if (isInboundTransferExecuted(stateBefore))
+  if (isInboundTransferPastRedeem(stateBefore))
     return { kind: "nothingSubmitted", state: stateBefore };
   let submission: InboundSubmission | undefined;
   try {
     submission = await steps.submitRedeem(options.dryRun);
   } catch (submitError) {
     const stateAfter = await readStateAfterSubmitError(steps, submitError);
-    if (!isInboundTransferExecuted(stateAfter)) throw submitError;
+    if (!isInboundTransferPastRedeem(stateAfter)) throw submitError;
     return {
       kind: "submitError",
       submitErrorText: (submitError as Error).message,
@@ -315,7 +351,10 @@ export interface InboundReleaseSteps {
   readStateBeforeSubmit(): Promise<InboundTransferState>;
   readManagerIsPaused(): Promise<boolean>;
   /** Resolves undefined in a dry run. Rejects when the outcome is not a confirmed success. */
-  submitRelease(dryRun: boolean): Promise<InboundSubmission | undefined>;
+  submitRelease(
+    dryRun: boolean,
+    releaseAction: InboundReleaseAction
+  ): Promise<InboundSubmission | undefined>;
   /** Reads at or after the submitted transaction. */
   readStateAfterSubmit(): Promise<InboundTransferState>;
 }
@@ -335,7 +374,10 @@ export async function runInboundRelease(
     throw new Error("the manager is paused; nothing submitted");
   let submission: InboundSubmission | undefined;
   try {
-    submission = await steps.submitRelease(options.dryRun);
+    submission = await steps.submitRelease(
+      options.dryRun,
+      stateBefore.releaseAction
+    );
   } catch (submitError) {
     const stateAfter = await readStateAfterSubmitError(steps, submitError);
     if (stateAfter.kind !== "Released") throw submitError;

@@ -360,7 +360,7 @@ describe("checkEvmReceiptLogsAgreeWithState", () => {
   ] as const)("accepts: %s", (_caseName, logs, state) => {
     expect(() =>
       checkEvmReceiptLogsAgreeWithState(logs, manager, digest, state, {
-        requireRedeemedLog: false,
+        requireRedeemedLogForReleasedState: false,
       })
     ).not.toThrow();
   });
@@ -405,7 +405,7 @@ describe("checkEvmReceiptLogsAgreeWithState", () => {
   ] as const)("rejects: %s", (_caseName, logs, state, message) => {
     expect(() =>
       checkEvmReceiptLogsAgreeWithState(logs, manager, digest, state, {
-        requireRedeemedLog: false,
+        requireRedeemedLogForReleasedState: false,
       })
     ).toThrow(message);
   });
@@ -413,7 +413,7 @@ describe("checkEvmReceiptLogsAgreeWithState", () => {
   test("a release receipt with a released state needs the TransferRedeemed log", () => {
     expect(() =>
       checkEvmReceiptLogsAgreeWithState([], manager, digest, released, {
-        requireRedeemedLog: true,
+        requireRedeemedLogForReleasedState: true,
       })
     ).toThrow(/TransferRedeemed/);
     // The release flow reports a state that is not released; the log check accepts it.
@@ -423,7 +423,7 @@ describe("checkEvmReceiptLogsAgreeWithState", () => {
         manager,
         digest,
         queuedUntil,
-        { requireRedeemedLog: true }
+        { requireRedeemedLogForReleasedState: true }
       )
     ).not.toThrow();
     expect(() =>
@@ -432,7 +432,7 @@ describe("checkEvmReceiptLogsAgreeWithState", () => {
         manager,
         digest,
         released,
-        { requireRedeemedLog: true }
+        { requireRedeemedLogForReleasedState: true }
       )
     ).not.toThrow();
   });

@@ -132,15 +132,17 @@ builds the one `Transfer`, `Release` or `Mint` command, and its local-party sign
 On Ethereum and on Solana, a confirmed redeem transaction does not always pay the recipient.
 The inbound rate limit can queue the transfer. Thus the CLI reads the transfer state before it submits and after each outcome.
 
-| State            | Solana inbox item                | Ethereum manager views                      |
-| ---------------- | -------------------------------- | ------------------------------------------- |
-| not received     | No account                       | `isMessageApproved` is false                |
-| not approved     | `NotApproved`                    | Approved, `isMessageExecuted` is false      |
-| queued until `t` | `ReleaseAfter(t)`, `t` later     | Executed, queue `txTimestamp` is not 0      |
-| releasable now   | `ReleaseAfter(t)`, `t` not later | Executed, queued, block time at or past `t` |
-| released         | `Released`                       | Executed, empty queue                       |
+| State            | Solana inbox item                | Ethereum manager views                                                    |
+| ---------------- | -------------------------------- | ------------------------------------------------------------------------- |
+| not received     | No account                       | `messageAttestations` is 0                                                |
+| not approved     | `NotApproved`                    | 1 or more attestations, below the threshold                               |
+| queued until `t` | `ReleaseAfter(t)`, `t` later     | Executed, queue `txTimestamp` is not 0                                    |
+| releasable now   | `ReleaseAfter(t)`, `t` not later | Executed, queued, block time at or past `t`; or approved and not executed |
+| released         | `Released`                       | Executed, empty queue                                                     |
 
 - On Ethereum, `t` is `txTimestamp + rateLimitDuration()`. A manager without rate limits reverts with `NotImplemented` on the queue view. The CLI reads this revert as an empty queue.
+- On Ethereum, an approved message that is not executed occurs after the threshold decreases. `release` then calls `executeMsg`.
+- On Ethereum, after a reverted or unconfirmed transaction, the CLI reads the state at a block at or after the revert block. When it has no revert block, it uses the block that it read before the submit.
 - On Ethereum, the CLI also checks the receipt logs of the manager against the views. The digest of each log must equal the digest of the VAA message. A difference stops the command.
 - A redeem submits nothing when the state shows a queued, releasable or released transfer.
 - On Solana, the state read after a transaction waits for the slot of that transaction.
