@@ -59,7 +59,6 @@ import type {
 } from "./anchor.js";
 import {
   NttAnchorError,
-  checkAdminTransferProposal,
   checkManagerContract,
   flowCoreState,
   flowDisclosures,
@@ -95,7 +94,6 @@ import type {
 } from "./flowSource.js";
 import { HttpNttFlowSource, NttFlowServiceError } from "./flowSource.js";
 import type {
-  AdminTransferProposalView,
   NttManagerView,
   NttPeerView,
   NttTokenConfig,
@@ -107,6 +105,7 @@ import {
   NTT_TEMPLATES,
   acceptAdminTransferArgument,
   proposeAdminTransferArgument,
+  retractAdminTransferArgument,
   decodeNttManager,
   decodeTransferResult,
   mintArgument,
@@ -166,12 +165,6 @@ export interface CantonNttOptions {
 export interface OwnNttManager {
   manager: NttManagerView;
   /** The contract, as a command exercises it */
-  contract: DisclosedContract;
-}
-
-/** An AdminTransferProposal read from a party's own active contract set */
-export interface OwnAdminTransferProposal {
-  proposal: AdminTransferProposalView;
   contract: DisclosedContract;
 }
 
@@ -1239,10 +1232,11 @@ export class CantonNtt<N extends Network, C extends CantonChains>
 
   /**
    * First half of the two-step admin transfer: the current admin (payer, else options.adminParty) exercises
-   * ProposeAdminTransfer, which creates an AdminTransferProposal at the manager's configEpoch. Nothing changes
-   * until the new admin accepts with acceptOwnership. A proposal to guardianGovernance is the custody opt-in; it
-   * completes only with AcceptAdminTransferByVaa. The proposal stays until accepted or retracted, and goes stale
-   * with any peer, factory or admin change.
+   * ProposeAdminTransfer, which sets the manager's pendingAdmin to `newOwner`. Nothing else changes until the new
+   * admin accepts with acceptOwnership. A transfer to guardianGovernance is the custody opt-in; it completes only
+   * with AcceptAdminTransferByVaa. One transfer is pending at a time; retractAdminTransfer clears it, and so does
+   * every configEpoch bump (peer, factory, admin or pause change).
+   * The choice consumes the manager: a client that holds its contract id reads it again.
    */
   async *setOwner(
     newOwner: AccountAddress<C>,
@@ -1262,6 +1256,12 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       if (newAdmin === manager.nttCustody)
         throw new Error(
           `The custody party ${newAdmin} cannot hold the admin role`
+        );
+      if (manager.pendingAdmin !== undefined)
+        throw new Error(
+          manager.pendingAdmin === newAdmin
+            ? `An admin transfer of NttManager ${this.managerAddress} to ${newAdmin} is already pending. Nothing has been submitted`
+            : `An admin transfer of NttManager ${this.managerAddress} to ${manager.pendingAdmin} is pending; retract it first with retractAdminTransfer. Nothing has been submitted`
         );
       const command: CantonCommand = {
         ExerciseCommand: {
@@ -1288,28 +1288,34 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * The AdminTransferProposals to `newAdmin` for the configured manager, from its own view (it
-   * is their observer). Each passes checkAdminTransferProposal.
+   * The admin (payer, else options.adminParty) withdraws the pending admin transfer: RetractAdminTransfer clears
+   * pendingAdmin and keeps configEpoch. Refuses a manager with none pending. Consumes the manager, as setOwner.
    */
-  async ownAdminTransferProposals(
-    newAdmin: string
-  ): Promise<OwnAdminTransferProposal[]> {
-    const proposals: OwnAdminTransferProposal[] = [];
-    for (const contract of await this.ownContracts(
-      newAdmin,
-      NTT_TEMPLATES.AdminTransferProposal,
-      "AdminTransferProposal"
-    )) {
-      const proposal = checkAdminTransferProposal(contract, this.nttPackageIds);
-      if (
-        proposal.managerAddress === this.managerAddress &&
-        proposal.newAdmin === newAdmin &&
-        proposal.guardianGovernance === this.guardianGovernance
-      )
-        proposals.push({ proposal, contract });
-    }
-    return proposals.sort((left, right) =>
-      left.contract.contractId < right.contract.contractId ? -1 : 1
+  async *retractAdminTransfer(
+    payer?: AccountAddress<C>
+  ): AsyncGenerator<CantonUnsignedTransaction<N, C>> {
+    const admin = this.adminPartyOf(payer, "retractAdminTransfer");
+    const build = async (): Promise<CantonCommandEnvelope> => {
+      const { manager, contract } = await this.adminManager(
+        admin,
+        "retract an admin transfer"
+      );
+      if (manager.pendingAdmin === undefined)
+        throw new Error(
+          `NttManager ${this.managerAddress} has no pending admin transfer to retract. Nothing has been submitted`
+        );
+      return this.exerciseEnvelope(
+        contract,
+        NTT_CHOICES.RetractAdminTransfer,
+        retractAdminTransferArgument(),
+        admin,
+        []
+      );
+    };
+    yield this.unsignedTransaction(
+      await build(),
+      "CantonNtt.retractAdminTransfer",
+      build
     );
   }
 
@@ -1317,8 +1323,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     newAdmin: string,
     vettedFactory: string
   ): Promise<CantonCommandEnvelope> {
-    const proposals = await this.ownAdminTransferProposals(newAdmin);
-    // the acceptor is not yet a manager stakeholder; the anchored transfer flow serves it
+    // the pending admin observes the manager, not the LockedLedger; the anchored transfer flow serves both
     // custodian is not pinned (config may name the custodianship taken over); the custodian relation is checked
     const { reserveCustodian: _reserveCustodian, ...policy } =
       this.anchorPolicy();
@@ -1329,21 +1334,11 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       policy
     );
     const { manager } = flow;
-    const byCurrentAdmin = proposals.filter(
-      ({ proposal }) => proposal.admin === manager.admin
-    );
-    if (byCurrentAdmin.length === 0)
+    if (manager.pendingAdmin !== newAdmin)
       throw new Error(
-        proposals.length === 0
-          ? `${newAdmin} sees no AdminTransferProposal for NttManager ${this.managerAddress}; its admin ${manager.admin} creates one with setOwner. Nothing has been submitted`
-          : `The AdminTransferProposals ${newAdmin} sees for NttManager ${this.managerAddress} are from ${[...new Set(proposals.map(({ proposal }) => proposal.admin))].join(", ")}, not from its admin ${manager.admin}; they are stale. Nothing has been submitted`
-      );
-    const current = byCurrentAdmin.filter(
-      ({ proposal }) => proposal.configEpoch === manager.configEpoch
-    );
-    if (current.length === 0)
-      throw new Error(
-        `The AdminTransferProposals ${newAdmin} sees for NttManager ${this.managerAddress} are from configEpoch ${[...new Set(byCurrentAdmin.map(({ proposal }) => proposal.configEpoch))].join(", ")}, not from its current configEpoch ${manager.configEpoch}; they are stale. Its admin ${manager.admin} proposes again with setOwner. Nothing has been submitted`
+        manager.pendingAdmin === undefined
+          ? `NttManager ${this.managerAddress} has no pending admin transfer, so its pendingAdmin is not ${newAdmin}; its admin ${manager.admin} proposes one with setOwner. Nothing has been submitted`
+          : `The pendingAdmin of NttManager ${this.managerAddress} is ${manager.pendingAdmin}, not ${newAdmin}. Nothing has been submitted`
       );
     if (newAdmin === manager.nttCustody)
       throw new Error(
@@ -1364,12 +1359,11 @@ export class CantonNtt<N extends Network, C extends CantonChains>
           `the LockedLedger holds ${ledger.balance} (10^-10 units). Accepting moves it from the custody pot to the new custodian, which needs the pot, the committed factory and the new custodian's preapproval; this client does not build that transfer yet`
         );
     }
-    const proposal = current[0]!;
     return this.exerciseEnvelope(
-      proposal.contract,
+      flow.roles.get(FLOW_ROLES.NttManager)!,
       NTT_CHOICES.AcceptAdminTransfer,
       acceptAdminTransferArgument({
-        managerCid: roleContractId(flow, FLOW_ROLES.NttManager),
+        newAdmin,
         ...(ledgerCid !== undefined ? { ledgerCid } : {}),
         vettedFactory: manager.factory,
       }),
@@ -1379,10 +1373,11 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * Second half of the two-step admin transfer: `newOwner` accepts the standing AdminTransferProposal, signing
-   * as itself. The new admin names the committed factory it vetted by contract id; the command is refused when
-   * the manager commits another. Lock/unlock: the reserve custodian follows the admin; a ledger holding a balance
-   * is refused. The proposal is read from the new admin's view, manager and ledger from the anchored transfer flow.
+   * Second half of the two-step admin transfer: `newOwner` exercises AcceptAdminTransfer on the manager, signing
+   * as itself; the manager's pendingAdmin must be `newOwner`. The new admin names the committed factory it vetted
+   * by contract id; the command is refused when the manager commits another. Lock/unlock: the reserve custodian
+   * follows the admin; a ledger holding a balance is refused. Manager and ledger come from the anchored transfer
+   * flow.
    */
   async *acceptOwnership(
     newOwner: AccountAddress<C>,

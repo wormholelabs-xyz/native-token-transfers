@@ -16,6 +16,7 @@ import {
   decodeText,
   encodeBytes,
   encodeContractId,
+  encodeDecimal,
   encodeInt,
   encodeParty,
   lfType,
@@ -29,7 +30,6 @@ export const NTT_TEMPLATES = {
   NttManager: "Wormhole.Ntt.Manager:NttManager",
   LockedLedger: "Wormhole.Ntt.Ledger:LockedLedger",
   DepositPreapproval: "Wormhole.Ntt.Deposit:DepositPreapproval",
-  AdminTransferProposal: "Wormhole.Ntt.Manager:AdminTransferProposal",
 } as const;
 
 /** "<module>:<entity>" of the token-cip0056 templates the flows serve */
@@ -45,7 +45,7 @@ export const FLOW_CORE_TEMPLATES = {
   ReplayNode: "Wormhole.Core.Replay:ReplayNode",
 } as const;
 
-/** Choices this client exercises: on NttManager, and AcceptAdminTransfer on AdminTransferProposal */
+/** NttManager choices this client exercises */
 export const NTT_CHOICES = {
   Transfer: "Transfer",
   Release: "Release",
@@ -53,6 +53,7 @@ export const NTT_CHOICES = {
   SetPaused: "SetPaused",
   SetPeer: "SetPeer",
   ProposeAdminTransfer: "ProposeAdminTransfer",
+  RetractAdminTransfer: "RetractAdminTransfer",
   AcceptAdminTransfer: "AcceptAdminTransfer",
 } as const;
 
@@ -123,6 +124,7 @@ export const NTT_MANAGER_LAYOUT: LfType = lfType.record("NttManager", [
   ],
   ["paused", lfType.bool],
   ["configEpoch", lfType.int64],
+  ["pendingAdmin", lfType.optional(lfType.party)],
 ]);
 
 /** Wormhole.Ntt.Ledger.LockedLedger */
@@ -134,18 +136,6 @@ export const LOCKED_LEDGER_LAYOUT: LfType = lfType.record("LockedLedger", [
   ["custodyHoldingCids", lfType.list(lfType.contractId)],
   ["lastConsolidatedAt", lfType.optional(lfType.timestamp)],
 ]);
-
-/** Wormhole.Ntt.Manager.AdminTransferProposal */
-export const ADMIN_TRANSFER_PROPOSAL_LAYOUT: LfType = lfType.record(
-  "AdminTransferProposal",
-  [
-    ["admin", lfType.party],
-    ["guardianGovernance", lfType.party],
-    ["newAdmin", lfType.party],
-    ["managerAddress", lfType.bytes("NttManagerAddress")],
-    ["configEpoch", lfType.int64],
-  ]
-);
 
 // Payload decoders. Each accepts the JSON Ledger API form, whether a source served it or
 // createArgumentToJson read it from a blob.
@@ -227,8 +217,10 @@ export interface NttManagerView {
     contractId: string;
   };
   paused: boolean;
-  /** Bumped by every peer, factory and admin change; standing authorizations pin it */
+  /** Bumped by every configuration change (peer, factory, admin, pause); standing authorizations pin it */
   configEpoch: bigint;
+  /** The party a proposed admin transfer names; cleared by accept, retract and every configEpoch bump */
+  pendingAdmin: string | undefined;
 }
 
 /**
@@ -355,7 +347,21 @@ export function decodeNttManager(json: unknown): NttManagerView {
       0n,
       2n ** 63n - 1n
     ),
+    pendingAdmin: decodePendingAdmin(manager["pendingAdmin"]),
   };
+}
+
+/**
+ * NttManager.pendingAdmin (Optional Party): null is None. An absent field is None too, as for a blob, where
+ * normalization drops a trailing None.
+ */
+function decodePendingAdmin(json: unknown): string | undefined {
+  if (json === null || json === undefined) return undefined;
+  try {
+    return decodeParty(json);
+  } catch (err) {
+    throw new Error(`NttManager.pendingAdmin: ${(err as Error).message}`);
+  }
 }
 
 /** The LockedLedger fields this client reads */
@@ -391,41 +397,6 @@ export function decodeLockedLedger(json: unknown): LockedLedgerView {
     ),
     balance: holdingAmountRaw(balance, DAML_DECIMAL_SCALE),
     custodyHoldingCids: trackedJson.map((cid) => decodeContractId(cid)),
-  };
-}
-
-/** The AdminTransferProposal fields */
-export interface AdminTransferProposalView {
-  /** The proposing (then current) admin; a signatory with guardianGovernance */
-  admin: string;
-  guardianGovernance: string;
-  newAdmin: string;
-  /** Lowercase hex */
-  managerAddress: string;
-  /** The manager's configEpoch at proposal time */
-  configEpoch: bigint;
-}
-
-/** Decodes an AdminTransferProposal create argument (JSON Ledger API form) */
-export function decodeAdminTransferProposal(
-  json: unknown
-): AdminTransferProposalView {
-  const proposal = objectOf(json, "AdminTransferProposal");
-  return {
-    admin: decodeParty(proposal["admin"]),
-    guardianGovernance: decodeParty(proposal["guardianGovernance"]),
-    newAdmin: decodeParty(proposal["newAdmin"]),
-    managerAddress: hex32(
-      proposal["managerAddress"],
-      "NttManagerAddress",
-      "AdminTransferProposal.managerAddress"
-    ),
-    configEpoch: intInRange(
-      proposal["configEpoch"],
-      "AdminTransferProposal.configEpoch",
-      0n,
-      2n ** 63n - 1n
-    ),
   };
 }
 
@@ -606,6 +577,22 @@ export interface TransferArgumentInput {
   expectedRecipientManagerAddress: string;
 }
 
+/** The largest whole number a Daml Decimal (Numeric 10: 38 digits, 10 after the point) holds */
+const DAML_DECIMAL_WHOLE_NUMBER_MAX = 10n ** 28n - 1n;
+
+/**
+ * A whole number as a Daml Decimal (Numeric 10) in JSON Ledger API form: its decimal digits, no fraction.
+ * Throws for a value a Decimal cannot hold (more than 28 integer digits).
+ */
+export function encodeWholeNumberDecimal(value: bigint, what: string): string {
+  if (value < 0n) throw new Error(`${what} must not be negative, got ${value}`);
+  if (value > DAML_DECIMAL_WHOLE_NUMBER_MAX)
+    throw new Error(
+      `${what} ${value} does not fit a Daml Decimal (at most 28 integer digits)`
+    );
+  return encodeDecimal(value.toString());
+}
+
 /** NttManager.Transfer at fee 0 */
 export function transferArgument(input: TransferArgumentInput): DamlJson {
   if (
@@ -627,7 +614,7 @@ export function transferArgument(input: TransferArgumentInput): DamlJson {
       "UniversalAddress",
       input.recipientAddress
     ) as unknown as DamlJson,
-    rawAmount: encodeInt(input.rawAmount),
+    rawAmount: encodeWholeNumberDecimal(input.rawAmount, "rawAmount"),
     nonce: encodeInt(input.nonce),
     consistencyLevel: encodeInt(input.consistencyLevel),
     inputHoldingCids: input.inputHoldingCids.map((cid) =>
@@ -744,25 +731,31 @@ export function setPeerArgument(input: SetPeerArgumentInput): DamlJson {
   };
 }
 
-/** NttManager.ProposeAdminTransfer; the manager stamps its own configEpoch */
+/** NttManager.ProposeAdminTransfer: sets pendingAdmin and consumes the manager */
 export function proposeAdminTransferArgument(newAdmin: string): DamlJson {
   return { newAdmin: encodeParty(newAdmin) };
 }
 
+/** NttManager.RetractAdminTransfer: clears pendingAdmin and consumes the manager */
+export function retractAdminTransferArgument(): DamlJson {
+  return {};
+}
+
 export interface AcceptAdminTransferArgumentInput {
-  managerCid: string;
+  /** The manager's pendingAdmin; the controller of the choice */
+  newAdmin: string;
   /** The deployment's LockedLedger; lock/unlock only */
   ledgerCid?: string;
   /** The committed factory the new admin vetted; it must equal the manager's */
   vettedFactory: NttManagerView["factory"];
 }
 
-/** AdminTransferProposal.AcceptAdminTransfer, with no balance to move (empty extraArgs) */
+/** NttManager.AcceptAdminTransfer, with no balance to move (empty extraArgs) */
 export function acceptAdminTransferArgument(
   input: AcceptAdminTransferArgumentInput
 ): DamlJson {
   return {
-    managerCid: encodeContractId(input.managerCid),
+    newAdmin: encodeParty(input.newAdmin),
     ledgerCid:
       input.ledgerCid === undefined ? null : encodeContractId(input.ledgerCid),
     vettedFactory: {

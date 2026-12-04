@@ -14,6 +14,7 @@ import {
   parseFlowResponse,
   parseManagersResponse,
 } from "../src/index.js";
+import { withNttManagerPendingAdmin } from "./fixtures/blobRewrite.js";
 import { SANDBOX } from "./fixtures/sandbox.js";
 
 export interface MockReply {
@@ -61,6 +62,20 @@ export function mockFetch(routes: Record<string, MockReply[]>): {
 
 export const SETUP = SANDBOX.setup;
 export const MANAGERS = parseManagersResponse(SANDBOX.managers);
+
+/**
+ * The ntt package the sandbox fixtures were recorded under, read from a recorded NttManager. The fixtures
+ * predate ntt 0.11.0: until they are recorded again, it is not NTT_PACKAGE_ID, and tests over them pin it.
+ */
+export const RECORDED_NTT_PACKAGE_ID = (() => {
+  const manager = (
+    SANDBOX.burnTransfer.flow as {
+      disclosures: Array<{ role: string; templateId: string }>;
+    }
+  ).disclosures.find((entry) => entry.role === "NttManager");
+  if (!manager) throw new Error("no NttManager in the recorded burn transfer");
+  return manager.templateId.split(":")[0]!;
+})();
 
 export type DeploymentName = "burning" | "locking" | "owned";
 
@@ -128,7 +143,14 @@ export function nttOf(
     "Devnet",
     "Canton",
     ledger,
-    contractsOf(deployment, options.canton, options.overrides),
+    contractsOf(
+      deployment,
+      {
+        nttPackageIds: { current: RECORDED_NTT_PACKAGE_ID },
+        ...options.canton,
+      },
+      options.overrides
+    ),
     {
       flowSource: options.flowSource ?? recordedFlowSource(),
       rebuildDelayMs: 0,
@@ -200,4 +222,29 @@ export function activeContractsOf(
       },
     },
   }));
+}
+
+/**
+ * A recorded flow body whose NttManager has pendingAdmin = Some(pendingAdmin), in its blob and in the served
+ * createArgument; the flow must have been recorded with pendingAdmin None.
+ */
+export function withPendingAdmin(flow: unknown, pendingAdmin: string): unknown {
+  const changed = copy(flow) as {
+    disclosures: Array<{
+      role: string;
+      createdEventBlob: string;
+      createArgument?: Record<string, unknown>;
+    }>;
+  };
+  const manager = changed.disclosures.find(
+    (entry) => entry.role === "NttManager"
+  );
+  if (!manager) throw new Error("no NttManager in the recorded flow");
+  manager.createdEventBlob = withNttManagerPendingAdmin(
+    manager.createdEventBlob,
+    pendingAdmin
+  );
+  if (manager.createArgument !== undefined)
+    manager.createArgument = { ...manager.createArgument, pendingAdmin };
+  return changed;
 }
