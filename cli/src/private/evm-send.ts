@@ -783,6 +783,26 @@ export async function evmRedeemWithSigner(
   );
 }
 
+/** Another caller can execute the message between the state read and the send. */
+async function checkEvmMessageNotExecutedBeforeSend(
+  signer: EthereumSigner,
+  manager: EvmAddress,
+  digest: ManagerMessageDigestHex32
+): Promise<void> {
+  const latestBlock = await signer.readBlock("latest");
+  const [executed] = await readManagerViewAtBlock(
+    signer,
+    manager,
+    "isMessageExecuted",
+    [`0x${digest}`],
+    latestBlock.number
+  );
+  if (executed)
+    throw new Error(
+      `message 0x${digest} already executed at block ${latestBlock.number}; nothing submitted`
+    );
+}
+
 function buildEvmReleaseRequest(
   manager: EvmAddress,
   parsedVaa: ParsedTransferVaa,
@@ -865,6 +885,12 @@ export async function evmReleaseWithSigner(
           await simulate(signer, request, description);
           return undefined;
         }
+        if (releaseAction.kind === "ExecuteApprovedMessage")
+          await checkEvmMessageNotExecutedBeforeSend(
+            signer,
+            parameters.manager,
+            digest
+          );
         return broadcastAndRecord(signer, request, description, submitRecord);
       },
       readStateAfterSubmit: () =>

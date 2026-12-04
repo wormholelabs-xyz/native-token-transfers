@@ -142,6 +142,9 @@ The inbound rate limit can queue the transfer. Thus the CLI reads the transfer s
 
 - On Ethereum, `t` is `txTimestamp + rateLimitDuration()`. A manager without rate limits reverts with `NotImplemented` on the queue view. The CLI reads this revert as an empty queue.
 - On Ethereum, an approved message that is not executed occurs after the threshold decreases. `release` then calls `executeMsg`.
+- Before `executeMsg`, the CLI reads `isMessageExecuted` again. When another caller executed the message first, the CLI submits nothing and shows the state.
+- When another caller wins the race after the send, `executeMsg` emits `MessageAlreadyExecuted` and does not revert. The CLI then shows the state from the views.
+- The inbound rate limit can queue a transfer that `executeMsg` executes. The CLI then shows the queued state and the next `release` command.
 - On Ethereum, after a reverted or unconfirmed transaction, the CLI reads the state at a block at or after the revert block. When it has no revert block, it uses the block that it read before the submit.
 - On Ethereum, the CLI also checks the receipt logs of the manager against the views. The digest of each log must equal the digest of the VAA message. A difference stops the command.
 - A redeem submits nothing when the state shows a queued, releasable or released transfer.

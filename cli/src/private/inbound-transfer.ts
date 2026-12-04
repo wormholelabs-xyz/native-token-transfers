@@ -206,6 +206,9 @@ export function classifyEvmInboundViews(
 
 const INBOUND_TRANSFER_QUEUED_TOPIC = id("InboundTransferQueued(bytes32)");
 const TRANSFER_REDEEMED_TOPIC = id("TransferRedeemed(bytes32)");
+const MESSAGE_ALREADY_EXECUTED_TOPIC = id(
+  "MessageAlreadyExecuted(bytes32,bytes32)"
+);
 const BYTES32_ABI_DATA_HEX_LENGTH = 2 + 64;
 
 export interface EvmLogSummary {
@@ -217,7 +220,9 @@ export interface EvmLogSummary {
 /**
  * Second check of the view state. Only manager logs count. InboundTransferQueued(bytes32 digest)
  * has the digest in data (IRateLimiterEvents.sol); TransferRedeemed(bytes32 indexed digest) has it
- * in topics[1] (INttManager.sol).
+ * in topics[1] (INttManager.sol). MessageAlreadyExecuted(bytes32 indexed sourceNttManager,
+ * bytes32 indexed msgHash) has it in topics[2] (IManagerBase.sol): an executeMsg that lost a race
+ * confirms with it, and the views give the state.
  */
 export function checkEvmReceiptLogsAgreeWithState(
   logs: readonly EvmLogSummary[],
@@ -228,6 +233,7 @@ export function checkEvmReceiptLogsAgreeWithState(
 ): void {
   let queuedLogFound = false;
   let redeemedLogFound = false;
+  let alreadyExecutedLogFound = false;
   for (const log of logs) {
     if (log.address.toLowerCase() !== manager.toLowerCase()) continue;
     const topic = log.topics[0]?.toLowerCase();
@@ -250,7 +256,18 @@ export function checkEvmReceiptLogsAgreeWithState(
       checkLogDigest("TransferRedeemed", logDigest, digest);
       redeemedLogFound = true;
     }
+    if (topic === MESSAGE_ALREADY_EXECUTED_TOPIC) {
+      const logDigest = log.topics[2];
+      if (logDigest === undefined)
+        throw new Error("MessageAlreadyExecuted log has no digest topic");
+      checkLogDigest("MessageAlreadyExecuted", logDigest, digest);
+      alreadyExecutedLogFound = true;
+    }
   }
+  if (alreadyExecutedLogFound && (queuedLogFound || redeemedLogFound))
+    throw new Error(
+      "the receipt has MessageAlreadyExecuted and an execution log for this digest"
+    );
   if (queuedLogFound && redeemedLogFound)
     throw new Error(
       "the receipt has both InboundTransferQueued and TransferRedeemed for this digest"
@@ -258,7 +275,8 @@ export function checkEvmReceiptLogsAgreeWithState(
   if (
     options.requireRedeemedLogForReleasedState &&
     state.kind === "Released" &&
-    !redeemedLogFound
+    !redeemedLogFound &&
+    !alreadyExecutedLogFound
   )
     throw new Error(
       `the receipt has no TransferRedeemed log from manager ${manager} for digest 0x${digest}`
@@ -359,7 +377,24 @@ export interface InboundReleaseSteps {
   readStateAfterSubmit(): Promise<InboundTransferState>;
 }
 
-/** Submits only for ReleasableNow on an unpaused manager; the result must be Released. */
+/**
+ * Results that end a release. executeMsg can meet the inbound rate limit, so it also ends on a
+ * queued transfer; the next step is a queued-transfer release.
+ */
+function isAcceptedReleaseResult(
+  releaseAction: InboundReleaseAction,
+  state: InboundTransferState
+): boolean {
+  if (state.kind === "Released") return true;
+  if (releaseAction.kind !== "ExecuteApprovedMessage") return false;
+  if (state.kind === "QueuedUntil") return true;
+  return (
+    state.kind === "ReleasableNow" &&
+    state.releaseAction.kind === "ReleaseQueuedTransfer"
+  );
+}
+
+/** Submits only for ReleasableNow on an unpaused manager; see isAcceptedReleaseResult. */
 export async function runInboundRelease(
   steps: InboundReleaseSteps,
   options: { dryRun: boolean }
@@ -380,7 +415,8 @@ export async function runInboundRelease(
     );
   } catch (submitError) {
     const stateAfter = await readStateAfterSubmitError(steps, submitError);
-    if (stateAfter.kind !== "Released") throw submitError;
+    if (!isAcceptedReleaseResult(stateBefore.releaseAction, stateAfter))
+      throw submitError;
     return {
       kind: "submitError",
       submitErrorText: (submitError as Error).message,
@@ -389,7 +425,7 @@ export async function runInboundRelease(
   }
   if (submission === undefined) return { kind: "dryRun", state: stateBefore };
   const stateAfter = await readStateAfterConfirmedSubmit(steps, submission);
-  if (stateAfter.kind !== "Released")
+  if (!isAcceptedReleaseResult(stateBefore.releaseAction, stateAfter))
     throw new Error(
       `release ${submission.transactionId} confirmed, but the transfer is not released: ${describeInboundTransferState(stateAfter)}`
     );
