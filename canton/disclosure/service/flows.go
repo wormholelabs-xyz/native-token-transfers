@@ -547,23 +547,35 @@ func findPreapproval(entries []decodedEntry[daPreapproval], owner partyID, instr
 
 // findAdminTransferProposal mirrors AcceptAdminTransferByVaa's four proposal asserts: admin,
 // newAdmin == guardianGovernance, managerAddress and configEpoch. Zero matches goes to the
-// "missing" list; two or more is a 500.
+// "missing" list. Of two or more, the lowest contract id is chosen, so the admin cannot block
+// the flow with a second proposal. An empty or repeated contract id is a 500.
 func findAdminTransferProposal(entries []decodedEntry[daAdminTransferProposal], manager daNttManager) (decodedEntry[daAdminTransferProposal], bool, error) {
-	match, matchCount := matchOne(entries, func(entry decodedEntry[daAdminTransferProposal]) bool {
-		return entry.value.Admin == manager.Admin &&
+	var lowest decodedEntry[daAdminTransferProposal]
+	matchedContractIDs := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		matchesManager := entry.value.Admin == manager.Admin &&
 			entry.value.NewAdmin == manager.GuardianGovernance &&
 			entry.value.ManagerAddress == manager.ManagerAddress &&
 			entry.value.ConfigEpoch != "" &&
 			entry.value.ConfigEpoch == manager.ConfigEpoch
-	})
-	switch {
-	case matchCount == 0:
-		return decodedEntry[daAdminTransferProposal]{}, false, nil
-	case matchCount > 1:
-		return decodedEntry[daAdminTransferProposal]{}, false, newFlowError(http.StatusInternalServerError, "%d AdminTransferProposal contracts found for managerAddress %s, expected at most 1", matchCount, manager.ManagerAddress)
-	default:
-		return match, true, nil
+		if !matchesManager {
+			continue
+		}
+		if entry.entry.ContractID == "" {
+			return decodedEntry[daAdminTransferProposal]{}, false, newFlowError(http.StatusInternalServerError, "AdminTransferProposal with an empty contract id for managerAddress %s", manager.ManagerAddress)
+		}
+		if _, seen := matchedContractIDs[entry.entry.ContractID]; seen {
+			return decodedEntry[daAdminTransferProposal]{}, false, newFlowError(http.StatusInternalServerError, "AdminTransferProposal %s found twice for managerAddress %s", entry.entry.ContractID, manager.ManagerAddress)
+		}
+		matchedContractIDs[entry.entry.ContractID] = struct{}{}
+		if len(matchedContractIDs) == 1 || entry.entry.ContractID < lowest.entry.ContractID {
+			lowest = entry
+		}
 	}
+	if len(matchedContractIDs) == 0 {
+		return decodedEntry[daAdminTransferProposal]{}, false, nil
+	}
+	return lowest, true, nil
 }
 
 // --- Fetch wrappers: one upstream query plus the matching selector ---
@@ -1257,7 +1269,8 @@ func (srv *server) handleFlows(w http.ResponseWriter, r *http.Request) {
 
 // writeFlowResponse encodes resp in full before it sends the status line, so an encode failure is
 // still a 500. HTML escaping is off: each createArgument string keeps the bytes the participant
-// sent. The Content-Type is application/json, and each response has X-Content-Type-Options: nosniff.
+// sent, except that U+2028 and U+2029 can come out escaped, by Go version. The Content-Type is
+// application/json, and each response has X-Content-Type-Options: nosniff.
 func (srv *server) writeFlowResponse(w http.ResponseWriter, r *http.Request, resp *flowResponse) {
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)

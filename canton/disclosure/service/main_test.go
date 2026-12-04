@@ -1086,7 +1086,11 @@ func TestFindAdminTransferProposal(t *testing.T) {
 		{"earlier epoch plus current", []decodedEntry[daAdminTransferProposal]{proposalAt("p", manager.Admin, manager.GuardianGovernance, manager.ManagerAddress, "2"), exact}, true, "prop-exact", 0},
 		{"stranger plus real", []decodedEntry[daAdminTransferProposal]{proposal("p", "stranger::1", manager.GuardianGovernance, manager.ManagerAddress), exact}, true, "prop-exact", 0},
 		{"none", nil, false, "", 0},
-		{"two exact is 500", []decodedEntry[daAdminTransferProposal]{exact, exact}, false, "", http.StatusInternalServerError},
+		{"two current-epoch proposals pick the lowest contract id", []decodedEntry[daAdminTransferProposal]{proposal("prop-b", manager.Admin, manager.GuardianGovernance, manager.ManagerAddress), proposal("prop-a", manager.Admin, manager.GuardianGovernance, manager.ManagerAddress)}, true, "prop-a", 0},
+		{"lowest contract id first", []decodedEntry[daAdminTransferProposal]{proposal("prop-a", manager.Admin, manager.GuardianGovernance, manager.ManagerAddress), proposal("prop-b", manager.Admin, manager.GuardianGovernance, manager.ManagerAddress)}, true, "prop-a", 0},
+		{"one contract id twice is 500", []decodedEntry[daAdminTransferProposal]{exact, exact}, false, "", http.StatusInternalServerError},
+		{"one contract id twice apart is 500", []decodedEntry[daAdminTransferProposal]{exact, proposal("prop-a", manager.Admin, manager.GuardianGovernance, manager.ManagerAddress), exact}, false, "", http.StatusInternalServerError},
+		{"empty contract id is 500", []decodedEntry[daAdminTransferProposal]{proposal("", manager.Admin, manager.GuardianGovernance, manager.ManagerAddress)}, false, "", http.StatusInternalServerError},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

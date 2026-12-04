@@ -1123,6 +1123,11 @@ registration commits.
 VAA for the current `configEpoch` of the manager only. A VAA for a future
 epoch can become valid after an unrelated change.
 
+**Operator rule: sign one governance VAA per epoch.** Each manager
+governance VAA that executes increases the `configEpoch` of the manager by 1.
+Thus a second VAA for the same epoch fails. Sign the next VAA only after the
+last VAA executes, for the new `configEpoch`.
+
 **Why the partition is by owner.** Isolation between deployments follows from
 ownership. It does not follow from accounting or holding topology.
 

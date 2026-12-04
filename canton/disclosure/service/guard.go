@@ -202,6 +202,8 @@ func newCachingACS(inner acsClient, ttl time.Duration) *cachingACS {
 // loadOrFetch returns key's cached answer, joins the call already fetching it, or starts the
 // fetch. The fetch runs under a service-owned deadline while at least one caller waits. Each
 // caller stops waiting when its own ctx ends; when the last one leaves, the fetch is canceled.
+// At maxInflightFetches live flights a new key gets errUpstreamBusy (503) by design: the map
+// stays bounded, and a full map is a service bug.
 func (cache *cachingACS) loadOrFetch(ctx context.Context, key string, fetch func(context.Context) (any, error)) (any, error) {
 	cache.mu.Lock()
 	if cached, ok := cache.entries[key]; ok && cache.now().Before(cached.expires) {
@@ -210,16 +212,18 @@ func (cache *cachingACS) loadOrFetch(ctx context.Context, key string, fetch func
 	}
 	if call, ok := cache.inflight[key]; ok {
 		if call.abandoned {
+			// Unlock first: net/http recovers a handler panic, and a held lock stops every later read.
+			cache.mu.Unlock()
 			panic("disclosure-service: abandoned flight still in the inflight map")
 		}
 		call.waiterCount++
 		cache.mu.Unlock()
 		return cache.awaitInflightCall(ctx, key, call)
 	}
-	if inflightCount := len(cache.inflight); inflightCount >= maxInflightFetches {
+	if liveFlightCount := len(cache.inflight); liveFlightCount >= maxInflightFetches {
 		cache.mu.Unlock()
-		cache.logger.Printf("disclosure-service: %d upstream fetches in flight reach the cap %d: a new fetch is shed", inflightCount, maxInflightFetches)
-		return nil, fmt.Errorf("%w: %d upstream fetches in flight", errUpstreamBusy, inflightCount)
+		cache.logger.Printf("disclosure-service: %d upstream fetches in flight reach the cap %d: a new fetch is shed", liveFlightCount, maxInflightFetches)
+		return nil, fmt.Errorf("%w: %d upstream fetches in flight", errUpstreamBusy, liveFlightCount)
 	}
 	fetchCtx, cancelFetch := context.WithTimeout(context.Background(), cache.fetchTimeout)
 	call := &inflightCall{done: make(chan struct{}), cancelFetch: cancelFetch, waiterCount: 1}
