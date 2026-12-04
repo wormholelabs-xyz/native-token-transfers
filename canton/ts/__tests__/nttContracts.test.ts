@@ -28,7 +28,7 @@ const managerEntries = [
   SANDBOX.lockTransfer.flow,
 ].map((flow) => flow.disclosures.find((entry) => entry.role === "NttManager")!);
 
-describe("NttManager layout (ntt 0.9.1)", () => {
+describe("NttManager layout (ntt 0.10.0)", () => {
   it.each(
     managerEntries.map(
       (entry) => [entry.contractId.slice(0, 12), entry] as const
@@ -97,7 +97,7 @@ describe("NttManager layout (ntt 0.9.1)", () => {
   });
 });
 
-describe("LockedLedger layout (ntt 0.9.1)", () => {
+describe("LockedLedger layout (ntt 0.10.0)", () => {
   const ledgerOf = (flow: { disclosures: readonly { role: string }[] }) =>
     flow.disclosures.find(
       (entry) => entry.role === "LockedLedger"
@@ -361,7 +361,7 @@ function replayNodeBytes(input: ReplayNodeInput = {}): Uint8Array {
   );
 }
 
-describe("ReplayNode layout (wormhole-core 0.12.6)", () => {
+describe("ReplayNode layout (wormhole-core 0.13.0)", () => {
   const digest = "7e".repeat(32);
 
   it("reads the recorded covering node: the redeemed digest is in its consumed set", () => {

@@ -22,7 +22,7 @@ register();
 
 const USER = new CantonAddress(SETUP.user) as never;
 const CORE_PACKAGE_ID =
-  "929e95cebd3dd71c3c463d9886f952e1bd256e99ecc045c05d43e0284dc40eee";
+  "2b142817d7d68c507498823771c9fa0b9ed5c660cb9233a33b0d19ce5537399f";
 
 function attestation(vaaHex: string): Ntt.Attestation {
   return deserialize(
@@ -76,7 +76,7 @@ function duplicateRejection(edit: (body: RejectionBody) => void = () => {}) {
 describe("redeemRejectionProvesDigestConsumed", () => {
   it("pins the recorded rejection texts of the replay assertion and the duplicate command id", () => {
     expect(MINT_DIGEST).toBe(
-      "538ec3efe69fa7728fddfd3ea3b4a2d44fe41f726a37954fcad33684bea46b50"
+      "24a7b798eba5cd64f81fdc8c4dec5909d2e21ba48958ce5af470eeb47012d4e0"
     );
     const replay = JSON.parse(SANDBOX.mintReplayError) as RejectionBody;
     expect(replay.code).toBe("DAML_FAILURE");
@@ -87,7 +87,7 @@ describe("redeemRejectionProvesDigestConsumed", () => {
       "UNHANDLED_EXCEPTION/DA.Exception.AssertionFailed:AssertionFailed"
     );
     expect(replay.context["exercise_trace"]).toMatch(
-      /^ {4}in choice 929e95ce:Wormhole\.Core\.Replay:ReplayNode:ConsumeDigest on contract /
+      /^ {4}in choice 2b142817:Wormhole\.Core\.Replay:ReplayNode:ConsumeDigest on contract /
     );
     expect(replay.context["commands"]).toContain(
       `commandId: '${redeemCommandId(MINT_DIGEST)}'`
@@ -166,7 +166,7 @@ describe("redeemRejectionProvesDigestConsumed", () => {
         replayRejection((body) => {
           body.context["exercise_trace"] = body.context[
             "exercise_trace"
-          ]!.replace("929e95ce:", "0badc0de:");
+          ]!.replace("2b142817:", "0badc0de:");
         }),
       MINT_DIGEST,
     ],

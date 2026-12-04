@@ -33,7 +33,8 @@ import Wormhole.Core.Bytes (hexTextOf, parseHexTextOrAbort)
 import Wormhole.Core.Fees (emptyExtraArgs)
 import Wormhole.Core.Setup
   ( RegistryParties (..), mkInitialClaimedRootsNode, mkInitialCoreState, mkInitialEmitterRegistry
-  , mkInitialReplayRootRegistry, solanaGovernanceChainId, defaultGovernanceContract )
+  , mkInitialReplayRootRegistry, mkInitialCoreGovernanceReplayNode, mkInitialGovernanceReplayNode, solanaGovernanceChainId
+  , defaultGovernanceContract )
 import Wormhole.Core.State (Emitter(..), CoreState, minimumClaimFee, minimumRegistrationFee)
 import Wormhole.Ntt.Deposit
 import Wormhole.Ntt.Governance
@@ -99,15 +100,15 @@ sdkSetup input = do
                  (InstrumentId with admin = feeInstrumentAdmin, id = "UNUSED") feeCustody)
   _ <- submit gg do createCmd (mkInitialEmitterRegistry registryParties minimumRegistrationFee)
   _ <- submit gg do createCmd (mkInitialReplayRootRegistry registryParties minimumClaimFee)
-  _ <- submit gg do createCmd (mkInitialClaimedRootsNode gg)
+  _ <- submit gg do createCmd (mkInitialClaimedRootsNode gg [nttGovernanceReplayNamespaceFor testNttGovernanceRootIdentity])
+  _ <- submit gg do createCmd (mkInitialCoreGovernanceReplayNode gg)
+  _ <- submit gg do createCmd (mkInitialGovernanceReplayNode gg (nttGovernanceReplayNamespaceFor testNttGovernanceRootIdentity))
   _ <- submit (actAs gg <> actAs nttCustody) do
     createCmd NttGovernance with
       guardianGovernance = gg
       nttCustody
       nextId = 0
       rootIdentity = testNttGovernanceRootIdentity
-      consumedGovernance = mempty
-      evictedGovernanceMaxTimestampSeconds = None
 
   coinFactoryCid <- nttCoinFactorySetup gg
   let burnInstrument = InstrumentId with admin = gg, id = nttInstrumentIdFor burnAdmin 0

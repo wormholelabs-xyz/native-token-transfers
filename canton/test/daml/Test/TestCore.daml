@@ -5,7 +5,9 @@
 module Test.TestCore where
 
 import Daml.Script
+import DA.Action (when)
 import DA.Assert ((===))
+import DA.Functor (void)
 import DA.Map qualified as Map
 import DA.Optional (fromOptional, fromSome)
 import DA.Text qualified as T
@@ -18,7 +20,7 @@ import Wormhole.Core.GuardianSet
 import Wormhole.Core.Replay
 import Wormhole.Core.State
 import Wormhole.Core.Setup
-import Wormhole.Core.VAA ()   -- HasField instances for VAA record-dot access
+import Wormhole.Core.VAA (parseVAA)
 import Test.MockToken (mintAndAllocate)
 
 -- The well-known devnet guardian address used across Wormhole's Tilt setup.
@@ -73,8 +75,44 @@ setupWithInstrument mInstrument = do
                  feeInstrument feeCustody)
   _ <- submit guardianGovernance do createCmd (mkInitialEmitterRegistry registryParties minimumRegistrationFee)
   _ <- submit guardianGovernance do createCmd (mkInitialReplayRootRegistry registryParties minimumClaimFee)
-  _ <- submit guardianGovernance do createCmd (mkInitialClaimedRootsNode guardianGovernance)
+  _ <- submit guardianGovernance do createCmd (mkInitialClaimedRootsNode guardianGovernance [])
+  _ <- submit guardianGovernance do createCmd (mkInitialCoreGovernanceReplayNode guardianGovernance)
   pure (guardianGovernance, csId)
+
+-- | Disclosure-service simulation: the node of the (guardianGovernance, @namespace@) trie that
+-- covers @digest@. Creates the root first when the trie has no node (a test root created by hand).
+governanceTrieNodeCovering : Party -> Text -> VaaDigest -> Script (ContractId ReplayNode, Disclosure)
+governanceTrieNodeCovering guardianGovernance namespace digest = do
+  let isTrieNode node =
+        node.consumer == guardianGovernance
+          && node.guardianGovernance == guardianGovernance
+          && node.namespace == namespace
+  trieNodes <- filter (isTrieNode . snd) <$> query @ReplayNode guardianGovernance
+  when (null trieNodes) do
+    void $ submit guardianGovernance do createCmd (mkInitialGovernanceReplayNode guardianGovernance namespace)
+  nodes <- filter (isTrieNode . snd) <$> query @ReplayNode guardianGovernance
+  case filter (\(_, node) -> hexTextOf node.prefix `T.isPrefixOf` hexTextOf digest) nodes of
+    [(nodeCid, _)] -> do
+      nodeDisclosure <- fromSome <$> queryDisclosure guardianGovernance nodeCid
+      pure (nodeCid, nodeDisclosure)
+    coveringNodes -> abort ("expected one covering " <> namespace <> " node, found " <> show (length coveringNodes))
+
+-- | 'SubmitGovernanceVAA' as @submitter@ with the 'CoreState' and the covering core governance
+-- node disclosed (fetched as guardianGovernance).
+trySubmitGovernanceVAAAs : Party -> Party -> ContractId CoreState -> EncodedVaa -> Script (Either SubmitError GovernanceSubmission)
+trySubmitGovernanceVAAAs guardianGovernance submitter coreStateCid encodedVAA = do
+  coreStateDisclosure <- fromSome <$> queryDisclosure guardianGovernance coreStateCid
+  (governanceReplayNodeCid, nodeDisclosure) <-
+    governanceTrieNodeCovering guardianGovernance coreGovernanceReplayNamespace (parseVAA encodedVAA).hash
+  trySubmit (actAs submitter <> disclose coreStateDisclosure <> disclose nodeDisclosure) do
+    exerciseCmd coreStateCid SubmitGovernanceVAA with submitter, encodedVAA, governanceReplayNodeCid
+
+-- | 'trySubmitGovernanceVAAAs' that must commit; returns the successor 'CoreState'.
+submitGovernanceAs : Party -> Party -> ContractId CoreState -> EncodedVaa -> Script (ContractId CoreState)
+submitGovernanceAs guardianGovernance submitter coreStateCid encodedVAA =
+  trySubmitGovernanceVAAAs guardianGovernance submitter coreStateCid encodedVAA >>= \case
+    Right submission -> pure submission.coreStateCid
+    Left submitError -> abort ("governance submit failed: " <> show submitError)
 
 -- | Disclosure-service simulation: the unique claimed-roots node of
 -- @guardianGovernance@ that covers 'claimedRootDigest' of @(consumer, namespace)@.
@@ -356,27 +394,19 @@ testGovernanceSetMessageFee : Script ()
 testGovernanceSetMessageFee = do
   (gg, csId) <- setup
   relayer <- allocateParty "GovernanceRelayer"
-  csDisc <- fromSome <$> queryDisclosure gg csId
-  newCsId <- submit (actAs relayer <> disclose csDisc) do
-    exerciseCmd csId SubmitGovernanceVAA with
-      submitter = relayer
-      encodedVAA = govSetFeeVAA
+  newCsId <- submitGovernanceAs gg relayer csId govSetFeeVAA
   Some cs <- queryContractId gg newCsId
   cs.messageFee === 1000
 
--- | Governance replay protection (the 'consumedGovernance' set) still rejects
--- a resubmitted governance VAA.
+-- | Governance replay protection (the core governance trie) rejects a resubmitted governance VAA.
 testGovernanceReplayRejected : Script ()
 testGovernanceReplayRejected = do
   (gg, csId) <- setup
-  newCsId <- submit gg do
-    exerciseCmd csId SubmitGovernanceVAA with
-      submitter = gg
-      encodedVAA = govSetFeeVAA
-  submitMustFail gg do
-    exerciseCmd newCsId SubmitGovernanceVAA with
-      submitter = gg
-      encodedVAA = govSetFeeVAA
+  newCsId <- submitGovernanceAs gg gg csId govSetFeeVAA
+  replayResult <- trySubmitGovernanceVAAAs gg gg newCsId govSetFeeVAA
+  case replayResult of
+    Left _ -> pure ()
+    Right _ -> abort "governance replay committed"
 
 -- | Integration entrypoint (Go test via `dpm script`): set up the bridge, register
 -- an emitter, publish one message (nonce 42, payload 0x11223344), and return

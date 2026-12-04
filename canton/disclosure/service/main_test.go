@@ -1551,8 +1551,21 @@ const (
 	testRegisterClaimNamespace = "ntt:25b59dd39b839b423b20c3898dd7d4641e1df2b3503e6108ae4d38114bd4a99a"
 )
 
+// testNttGovernanceRootIdentityHex is the root identity of each NttGovernance fixture.
+const testNttGovernanceRootIdentityHex = "1111111111111111111111111111111111111111111111111111111111111111"
+
+// testRegistrationVAADigestHex is the registration VAA digest of each by-vaa register request.
+const testRegistrationVAADigestHex = "c0ffee0000000000000000000000000000000000000000000000000000000000"
+
 func nttGovernanceArg(gg, nextID string) string {
-	return fmt.Sprintf(`{"guardianGovernance":%q,"nextId":%q}`, gg, nextID)
+	return fmt.Sprintf(`{"guardianGovernance":%q,"nextId":%q,"rootIdentity":{"tag":"NttGovernanceRootIdentity","value":%q}}`,
+		gg, nextID, testNttGovernanceRootIdentityHex)
+}
+
+// nttGovernanceTrieRootJSON is the unsplit governance replay trie of the NttGovernance fixture of gg.
+func nttGovernanceTrieRootJSON(gg string) string {
+	return acsContractJSONWithArg(testCoreTemplateID(tailReplayNode), testContractID("ntt-governance-root"), "Z292bm9kZQ==", "sync1",
+		replayNodeArg(gg, nttGovernanceReplayNamespacePrefix+testNttGovernanceRootIdentityHex, ""))
 }
 
 func claimedRootsNodeArg(consumer, guardianGovernance, namespace, prefix string) string {
@@ -1625,16 +1638,29 @@ func decodeManagerIDJSONValue(t *testing.T, body []byte) any {
 
 func TestHandleFlows_Register_ByVaa(t *testing.T) {
 	const gg = testGuardianGovernanceParty
-	fixtures := registerFlowFixtures(gg, testRegisterNextID, claimedRootsTreeRootJSON(gg))
+	fixtures := registerFlowFixtures(gg, testRegisterNextID, claimedRootsTreeRootJSON(gg), nttGovernanceTrieRootJSON(gg))
 	fixtures[tailCoinFactory] = jsonArray(acsContractJSONWithArg("pkg:"+tailCoinFactory, "canon-factory-cid", "ZmFjdA==", "sync1", coinFactoryArg(gg)))
 	srv := newFlowTestServer(t, fixtures)
-	rr := requestFlow(t, srv, "register", testRegisterClaimQuery()+"&gg="+gg+"&by-vaa=true")
+	rr := requestFlow(t, srv, "register", testRegisterClaimQuery()+"&gg="+gg+"&by-vaa=true&vaa-digest="+testRegistrationVAADigestHex)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	resp := decodeFlowResponse(t, rr)
 	assert.Equal(t,
-		[]string{roleNttGovernance, roleEmitterRegistry, roleReplayRootRegistry, roleCoreState, roleCanonicalCoinFactory, roleCoveringClaimedRootsNode},
+		[]string{roleNttGovernance, roleEmitterRegistry, roleReplayRootRegistry, roleCoreState, roleCanonicalCoinFactory,
+			roleCoveringClaimedRootsNode, roleCoveringNttGovernanceNode},
 		rolesOf(resp.Disclosures))
 	assert.Equal(t, []string{}, missingRolesOf(resp.Missing))
+}
+
+// Without a node of the NTT governance trie of the root, the by-vaa register flow fails.
+func TestHandleFlows_Register_ByVaaWithoutTheGovernanceTrie(t *testing.T) {
+	const gg = testGuardianGovernanceParty
+	otherRootTrie := acsContractJSONWithArg(testCoreTemplateID(tailReplayNode), testContractID("other-root-governance"), "Z292bm9kZQ==", "sync1",
+		replayNodeArg(gg, nttGovernanceReplayNamespacePrefix+strings.Repeat("2", 64), ""))
+	fixtures := registerFlowFixtures(gg, testRegisterNextID, claimedRootsTreeRootJSON(gg), otherRootTrie)
+	fixtures[tailCoinFactory] = jsonArray(acsContractJSONWithArg("pkg:"+tailCoinFactory, "canon-factory-cid", "ZmFjdA==", "sync1", coinFactoryArg(gg)))
+	srv := newFlowTestServer(t, fixtures)
+	rr := requestFlow(t, srv, "register", testRegisterClaimQuery()+"&gg="+gg+"&by-vaa=true&vaa-digest="+testRegistrationVAADigestHex)
+	assert.NotEqual(t, http.StatusOK, rr.Code, rr.Body.String())
 }
 
 func TestHandleFlows_Register_ClaimedRootsNode(t *testing.T) {
@@ -1980,7 +2006,7 @@ func TestHandleIndexFlowParamsMatchFlowParamNames(t *testing.T) {
 		"set-peer":     {"manager", "digest"},
 		"accept-admin": {"manager", "digest"},
 		"transfer":     {"manager"},
-		"register":     {"admin", "instrument-admin", "instrument-id", "gg (optional)", "by-vaa (optional bool)"},
+		"register":     {"admin", "instrument-admin", "instrument-id", "gg (optional)", "by-vaa (optional bool)", "vaa-digest (with by-vaa)"},
 		"consolidate":  {"manager"},
 	}
 	srv := newServer(&options{readerParties: testReaderParties(), maxContractsPerTemplate: 10}, nil, nil)

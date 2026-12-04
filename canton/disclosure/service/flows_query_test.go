@@ -84,7 +84,11 @@ func TestParseFlowRequestRejectsBeforeUpstream(t *testing.T) {
 		{"recipient with an uppercase fingerprint on release", "release", validManagerDigest + "&recipient=" + strings.ToUpper(testRecipient), http.StatusBadRequest},
 		{"gg without a fingerprint", "register", validRegisterClaim + "&gg=gg::1", http.StatusBadRequest},
 		{"by-vaa not a bool", "register", validRegisterClaim + "&by-vaa=yes", http.StatusBadRequest},
-		{"by-vaa true without gg", "register", validRegisterClaim + "&by-vaa=true", http.StatusBadRequest},
+		{"by-vaa true without gg", "register", validRegisterClaim + "&by-vaa=true&vaa-digest=" + testRegistrationVAADigestHex, http.StatusBadRequest},
+		{"by-vaa true without vaa-digest", "register", validRegisterClaim + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true", http.StatusBadRequest},
+		{"vaa-digest without by-vaa", "register", validRegisterClaim + "&vaa-digest=" + testRegistrationVAADigestHex, http.StatusBadRequest},
+		{"vaa-digest of 63 characters", "register", validRegisterClaim + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true&vaa-digest=" + testRegistrationVAADigestHex[1:], http.StatusBadRequest},
+		{"vaa-digest not hex", "register", validRegisterClaim + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true&vaa-digest=" + strings.Repeat("g", 64), http.StatusBadRequest},
 		{"empty gg", "register", validRegisterClaim + "&gg=", http.StatusBadRequest},
 		{"register without parameters", "register", "", http.StatusBadRequest},
 		{"register without admin", "register", "instrument-admin=" + testGuardianGovernanceParty + "&instrument-id=" + testRegisterInstrumentID, http.StatusBadRequest},
@@ -181,10 +185,10 @@ func TestParseFlowRequestTypes(t *testing.T) {
 		{"transfer", "transfer", "manager=" + managerHex, transferRequest{manager: managerAddressHex{managerAddressHexText: managerHex}}},
 		{"consolidate", "consolidate", "manager=" + managerHex, consolidateRequest{manager: managerAddressHex{managerAddressHexText: managerHex}}},
 		{"register defaults", "register", testRegisterClaimQuery(), testRegisterRequest()},
-		{"register by vaa", "register", testRegisterClaimQuery() + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true",
-			registerRequest{guardianGovernance: testGuardianGovernanceParty, byVAA: true, admin: testRecipient, instrumentAdmin: testGuardianGovernanceParty, instrumentID: instrumentIDText{instrumentIDUTF8Text: testRegisterInstrumentID}}},
-		{"register by vaa with gg as instrument-admin", "register", "admin=" + testRecipient + "&instrument-admin=" + testGuardianGovernanceParty + "&instrument-id=" + testRegisterInstrumentID + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true",
-			registerRequest{guardianGovernance: testGuardianGovernanceParty, byVAA: true, admin: testRecipient, instrumentAdmin: testGuardianGovernanceParty, instrumentID: instrumentIDText{instrumentIDUTF8Text: testRegisterInstrumentID}}},
+		{"register by vaa", "register", testRegisterClaimQuery() + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true&vaa-digest=" + testRegistrationVAADigestHex,
+			registerRequest{guardianGovernance: testGuardianGovernanceParty, byVAA: true, admin: testRecipient, instrumentAdmin: testGuardianGovernanceParty, instrumentID: instrumentIDText{instrumentIDUTF8Text: testRegisterInstrumentID}, vaaDigest: vaaDigestHex{vaaDigestHexText: testRegistrationVAADigestHex}}},
+		{"register by vaa with an uppercase digest", "register", "admin=" + testRecipient + "&instrument-admin=" + testGuardianGovernanceParty + "&instrument-id=" + testRegisterInstrumentID + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true&vaa-digest=" + strings.ToUpper(testRegistrationVAADigestHex),
+			registerRequest{guardianGovernance: testGuardianGovernanceParty, byVAA: true, admin: testRecipient, instrumentAdmin: testGuardianGovernanceParty, instrumentID: instrumentIDText{instrumentIDUTF8Text: testRegisterInstrumentID}, vaaDigest: vaaDigestHex{vaaDigestHexText: testRegistrationVAADigestHex}}},
 		{"register not by vaa with an instrument-admin other than gg", "register", "admin=" + testRecipient + "&instrument-admin=" + testRecipient + "&instrument-id=" + testRegisterInstrumentID + "&gg=" + testGuardianGovernanceParty + "&by-vaa=false",
 			registerRequest{guardianGovernance: testGuardianGovernanceParty, admin: testRecipient, instrumentAdmin: testRecipient, instrumentID: instrumentIDText{instrumentIDUTF8Text: testRegisterInstrumentID}}},
 		{"register with a multi-byte instrument id", "register", "admin=" + testRecipient + "&instrument-admin=" + testGuardianGovernanceParty + "&instrument-id=" + url.QueryEscape("é€😀"),
@@ -213,7 +217,7 @@ func testRegisterRequest() registerRequest {
 
 // testRegisterQueryCapBytes is the register query with every parameter at its maximum length,
 // fully percent-encoded.
-const testRegisterQueryCapBytes = 3897
+const testRegisterQueryCapBytes = 4098
 
 // percentEncodeEveryByte writes each byte of raw as %XX.
 func percentEncodeEveryByte(raw string) string {
@@ -238,19 +242,21 @@ func maximalRegisterQuery(t *testing.T) (string, registerRequest) {
 	t.Helper()
 	guardianGovernance := maximalTestParty("g")
 	admin := maximalTestParty("a")
-	instrumentAdmin := maximalTestParty("i")
 	instrumentID := strings.Repeat("n", instrumentIDMaxBytes)
 	query := "gg=" + percentEncodeEveryByte(guardianGovernance) +
-		"&by-vaa=" + percentEncodeEveryByte("false") +
+		"&by-vaa=" + percentEncodeEveryByte("true") +
 		"&admin=" + percentEncodeEveryByte(admin) +
-		"&instrument-admin=" + percentEncodeEveryByte(instrumentAdmin) +
-		"&instrument-id=" + percentEncodeEveryByte(instrumentID)
+		"&instrument-admin=" + percentEncodeEveryByte(guardianGovernance) +
+		"&instrument-id=" + percentEncodeEveryByte(instrumentID) +
+		"&vaa-digest=" + percentEncodeEveryByte(testRegistrationVAADigestHex)
 	require.Len(t, query, testRegisterQueryCapBytes)
 	want := registerRequest{
 		guardianGovernance: partyID(guardianGovernance),
+		byVAA:              true,
 		admin:              partyID(admin),
-		instrumentAdmin:    partyID(instrumentAdmin),
+		instrumentAdmin:    partyID(guardianGovernance),
 		instrumentID:       instrumentIDText{instrumentIDUTF8Text: instrumentID},
+		vaaDigest:          vaaDigestHex{vaaDigestHexText: testRegistrationVAADigestHex},
 	}
 	return query, want
 }
@@ -283,7 +289,9 @@ func TestParseFlowRequest_RegisterQueryCap(t *testing.T) {
 func TestHandleFlows_RegisterQueryCapOverHTTP(t *testing.T) {
 	maximalQuery, maximalRequest := maximalRegisterQuery(t)
 	guardianGovernance := string(maximalRequest.guardianGovernance)
-	maximalFixtures := registerFlowFixtures(guardianGovernance, testRegisterNextID, claimedRootsTreeRootJSON(guardianGovernance))
+	maximalFixtures := registerFlowFixtures(guardianGovernance, testRegisterNextID, claimedRootsTreeRootJSON(guardianGovernance),
+		nttGovernanceTrieRootJSON(guardianGovernance))
+	maximalFixtures[tailCoinFactory] = jsonArray(acsContractJSONWithArg("pkg:"+tailCoinFactory, "canon-factory-cid", "ZmFjdA==", "sync1", coinFactoryArg(guardianGovernance)))
 	flowServer := newFlowTestServer(t, maximalFixtures)
 	flowServer.opts.readerParties.guardianGovernance = maximalRequest.guardianGovernance
 	startCoreDisclosureStub(t, flowServer, fixtureCoreDisclosureHandlerOf(t, maximalFixtures, maximalRequest.guardianGovernance), coreDisclosureRequestTimeout)

@@ -16,17 +16,18 @@ const maxFlowQueryBytes = 1024
 const percentEncodedBytesPerByte = 3
 
 // maxRegisterQueryBytes fits each register parameter at its maximum length, fully
-// percent-encoded. Parameter names count unencoded. "false" is the longest by-vaa value.
+// percent-encoded. Parameter names count unencoded. vaa-digest comes with by-vaa=true only.
 const maxRegisterQueryBytes = len("gg=") + percentEncodedBytesPerByte*maxPartyIDBytes +
-	len("&by-vaa=") + percentEncodedBytesPerByte*len("false") +
+	len("&by-vaa=") + percentEncodedBytesPerByte*len("true") +
 	len("&admin=") + percentEncodedBytesPerByte*maxPartyIDBytes +
 	len("&instrument-admin=") + percentEncodedBytesPerByte*maxPartyIDBytes +
-	len("&instrument-id=") + percentEncodedBytesPerByte*instrumentIDMaxBytes
+	len("&instrument-id=") + percentEncodedBytesPerByte*instrumentIDMaxBytes +
+	len("&vaa-digest=") + percentEncodedBytesPerByte*64
 
-// Compile-time: maxRegisterQueryBytes == 3897.
+// Compile-time: maxRegisterQueryBytes == 4098.
 const (
-	_ = uint(maxRegisterQueryBytes - 3897)
-	_ = uint(3897 - maxRegisterQueryBytes)
+	_ = uint(maxRegisterQueryBytes - 4098)
+	_ = uint(4098 - maxRegisterQueryBytes)
 )
 
 // Compile-time: the longest register request line fits maxInboundHeaderBytes.
@@ -49,7 +50,7 @@ var flowParamNames = map[string][]string{
 	"set-peer":     {"manager", "digest"},
 	"accept-admin": {"manager", "digest"},
 	"transfer":     {"manager"},
-	"register":     {"gg", "by-vaa", "admin", "instrument-admin", "instrument-id"},
+	"register":     {"gg", "by-vaa", "admin", "instrument-admin", "instrument-id", "vaa-digest"},
 	"consolidate":  {"manager"},
 }
 
@@ -101,7 +102,12 @@ func parseManagerAddressHex(raw string) (managerAddressHex, error) {
 }
 
 func parseVAADigestHex(raw string) (vaaDigestHex, error) {
-	lowercaseHex, err := parseHex64(raw, "digest")
+	return parseHex64Param(raw, "digest")
+}
+
+// parseHex64Param parses a VAA digest from the query parameter paramName.
+func parseHex64Param(raw, paramName string) (vaaDigestHex, error) {
+	lowercaseHex, err := parseHex64(raw, paramName)
 	return vaaDigestHex{vaaDigestHexText: lowercaseHex}, err
 }
 
@@ -170,6 +176,7 @@ type registerRequest struct {
 	admin              partyID // the registering admin
 	instrumentAdmin    partyID
 	instrumentID       instrumentIDText
+	vaaDigest          vaaDigestHex // RegisterManagerByVaa: the registration VAA digest; zero without by-vaa
 }
 
 type consolidateRequest struct {
@@ -272,7 +279,17 @@ func parseFlowRequest(flowName, rawQuery string) (flowRequest, error) {
 		if err != nil {
 			return nil, err
 		}
-		return registerRequest{guardianGovernance: guardianGovernance, byVAA: byVAA, admin: admin, instrumentAdmin: instrumentAdmin, instrumentID: instrumentID}, nil
+		rawVAADigest, vaaDigestPresent := params["vaa-digest"]
+		if byVAA != vaaDigestPresent {
+			return nil, newFlowError(http.StatusBadRequest, "vaa-digest is required with by-vaa=true and refused without it")
+		}
+		var vaaDigest vaaDigestHex
+		if byVAA {
+			if vaaDigest, err = parseHex64Param(rawVAADigest, "vaa-digest"); err != nil {
+				return nil, err
+			}
+		}
+		return registerRequest{guardianGovernance: guardianGovernance, byVAA: byVAA, admin: admin, instrumentAdmin: instrumentAdmin, instrumentID: instrumentID, vaaDigest: vaaDigest}, nil
 	default:
 		panic("disclosure-service: flowParamNames and parseFlowRequest disagree on flow " + flowName)
 	}

@@ -15,6 +15,7 @@ import Token.CIP0056.CoinFactory (CoinFactory (..))
 import Wormhole.Core.Bytes
 import Wormhole.Core.Fees (emptyExtraArgs)
 import Wormhole.Core.Setup (defaultGovernanceContract, solanaGovernanceChainId)
+import Wormhole.Core.VAA (parseVAA)
 import Wormhole.Ntt.Get (runGet)
 import Wormhole.Ntt.Governance
 import Wormhole.Ntt.Manager
@@ -22,7 +23,7 @@ import Wormhole.Ntt.Payload
 import Test.TestCore (registrationFeeAllocationsOf)
 import Test.TestNtt
   ( burnMintInstrumentOf, cantonChainId, claimedRootsNodeForRegistration, coreRegistries
-  , testNttGovernanceRootIdentity )
+  , nttGovernanceNodeCovering, testNttGovernanceRootIdentity )
 import Test.TestRedTeam
 
 registerVaa : RedTeamEnv -> Int -> Party -> RegistrationInitialAdmin -> Script EncodedVaa
@@ -38,6 +39,7 @@ registerByVaaAttempt env admin vaaBytes = do
   [(govCid, _)] <- query @NttGovernance env.gg
   (emitterRegistryCid, _, replayRootRegistryCid, _) <- coreRegistries env.gg
   (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg govCid (burnMintInstrumentOf env.gg admin 0) admin
+  (governanceReplayNodeCid, _) <- nttGovernanceNodeCovering env.gg testNttGovernanceRootIdentity (parseVAA vaaBytes).hash
   coinFactoryCid <- submit env.gg do createCmd CoinFactory with admin = env.gg
   registrationFees <- registrationFeeAllocationsOf env.gg env.coreStateCid admin
   fmap (\(_, managerCid, _, _, _) -> managerCid) <$> trySubmit (withReads env [admin] []) do
@@ -54,6 +56,7 @@ registerByVaaAttempt env admin vaaBytes = do
       claimFeeAllocation = registrationFees.claimFeeAllocation
       feeAllocation = None
       vaaBytes
+      governanceReplayNodeCid
       extraArgs = emptyExtraArgs
 
 registerByVaa : RedTeamEnv -> Party -> EncodedVaa -> Script (ContractId NttManager)

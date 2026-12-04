@@ -31,7 +31,7 @@ import Wormhole.Core.Replay (ReplayNode)
 import Wormhole.Core.GuardianSet (guardianAddressFromPublicKey)
 import Wormhole.Core.Setup
   ( GenesisGuardianSet (..), GenesisGuardian (..), RegistryParties (..), mkInitialClaimedRootsNode, mkInitialCoreState, mkInitialEmitterRegistry, mkInitialReplayRootRegistry
-  , solanaGovernanceChainId, defaultGovernanceContract )
+  , mkInitialCoreGovernanceReplayNode, mkInitialGovernanceReplayNode, solanaGovernanceChainId, defaultGovernanceContract )
 import Wormhole.Core.State (CoreState, Emitter (..), PublishMessage (..), minimumClaimFee, minimumRegistrationFee)
 import Wormhole.Core.VAA (parseVAA, spkiPrefixSecp256k1)
 import Wormhole.Ntt.Bytes
@@ -41,7 +41,7 @@ import Wormhole.Ntt.Ledger
 import Wormhole.Ntt.Manager
 import Wormhole.Ntt.Payload
 import Test.TestCore (registrationFeeAllocationsOf)
-import Test.TestNtt (ForgedHolding (..), MockTransferFactory (..), bytes32FromTail, burnMintInstrumentOf, cantonChainId, claimedRootsNodeForRegistration, coreRegistries, resolveEmitter, testNttGovernanceRootIdentity)
+import Test.TestNtt (ForgedHolding (..), MockTransferFactory (..), bytes32FromTail, burnMintInstrumentOf, cantonChainId, claimedRootsNodeForRegistration, coreRegistries, nttGovernanceNodeCovering, resolveEmitter, testNttGovernanceRootIdentity)
 import Test.TestReplay (coveringNode)
 
 ----------------------------------------------------------------------
@@ -136,9 +136,11 @@ redTeamSetupWithPartyHintPrefix partyHintPrefix = do
                  (InstrumentId with admin = feeInstrumentAdmin, id = "UNUSED") feeCustody)
   _ <- submit gg do createCmd (mkInitialEmitterRegistry registryParties minimumRegistrationFee)
   _ <- submit gg do createCmd (mkInitialReplayRootRegistry registryParties minimumClaimFee)
-  _ <- submit gg do createCmd (mkInitialClaimedRootsNode gg)
+  _ <- submit gg do createCmd (mkInitialClaimedRootsNode gg [nttGovernanceReplayNamespaceFor testNttGovernanceRootIdentity])
+  _ <- submit gg do createCmd (mkInitialCoreGovernanceReplayNode gg)
+  _ <- submit gg do createCmd (mkInitialGovernanceReplayNode gg (nttGovernanceReplayNamespaceFor testNttGovernanceRootIdentity))
   _ <- submit (actAs gg <> actAs nttCustody) do
-    createCmd NttGovernance with guardianGovernance = gg, nttCustody, nextId = 0, rootIdentity = testNttGovernanceRootIdentity, consumedGovernance = Map.empty, evictedGovernanceMaxTimestampSeconds = None
+    createCmd NttGovernance with guardianGovernance = gg, nttCustody, nextId = 0, rootIdentity = testNttGovernanceRootIdentity
   issuerFactoryCid <- submit issuer do createCmd CoinFactory with admin = issuer
   pure RedTeamEnv with ..
 
@@ -780,6 +782,7 @@ testRedTeamGovernanceForgeriesRejected = do
           tokenDecimals = 8
           initialAdmin = RegisteringAdminIsInitialAdmin
         (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg govCid (burnMintInstrumentOf env.gg adminE 0) adminE
+        (governanceReplayNodeCid, _) <- nttGovernanceNodeCovering env.gg testNttGovernanceRootIdentity (parseVAA vaaBytes).hash
         registrationFees <- registrationFeeAllocationsOf env.gg env.coreStateCid adminE
         fmap (const ()) <$> trySubmit (withReads env [adminE] []) do
           exerciseCmd govCid RegisterManagerByVaa with
@@ -795,6 +798,7 @@ testRedTeamGovernanceForgeriesRejected = do
             claimFeeAllocation = registrationFees.claimFeeAllocation
             feeAllocation = None
             vaaBytes
+            governanceReplayNodeCid
             extraArgs = emptyExtraArgs
   checkAttacksRejected
     [ AttackCase "register-by-VAA with the admin's own CoinFactory" "factory's admin does not match this deployment's guardianGovernance" $ do
@@ -1404,7 +1408,7 @@ testRedTeamReserveCustodianIsNeverGuardianGovernance = do
         fmap (const ()) <$> trySubmit (withReads env [env.gg] []) do
           createCmd NttGovernance with
             guardianGovernance = env.gg, nttCustody = env.gg
-            nextId = 0, rootIdentity = testNttGovernanceRootIdentity, consumedGovernance = Map.empty, evictedGovernanceMaxTimestampSeconds = None
+            nextId = 0, rootIdentity = testNttGovernanceRootIdentity
     , AttackCase "manager with gg as admin and reserve custodian" "precondition violated" $
         createManagerAttempt managerA with admin = env.gg, reserveCustodian = env.gg
     , AttackCase "manager with an ordinary admin and gg as reserve custodian" "precondition violated" $
