@@ -17,7 +17,7 @@ import {
   type InboundReleaseSteps,
   type InboundTransferState,
 } from "../inbound-transfer.js";
-import { parseEvmAddress, parseHex32 } from "../types.js";
+import { parseEvmAddress, parseManagerMessageDigestHex32 } from "../types.js";
 import { parseTransferVaa } from "../vaa.js";
 import { CANTON_TRANSFER_VAA, ETH_TRANSFER_VAA } from "./fixtures/vaas.js";
 
@@ -240,8 +240,8 @@ describe("classifyEvmInboundViews", () => {
 describe("checkEvmReceiptLogsAgreeWithState", () => {
   const manager = parseEvmAddress("0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed");
   const otherContract = "0x2222222222222222222222222222222222222222";
-  const digest = parseHex32("ab".repeat(32));
-  const otherDigest = parseHex32("cd".repeat(32));
+  const digest = parseManagerMessageDigestHex32("ab".repeat(32));
+  const otherDigest = parseManagerMessageDigestHex32("cd".repeat(32));
   const QUEUED_TOPIC = id("InboundTransferQueued(bytes32)");
   const REDEEMED_TOPIC = id("TransferRedeemed(bytes32)");
   const ALREADY_EXECUTED_TOPIC = id("MessageAlreadyExecuted(bytes32,bytes32)");

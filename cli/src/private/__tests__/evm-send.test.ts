@@ -11,7 +11,12 @@ import {
   type EthereumSigner,
   type EthereumTransactionRequest,
 } from "../evm-send.js";
-import { parseHex32, parseRawAmount, type Hex32 } from "../types.js";
+import {
+  parseHex32,
+  parseManagerMessageDigestHex32,
+  parseRawAmount,
+  type Hex32,
+} from "../types.js";
 import { retiredCanburnRegistryJson } from "./fixtures/registry.js";
 
 const registry = validateRegistry(retiredCanburnRegistryJson());
@@ -99,6 +104,12 @@ function fakeSigner(options: FakeOptions) {
     async estimateGas() {
       return 21000n;
     },
+    async callAtBlock() {
+      throw new Error("callAtBlock is not used by a send");
+    },
+    async readBlock() {
+      throw new Error("readBlock is not used by a send");
+    },
     async signTransaction(request) {
       signCount++;
       const kind = request.data.startsWith(
@@ -138,7 +149,7 @@ function fakeSigner(options: FakeOptions) {
               },
             ]
           : [];
-      return { hash, status: 1, logs };
+      return { hash, blockNumber: 1n, status: 1, logs };
     },
   };
   return { signer, broadcasts };
@@ -295,7 +306,7 @@ describe("readEvmInboundViews", () => {
     "function rateLimitDuration() view returns (uint64)",
   ]);
   const NOT_IMPLEMENTED_REVERT_DATA = id("NotImplemented()").slice(0, 10);
-  const DIGEST = parseHex32("ab".repeat(32));
+  const DIGEST = parseManagerMessageDigestHex32("ab".repeat(32));
   const READ_BLOCK = 1234n;
 
   function fakeViewSigner(script: {

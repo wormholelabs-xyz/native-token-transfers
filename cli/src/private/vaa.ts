@@ -1,14 +1,16 @@
 // Strict parser for a guardian-signed VAA that carries an NTT transfer
 // (WormholeTransceiver -> NttManagerMessage -> NativeTokenTransfer), per
 // wormhole sdk/vaa/structs.go and evm/src/libraries/TransceiverStructs.sol.
-import { keccak256 } from "ethers";
+import { concat, keccak256, toBeHex } from "ethers";
 
 import { bytesToHex, hexToBytes } from "./hex.js";
 import {
   hex32FromBytes,
+  parseManagerMessageDigestHex32,
   parseVaaDigestHex32,
   parseWormholeChainId,
   type Hex32,
+  type ManagerMessageDigestHex32,
   type VaaDigestHex32,
   type WormholeChainId,
 } from "./types.js";
@@ -43,6 +45,8 @@ export interface ParsedTransferVaa {
   sequence: bigint;
   sourceManager: Hex32;
   recipientManager: Hex32;
+  /** keccak256(emitter chain u16 || NttManagerMessage): TransceiverStructs.nttManagerMessageDigest and the Solana inbox item seed. */
+  managerMessageDigest: ManagerMessageDigestHex32;
   recipientAddress: Hex32;
   recipientChainId: WormholeChainId;
   trimmedAmount: { amount: bigint; decimals: number };
@@ -108,7 +112,19 @@ export function vaaDigestHex32(vaaBytes: Uint8Array): VaaDigestHex32 {
   return parseVaaDigestHex32(keccak256(keccak256(vaaBytes.slice(bodyOffset))));
 }
 
-function parseNttTransferPayload(payload: Uint8Array) {
+function computeManagerMessageDigest(
+  emitterChainId: WormholeChainId,
+  managerPayload: Uint8Array
+): ManagerMessageDigestHex32 {
+  return parseManagerMessageDigestHex32(
+    keccak256(concat([toBeHex(emitterChainId, 2), managerPayload]))
+  );
+}
+
+function parseNttTransferPayload(
+  emitterChainId: WormholeChainId,
+  payload: Uint8Array
+) {
   const payloadPrefix = bytesToHex(payload.slice(0, 4));
   if (payloadPrefix === TRANSCEIVER_REGISTRATION_PREFIX) {
     throw new Error(
@@ -156,6 +172,10 @@ function parseNttTransferPayload(payload: Uint8Array) {
   return {
     sourceManager,
     recipientManager,
+    managerMessageDigest: computeManagerMessageDigest(
+      emitterChainId,
+      managerPayload
+    ),
     recipientAddress,
     recipientChainId,
     trimmedAmount: { amount, decimals },
@@ -214,6 +234,6 @@ export function parseTransferVaa(vaaHex: string): ParsedTransferVaa {
     emitterChainId,
     emitterAddress,
     sequence,
-    ...parseNttTransferPayload(payload),
+    ...parseNttTransferPayload(emitterChainId, payload),
   };
 }

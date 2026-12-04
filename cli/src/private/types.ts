@@ -14,6 +14,10 @@ export type RawAmount = Branded<bigint, "RawAmount">;
 export type TokenDecimals = Branded<number, "TokenDecimals">;
 export type WormholeChainId = Branded<number, "WormholeChainId">;
 export type VaaDigestHex32 = Branded<string, "VaaDigestHex32">;
+export type ManagerMessageDigestHex32 = Branded<
+  string,
+  "ManagerMessageDigestHex32"
+>;
 export type DeploymentName = Branded<string, "DeploymentName">;
 export type TransferNonceU32 = Branded<number, "TransferNonceU32">;
 
@@ -230,6 +234,12 @@ export function parseWormholeChainId(value: unknown): WormholeChainId {
 
 export function parseVaaDigestHex32(text: string): VaaDigestHex32 {
   return parseHex32(text) as string as VaaDigestHex32;
+}
+
+export function parseManagerMessageDigestHex32(
+  text: string
+): ManagerMessageDigestHex32 {
+  return parseHex32(text) as string as ManagerMessageDigestHex32;
 }
 
 const DEPLOYMENT_NAME_PATTERN = /^[a-z0-9-]{1,32}$/;

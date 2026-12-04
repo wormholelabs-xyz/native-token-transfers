@@ -7,7 +7,7 @@ const RECIPIENT_SUFFIX_HEX_LENGTH = 8;
 
 export interface SubmitConfirmation {
   network: NetworkName;
-  operation: "send" | "redeem";
+  operation: "send" | "redeem" | "release";
   deploymentName: string;
   route: string;
   amountText: string;

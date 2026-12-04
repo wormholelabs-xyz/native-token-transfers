@@ -1,4 +1,4 @@
-// yargs registration for `ntt private list|send|redeem`: argument parsing and dispatch.
+// yargs registration for `ntt private list|send|redeem|release`: argument parsing and dispatch.
 import { randomInt } from "node:crypto";
 import * as readline from "node:readline/promises";
 import type { Argv } from "yargs";
@@ -28,7 +28,17 @@ import {
   type SubmitConfirmation,
 } from "./confirmation.js";
 import { buildEthersSigner, deriveEthereumAddress } from "./evm.js";
-import { evmRedeemWithSigner, evmSendWithSigner } from "./evm-send.js";
+import {
+  EVM_RECEIPT_CONFIRMATIONS,
+  evmRedeemWithSigner,
+  evmReleaseWithSigner,
+  evmSendWithSigner,
+} from "./evm-send.js";
+import {
+  checkReleaseChainHasInboundQueue,
+  inboundResultLines,
+  type InboundFlowResult,
+} from "./inbound-transfer.js";
 import {
   partyAddressFor,
   resolveSendRecipient,
@@ -345,22 +355,98 @@ async function runRedeem(redeemArguments: RedeemArguments): Promise<void> {
             : "")
       );
   } else if (destinationChain === "Ethereum") {
-    const transceiver = deployment.chains.Ethereum!.transceiver;
+    const ethereum = deployment.chains.Ethereum!;
     const result = await evmRedeemWithSigner(
       buildEthersSigner(registry.network),
-      registry.network,
-      transceiver,
-      parsedVaa.bytes,
+      {
+        network: registry.network,
+        manager: ethereum.manager,
+        transceiver: ethereum.transceiver,
+        vaaBytes: parsedVaa.bytes,
+        managerMessageDigest: parsedVaa.managerMessageDigest,
+      },
       options
     );
-    if (result) console.log(`redeemed: tx ${result.txHash}`);
+    printInboundResult(result, "redeem", deployment.name, destinationChain);
   } else {
     const { solanaRedeem } = await import("./solana.js");
     const result = await solanaRedeem(
       { registry, deployment, vaaBytes: parsedVaa.bytes },
       options
     );
-    if (result.signature) console.log(`redeemed: tx ${result.signature}`);
+    printInboundResult(result, "redeem", deployment.name, destinationChain);
+  }
+}
+
+function printInboundResult(
+  result: InboundFlowResult,
+  operation: "redeem" | "release",
+  deploymentName: string,
+  destinationChain: ChainName
+): void {
+  const lines = inboundResultLines(result, {
+    operation,
+    releaseCommandText: `ntt private release --deployment ${deploymentName} --vaa <the same VAA hex>`,
+    releasedQualifierText:
+      destinationChain === "Ethereum"
+        ? `at ${EVM_RECEIPT_CONFIRMATIONS} confirmation`
+        : undefined,
+  });
+  for (const line of lines) console.log(line);
+}
+
+interface ReleaseArguments {
+  deployments?: string;
+  deployment: string;
+  vaa: string;
+  dryRun: boolean;
+  yes: boolean;
+}
+
+async function runRelease(releaseArguments: ReleaseArguments): Promise<void> {
+  const { registry } = loadAndPrintRegistry(releaseArguments.deployments);
+  const deployment = requireDeployment(registry, releaseArguments.deployment);
+  const parsedVaa = parseTransferVaa(releaseArguments.vaa);
+  const { sourceChain, destinationChain } = checkTransferVaaMatchesDeployment(
+    parsedVaa,
+    registry,
+    deployment
+  );
+  checkReleaseChainHasInboundQueue(destinationChain);
+  const options = { dryRun: releaseArguments.dryRun };
+  await confirmSubmit(
+    {
+      network: registry.network,
+      operation: "release",
+      deploymentName: deployment.name,
+      route: `${sourceChain} -> ${destinationChain}, sequence ${parsedVaa.sequence}`,
+      amountText: `${formatRawAmount(parsedVaa.trimmedAmount.amount, parsedVaa.trimmedAmount.decimals)} (wire amount)`,
+      recipientDescription: destinationChain,
+      recipient: parsedVaa.recipientAddress,
+    },
+    releaseArguments.dryRun,
+    releaseArguments.yes,
+    undefined
+  );
+  if (destinationChain === "Ethereum") {
+    const ethereum = deployment.chains.Ethereum!;
+    const result = await evmReleaseWithSigner(
+      buildEthersSigner(registry.network),
+      {
+        network: registry.network,
+        manager: ethereum.manager,
+        managerMessageDigest: parsedVaa.managerMessageDigest,
+      },
+      options
+    );
+    printInboundResult(result, "release", deployment.name, destinationChain);
+  } else {
+    const { solanaRelease } = await import("./solana.js");
+    const result = await solanaRelease(
+      { registry, deployment, vaaBytes: parsedVaa.bytes },
+      options
+    );
+    printInboundResult(result, "release", deployment.name, destinationChain);
   }
 }
 
@@ -515,6 +601,33 @@ export function registerPrivateCommands(yargs: Argv): Argv {
           dryRun: argv["dry-run"],
           yes: argv.yes,
           yesRecipient: argv["yes-recipient"],
+        })
+    )
+    .command(
+      "release",
+      "Release an inbound transfer that the rate limit queued (Ethereum or Solana)",
+      (y) =>
+        y
+          .option("deployment", {
+            describe: "deployment name from the registry",
+            type: "string",
+            demandOption: true,
+          })
+          .option("vaa", {
+            describe: "the guardian-signed VAA of the queued transfer, as hex",
+            type: "string",
+            demandOption: true,
+          })
+          .option("dry-run", DRY_RUN_OPTION)
+          .option("yes", YES_OPTION)
+          .option("deployments", DEPLOYMENTS_OPTION),
+      (argv) =>
+        runRelease({
+          deployments: argv.deployments,
+          deployment: argv.deployment,
+          vaa: argv.vaa,
+          dryRun: argv["dry-run"],
+          yes: argv.yes,
         })
     )
     .demandCommand();
