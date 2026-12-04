@@ -153,6 +153,32 @@ The SDK 3.7.3 packages use this DAR without a rebuild. LF 2.3 is valid on
 protocol versions 36 and 37. A rebuild makes a new package id, and each `gg`
 host vets the package id.
 
+## `splice-amulet` (test only: the LocalNet Amulet registry)
+
+`ntt-test` data-depends on `test-only/splice-amulet-0.1.25.dar`.
+`Test.TestAmuletCustody` runs the lock/unlock path against the real Amulet
+`TransferFactory`. Do not add this DAR to `ntt`, `wormhole-genesis` or
+`wormhole-genesis-test`.
+
+Provenance: `/app/splice-node/dars/splice-amulet-0.1.25.dar` in the image
+`ghcr.io/digital-asset/decentralized-canton-sync/docker/splice-app:0.10.2`
+(Splice 0.10.2, commit `e214318836feb7cee420dee33e85c7a6abbc7c04`).
+`splice-amulet-current.dar` in the same image has the same sha256. The
+main package id is
+`c5203dee918350373a993328e345872113bd5f8c8f0f51967014d813e583ae66`.
+It is SDK 3.5.2, LF target 2.3.
+
+The Splice 0.10.2 LocalNet uses this package. Its `AmuletRules` and
+`OpenMiningRound` contracts have this package id, and the `AmuletRules`
+config sets `packageConfig.amulet` to `0.1.25` (scan
+`/api/scan/v0/amulet-rules`).
+
+The DAR contains its dependencies: `splice-util-0.1.9`,
+`splice-token-standard-utils-2.0.1`, `splice-api-featured-app-v1` and `-v2`,
+`splice-api-reward-assignment-v1`, and the token-standard (V1, V2)
+interfaces. The V1 interface package ids are the same as the vendored
+`splice-api-token-*-v1-1.0.0.dar` package ids.
+
 ## sha256
 
 | DAR                                                    | consumed by  | sha256                                                             |
@@ -165,8 +191,9 @@ host vets the package id.
 | `splice-api-token-allocation-instruction-v1-1.0.0.dar` | each package | `e2607ca3a1d735a82d3066b78132aa8f94b1886c99a5f14148742d252c7220a2` |
 | `splice-api-token-burn-mint-v1-1.0.0.dar`              | each package | `a18e85c4841a278bce000df8329c3f0e2fee3b30b55dd6a31492d10a72b4f9c1` |
 | `splice-api-token-transfer-instruction-v1-1.0.0.dar`   | each package | `e4c73aa7ae73fb2fc330b938ffb99f568792321640ba4b9472902aa8d742c994` |
+| `test-only/splice-amulet-0.1.25.dar`                   | `ntt-test`   | `04c0f0f847c7a331f232ac6e714bf46b645397c2a3d1bc67dbb1c6054ff86ab1` |
 
 "Each package" is `ntt`, `ntt-test`, `wormhole-genesis` and
-`wormhole-genesis-test`.
+`wormhole-genesis-test`. A row with `ntt-test` is for that package only.
 
 Before you trust a copy, compare `sha256sum <file>` with this table.

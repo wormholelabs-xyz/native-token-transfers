@@ -33,3 +33,5 @@ data-dependencies:
   - ../dars/splice-api-token-allocation-instruction-v1-1.0.0.dar
   - ../dars/splice-api-token-burn-mint-v1-1.0.0.dar
   - ../dars/splice-api-token-transfer-instruction-v1-1.0.0.dar
+  # Test only: the Splice 0.10.2 LocalNet Amulet registry (canton/dars/README.md).
+  - ../dars/test-only/splice-amulet-0.1.25.dar
