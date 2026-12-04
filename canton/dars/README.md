@@ -17,12 +17,15 @@ Developers work on it in `wormholelabs-xyz/wormhole` under `canton/core`. This
 repo does not build it. This repo uses it as a pinned artifact, as it uses the
 Splice interfaces below.
 
-Provenance: built from wormhole branch canton/governance-replay-trie
-(PR #151), commit `3abc398a6`, version 0.13.0, SDK 3.7.3, LF target 2.3.
-The main package id is
-`2b142817d7d68c507498823771c9fa0b9ed5c660cb9233a33b0d19ce5537399f`.
+Provenance: built from wormhole branch integration/canton (PR #160), commit
+`12b700a4`, version 0.14.0, SDK 3.7.3, LF target 2.3. The main package id is
+`019a56e725ea0f84f0a5de9aa48a07da7a056a4020c65276cc110f7a64e87e3a`.
 The sha256 of the DAR is
-`7418198d679ef13256d904f1f25a3d2153ccc00d6d578beb77a2a86c992eb5da`.
+`4d600d9fc4fdc2c3ea43debb7fc4ae36b5cff1b8415042bdfccc24a2a9d71e34`.
+
+Version 0.14.0 adds `RetireEmitter`: the emitter owner archives an emitter. The
+address of a retired emitter can never be registered again. Version 0.14.0 has
+no `upgrades:` baseline.
 
 Version 0.13.0 has no `upgrades:` baseline. It records governance digests in
 the core governance replay trie, not in `CoreState`, and reserves the replay
@@ -183,7 +186,7 @@ interfaces. The V1 interface package ids are the same as the vendored
 
 | DAR                                                    | consumed by  | sha256                                                             |
 | ------------------------------------------------------ | ------------ | ------------------------------------------------------------------ |
-| `wormhole-core-0.13.0.dar`                             | each package | `7418198d679ef13256d904f1f25a3d2153ccc00d6d578beb77a2a86c992eb5da` |
+| `wormhole-core-0.14.0.dar`                             | each package | `4d600d9fc4fdc2c3ea43debb7fc4ae36b5cff1b8415042bdfccc24a2a9d71e34` |
 | `token-cip0056-0.2.0.dar`                              | each package | `fd193587c74f590bd6a1c782e56a351301e596f57ca3c4cb3dd180cfd3a19e02` |
 | `splice-api-token-metadata-v1-1.0.0.dar`               | each package | `455eb160cb5abd4ae9918a6fbb9dad471f721adda39f0e5c76feef08d05637fc` |
 | `splice-api-token-holding-v1-1.0.0.dar`                | each package | `ef75f8eb41a65810221784fdb78bb9dfac7cb22245aba14fa7cb7f69c34e0175` |

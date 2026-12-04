@@ -80,14 +80,17 @@ the upgrades of a package in order.
 
 ### Version 0.11.0 is not upgrade-compatible
 
-Version 0.11.0 builds against core 0.13.0 (`2b142817...`, SDK 3.7.3) and has
+Version 0.11.0 builds against core 0.14.0 (`019a56e7...`, SDK 3.7.3) and has
 the package id
 `d32446827c7fc510b0749b511f1e950ab0e179aa53723822245d4f9d8fd54c92`.
-`wormhole-genesis` 0.7.0 builds against `ntt` 0.11.0 and core 0.13.0. It has
+`wormhole-genesis` 0.7.0 builds against `ntt` 0.11.0 and core 0.14.0. It has
 the package id
 `70fb51b7bbd0b366c11549ae6a08d119b7baf8c3a83156c698fc9dfa3a957303`.
 
 Version 0.11.0 changes these values:
+
+- Core 0.14.0 adds `RetireEmitter`. Core 0.14.0 is not upgrade-compatible
+  with core 0.13.0.
 
 - Version 0.11.0 has no `AdminTransferProposal`. `NttManager` has the field
   `pendingAdmin : Optional Party`. `ProposeAdminTransfer` is consuming and
@@ -1155,6 +1158,10 @@ A gg-adminned deployment has two more governance actions. Each requires
   from 1 to 255 bytes. The packet has exactly 77 + `partyLength` bytes. The
   choice sets `pendingAdmin` to `newAdmin`. `newAdmin` is not `gg` and not
   `nttCustody`. No other transfer is pending.
+
+**Operator rule: keep the transceiver `Emitter` of a live manager.** Do not
+retire a transceiver Emitter while its NttManager is live. The manager can then
+never publish again, and the disclosure flows fail.
 
 **Operator rule: re-sign a standby pause VAA after each epoch change.** A
 signed pause VAA pins one `configEpoch`. Each change that increases
