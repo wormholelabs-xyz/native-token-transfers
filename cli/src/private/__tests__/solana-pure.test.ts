@@ -94,18 +94,6 @@ function fakeStatusRpc(script: {
     readSignatureStatus: async () => nextStatusRead(),
     readFinalizedPosition: async () => nextFinalizedPosition(),
   };
-  Object.assign(rpc, {
-    async getSignatureConfirmationStatus() {
-      const status = nextStatusRead().status;
-      return (
-        status && {
-          confirmationStatus: status.commitment,
-          failed: status.failed,
-        }
-      );
-    },
-    getFinalizedBlockHeight: async () => nextFinalizedPosition().blockHeight,
-  });
   return { rpc, statusReadCount: () => statusReadCount };
 }
 
@@ -369,6 +357,30 @@ describe("waitForSolanaConfirmation: expired needs two absent polls in a row pas
       );
       if (expectedStatusReadCount !== undefined)
         expect(statusReadCount()).toBe(expectedStatusReadCount);
+    }
+  );
+});
+
+describe("waitForSolanaConfirmation preconditions", () => {
+  test.each([
+    [-1, /negative/],
+    [1.5, /not an integer/],
+    [Number.NaN, /not an integer/],
+  ])(
+    "lastValidBlockHeight %p is rejected before any read",
+    async (height, message) => {
+      const { rpc, statusReadCount } = fakeStatusRpc({
+        statuses: [confirmedSucceeded],
+        finalizedBlockHeights: [BELOW_LIMIT],
+      });
+      await expect(
+        waitForSolanaConfirmation(rpc, "sig", height, {
+          pollIntervalMs: 1,
+          wallClockCapMs: 10,
+          sleep: noSleep,
+        })
+      ).rejects.toThrow(message);
+      expect(statusReadCount()).toBe(0);
     }
   );
 });
