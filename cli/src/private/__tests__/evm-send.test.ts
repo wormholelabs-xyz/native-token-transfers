@@ -6,7 +6,10 @@ import {
   TransferBroadcastUnconfirmedError,
   evmSendWithSigner,
   readEvmInboundViews,
+  evmRedeemWithSigner,
+  evmReleaseWithSigner,
   type EthereumCallResult,
+  type EthereumLogSummary,
   type EthereumReceiptSummary,
   type EthereumSigner,
   type EthereumTransactionRequest,
@@ -17,7 +20,9 @@ import {
   parseRawAmount,
   type Hex32,
 } from "../types.js";
+import { parseTransferVaa } from "../vaa.js";
 import { retiredCanburnRegistryJson } from "./fixtures/registry.js";
+import { ETH_TRANSFER_VAA } from "./fixtures/vaas.js";
 
 const registry = validateRegistry(retiredCanburnRegistryJson());
 const deployment = requireDeployment(registry, "canburn");
@@ -300,6 +305,7 @@ describe("evmSendWithSigner", () => {
 
 describe("readEvmInboundViews", () => {
   const inboundManagerAbi = new Interface([
+    "function messageAttestations(bytes32) view returns (uint8)",
     "function isMessageApproved(bytes32) view returns (bool)",
     "function isMessageExecuted(bytes32) view returns (bool)",
     "function getInboundQueuedTransfer(bytes32) view returns (tuple(uint72 amount, uint64 txTimestamp, address recipient))",
@@ -327,6 +333,11 @@ describe("readEvmInboundViews", () => {
         calls.push({ selector, blockNumber });
         expect(request.to).toBe(ethereum.manager);
         const fn = inboundManagerAbi.getFunction(selector)!;
+        if (fn.name === "messageAttestations")
+          return {
+            kind: "returned",
+            returnData: inboundManagerAbi.encodeFunctionResult(fn, [1]),
+          };
         if (fn.name === "isMessageApproved")
           return {
             kind: "returned",
@@ -390,7 +401,12 @@ describe("readEvmInboundViews", () => {
     });
     expect(
       await readEvmInboundViews(signer, ethereum.manager, DIGEST, READ_BLOCK)
-    ).toEqual({ approved: true, executed: true, queue: expectedQueue });
+    ).toEqual({
+      attestationCount: 1,
+      approved: true,
+      executed: true,
+      queue: expectedQueue,
+    });
     for (const call of calls) expect(call.blockNumber).toBe(READ_BLOCK);
   });
 
@@ -407,5 +423,236 @@ describe("readEvmInboundViews", () => {
     await expect(
       readEvmInboundViews(signer, ethereum.manager, DIGEST, READ_BLOCK)
     ).rejects.toThrow(/getInboundQueuedTransfer reverted/);
+  });
+});
+
+describe("evmRedeemWithSigner and evmReleaseWithSigner inbound state", () => {
+  const flowManagerAbi = new Interface([
+    "function messageAttestations(bytes32) view returns (uint8)",
+    "function isMessageApproved(bytes32) view returns (bool)",
+    "function isMessageExecuted(bytes32) view returns (bool)",
+    "function getInboundQueuedTransfer(bytes32) view returns (tuple(uint72 amount, uint64 txTimestamp, address recipient))",
+    "function rateLimitDuration() view returns (uint64)",
+    "function isPaused() view returns (bool)",
+    "function executeMsg(uint16, bytes32, tuple(bytes32 id, bytes32 sender, bytes payload))",
+    "function completeInboundQueuedTransfer(bytes32)",
+  ]);
+  const TRANSFER_REDEEMED_TOPIC = id("TransferRedeemed(bytes32)");
+  const parsedVaa = parseTransferVaa(ETH_TRANSFER_VAA);
+  const noSleepBounds = {
+    attempts: 3,
+    intervalMs: 1,
+    sleep: async () => {},
+  };
+
+  interface ScriptedViews {
+    attestationCount: number;
+    approved: boolean;
+    executed: boolean;
+  }
+
+  function fakeInboundSigner(script: {
+    latestBlockNumbers: bigint[];
+    viewsAtBlock: (blockNumber: bigint) => ScriptedViews;
+    receipt:
+      | { status: number; blockNumber: bigint; logs: EthereumLogSummary[] }
+      | "throws";
+  }) {
+    let latestReadCount = 0;
+    const viewBlockNumbers: bigint[] = [];
+    const signedRequests: EthereumTransactionRequest[] = [];
+    const signer: EthereumSigner = {
+      getAddress: async () => SENDER,
+      getChainId: async () => 1n,
+      call: async () => "0x",
+      estimateGas: async () => 21000n,
+      async callAtBlock(request, blockNumber): Promise<EthereumCallResult> {
+        viewBlockNumbers.push(blockNumber);
+        expect(request.to).toBe(ethereum.manager);
+        const fn = flowManagerAbi.getFunction(request.data.slice(0, 10))!;
+        const views = script.viewsAtBlock(blockNumber);
+        const values: Record<string, unknown[]> = {
+          messageAttestations: [views.attestationCount],
+          isMessageApproved: [views.approved],
+          isMessageExecuted: [views.executed],
+          getInboundQueuedTransfer: [[0n, 0n, SENDER]],
+          rateLimitDuration: [86_400n],
+          isPaused: [false],
+        };
+        return {
+          kind: "returned",
+          returnData: flowManagerAbi.encodeFunctionResult(fn, values[fn.name]),
+        };
+      },
+      async readBlock(blockTag) {
+        if (blockTag !== "latest")
+          return { number: blockTag, timestampSeconds: 1_800_000_000n };
+        const number =
+          script.latestBlockNumbers[
+            Math.min(latestReadCount, script.latestBlockNumbers.length - 1)
+          ];
+        latestReadCount++;
+        return { number, timestampSeconds: 1_800_000_000n };
+      },
+      async signTransaction(request) {
+        signedRequests.push(request);
+        return {
+          signedTransactionHex: "0xsigned",
+          hash: `0x${"7".repeat(64)}`,
+        };
+      },
+      async broadcastSignedTransaction() {},
+      async waitForReceipt(hash) {
+        if (script.receipt === "throws") throw new Error("timeout");
+        return { hash, ...script.receipt };
+      },
+    };
+    return { signer, viewBlockNumbers, signedRequests };
+  }
+
+  const nothingYet: ScriptedViews = {
+    attestationCount: 0,
+    approved: false,
+    executed: false,
+  };
+  const executedViews: ScriptedViews = {
+    attestationCount: 2,
+    approved: true,
+    executed: true,
+  };
+  const redeemParameters = {
+    network: registry.network,
+    manager: ethereum.manager,
+    transceiver: ethereum.transceiver,
+    parsedVaa,
+  };
+
+  test("threshold 2, one transceiver attests: the confirmed redeem reports not approved", async () => {
+    const { signer } = fakeInboundSigner({
+      latestBlockNumbers: [100n],
+      viewsAtBlock: (blockNumber) =>
+        blockNumber >= 101n
+          ? { attestationCount: 1, approved: false, executed: false }
+          : nothingYet,
+      receipt: { status: 1, blockNumber: 101n, logs: [] },
+    });
+    expect(
+      await evmRedeemWithSigner(
+        signer,
+        redeemParameters,
+        { dryRun: false },
+        noSleepBounds
+      )
+    ).toEqual({
+      kind: "submitted",
+      transactionId: `0x${"7".repeat(64)}`,
+      state: { kind: "NotApproved" },
+    });
+  });
+
+  test("a reverted redeem reads the state at or after the revert block, past a lagging backend", async () => {
+    const { signer, viewBlockNumbers } = fakeInboundSigner({
+      latestBlockNumbers: [100n, 103n, 106n],
+      viewsAtBlock: (blockNumber) =>
+        blockNumber >= 105n ? executedViews : nothingYet,
+      receipt: { status: 0, blockNumber: 105n, logs: [] },
+    });
+    const result = await evmRedeemWithSigner(
+      signer,
+      redeemParameters,
+      { dryRun: false },
+      noSleepBounds
+    );
+    expect(result.kind).toBe("submitError");
+    expect(result.state).toEqual({ kind: "Released" });
+    const viewBlocksAfterSubmit = viewBlockNumbers.filter(
+      (blockNumber) => blockNumber !== 100n
+    );
+    expect(viewBlocksAfterSubmit.length).toBeGreaterThan(0);
+    for (const blockNumber of viewBlocksAfterSubmit)
+      expect(blockNumber >= 105n).toBe(true);
+  });
+
+  test("an unconfirmed redeem reads the state at or after the block of the read before it", async () => {
+    const { signer, viewBlockNumbers } = fakeInboundSigner({
+      latestBlockNumbers: [100n, 99n, 101n],
+      viewsAtBlock: (blockNumber) =>
+        blockNumber >= 101n ? executedViews : nothingYet,
+      receipt: "throws",
+    });
+    const result = await evmRedeemWithSigner(
+      signer,
+      redeemParameters,
+      { dryRun: false },
+      noSleepBounds
+    );
+    expect(result).toMatchObject({
+      kind: "submitError",
+      state: { kind: "Released" },
+    });
+    expect(viewBlockNumbers.includes(99n)).toBe(false);
+  });
+
+  test("a reverted redeem with a backend behind the revert block in every attempt throws the revert", async () => {
+    const { signer } = fakeInboundSigner({
+      latestBlockNumbers: [100n, 103n],
+      viewsAtBlock: (blockNumber) =>
+        blockNumber >= 105n ? executedViews : nothingYet,
+      receipt: { status: 0, blockNumber: 105n, logs: [] },
+    });
+    await expect(
+      evmRedeemWithSigner(
+        signer,
+        redeemParameters,
+        { dryRun: false },
+        noSleepBounds
+      )
+    ).rejects.toThrow(/reverted on chain/);
+  });
+
+  test("release of an approved, not executed message calls executeMsg with the VAA message", async () => {
+    const { signer, signedRequests } = fakeInboundSigner({
+      latestBlockNumbers: [100n],
+      viewsAtBlock: (blockNumber) =>
+        blockNumber >= 101n
+          ? executedViews
+          : { attestationCount: 1, approved: true, executed: false },
+      receipt: {
+        status: 1,
+        blockNumber: 101n,
+        logs: [
+          {
+            address: ethereum.manager,
+            topics: [
+              TRANSFER_REDEEMED_TOPIC,
+              `0x${parsedVaa.managerMessageDigest}`,
+            ],
+            data: "0x",
+          },
+        ],
+      },
+    });
+    const result = await evmReleaseWithSigner(
+      signer,
+      { network: registry.network, manager: ethereum.manager, parsedVaa },
+      { dryRun: false },
+      noSleepBounds
+    );
+    expect(result).toMatchObject({
+      kind: "submitted",
+      state: { kind: "Released" },
+    });
+    expect(signedRequests.length).toBe(1);
+    expect(signedRequests[0].to).toBe(ethereum.manager);
+    const decoded = flowManagerAbi.decodeFunctionData(
+      "executeMsg",
+      signedRequests[0].data
+    );
+    expect(Number(decoded[0])).toBe(parsedVaa.emitterChainId);
+    expect(String(decoded[1]).slice(2)).toBe(parsedVaa.sourceManager);
+    expect(String(decoded[2].id).slice(2)).toBe(parsedVaa.managerMessage.id);
+    expect(String(decoded[2].sender).slice(2)).toBe(
+      parsedVaa.managerMessage.sender
+    );
   });
 });

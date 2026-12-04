@@ -32,7 +32,14 @@ const queuedUntil: InboundTransferState = {
 };
 const releasableNow: InboundTransferState = {
   kind: "ReleasableNow",
-  releaseTimestampSeconds: NOW_SECONDS - 60n,
+  releaseAction: {
+    kind: "ReleaseQueuedTransfer",
+    releaseTimestampSeconds: NOW_SECONDS - 60n,
+  },
+};
+const releasableByExecution: InboundTransferState = {
+  kind: "ReleasableNow",
+  releaseAction: { kind: "ExecuteApprovedMessage" },
 };
 const released: InboundTransferState = { kind: "Released" };
 
@@ -48,12 +55,24 @@ describe("classifySolanaInboxReleaseStatus", () => {
     [
       "ReleaseAfter equal to the cluster time (release_inbound accepts it)",
       { kind: "ReleaseAfter", releaseTimestampSeconds: NOW_SECONDS },
-      { kind: "ReleasableNow", releaseTimestampSeconds: NOW_SECONDS },
+      {
+        kind: "ReleasableNow",
+        releaseAction: {
+          kind: "ReleaseQueuedTransfer",
+          releaseTimestampSeconds: NOW_SECONDS,
+        },
+      },
     ],
     [
       "ReleaseAfter in the past",
       { kind: "ReleaseAfter", releaseTimestampSeconds: NOW_SECONDS - 1n },
-      { kind: "ReleasableNow", releaseTimestampSeconds: NOW_SECONDS - 1n },
+      {
+        kind: "ReleasableNow",
+        releaseAction: {
+          kind: "ReleaseQueuedTransfer",
+          releaseTimestampSeconds: NOW_SECONDS - 1n,
+        },
+      },
     ],
     ["Released", { kind: "Released" }, released],
   ] as const)("%s", (_caseName, releaseStatus, expected) => {
@@ -123,20 +142,42 @@ describe("classifyEvmInboundViews", () => {
   const queuedAt = NOW_SECONDS - RATE_LIMIT_DURATION_SECONDS;
   test.each([
     [
-      "not approved",
-      { approved: false, executed: false, queue: { kind: "Empty" } },
+      "no attestation",
+      {
+        attestationCount: 0,
+        approved: false,
+        executed: false,
+        queue: { kind: "Empty" },
+      },
       NOW_SECONDS,
       notReceived,
     ],
     [
-      "approved, not executed",
-      { approved: true, executed: false, queue: { kind: "Empty" } },
+      "1 attestation below a threshold of 2",
+      {
+        attestationCount: 1,
+        approved: false,
+        executed: false,
+        queue: { kind: "Empty" },
+      },
       NOW_SECONDS,
       notApproved,
     ],
     [
+      "approved, not executed (threshold lowered after the attestations): executeMsg releases it",
+      {
+        attestationCount: 1,
+        approved: true,
+        executed: false,
+        queue: { kind: "Empty" },
+      },
+      NOW_SECONDS,
+      releasableByExecution,
+    ],
+    [
       "executed and queued, release time in the future",
       {
+        attestationCount: 1,
         approved: true,
         executed: true,
         queue: {
@@ -154,6 +195,7 @@ describe("classifyEvmInboundViews", () => {
     [
       "executed and queued, block time at duration - 1",
       {
+        attestationCount: 1,
         approved: true,
         executed: true,
         queue: {
@@ -168,6 +210,7 @@ describe("classifyEvmInboundViews", () => {
     [
       "executed and queued, block time at duration",
       {
+        attestationCount: 1,
         approved: true,
         executed: true,
         queue: {
@@ -177,23 +220,44 @@ describe("classifyEvmInboundViews", () => {
         },
       },
       NOW_SECONDS,
-      { kind: "ReleasableNow", releaseTimestampSeconds: NOW_SECONDS },
+      {
+        kind: "ReleasableNow",
+        releaseAction: {
+          kind: "ReleaseQueuedTransfer",
+          releaseTimestampSeconds: NOW_SECONDS,
+        },
+      },
     ],
     [
       "executed with an empty queue",
-      { approved: true, executed: true, queue: { kind: "Empty" } },
+      {
+        attestationCount: 1,
+        approved: true,
+        executed: true,
+        queue: { kind: "Empty" },
+      },
       NOW_SECONDS,
       released,
     ],
     [
       "executed, queue views revert with NotImplemented",
-      { approved: true, executed: true, queue: { kind: "NoQueue" } },
+      {
+        attestationCount: 1,
+        approved: true,
+        executed: true,
+        queue: { kind: "NoQueue" },
+      },
       NOW_SECONDS,
       released,
     ],
     [
       "executed after a threshold rise (not approved now), empty queue",
-      { approved: false, executed: true, queue: { kind: "Empty" } },
+      {
+        attestationCount: 1,
+        approved: false,
+        executed: true,
+        queue: { kind: "Empty" },
+      },
       NOW_SECONDS,
       released,
     ],
@@ -207,6 +271,7 @@ describe("classifyEvmInboundViews", () => {
     [
       "queued but not executed",
       {
+        attestationCount: 1,
         approved: true,
         executed: false,
         queue: {
@@ -220,6 +285,7 @@ describe("classifyEvmInboundViews", () => {
     [
       "queued with a zero rate limit duration",
       {
+        attestationCount: 1,
         approved: true,
         executed: true,
         queue: {
@@ -344,12 +410,22 @@ describe("checkEvmReceiptLogsAgreeWithState", () => {
     ).toThrow(message);
   });
 
-  test("a release receipt needs the TransferRedeemed log", () => {
+  test("a release receipt with a released state needs the TransferRedeemed log", () => {
     expect(() =>
       checkEvmReceiptLogsAgreeWithState([], manager, digest, released, {
         requireRedeemedLog: true,
       })
     ).toThrow(/TransferRedeemed/);
+    // The release flow reports a state that is not released; the log check accepts it.
+    expect(() =>
+      checkEvmReceiptLogsAgreeWithState(
+        [queuedLog(manager, digest)],
+        manager,
+        digest,
+        queuedUntil,
+        { requireRedeemedLog: true }
+      )
+    ).not.toThrow();
     expect(() =>
       checkEvmReceiptLogsAgreeWithState(
         [redeemedLog(manager, digest)],
@@ -393,12 +469,13 @@ describe("parseTransferVaa managerMessageDigest", () => {
 
 describe("describeInboundTransferState", () => {
   test.each([
-    [notReceived, /not received/],
-    [notApproved, /not approved/],
-    [queuedUntil, /queued.*until/],
-    [releasableNow, /releasable/],
-    [released, /^released/],
-  ] as const)("%o", (state, pattern) => {
+    ["not received", notReceived, /not received/],
+    ["not approved", notApproved, /not approved/],
+    ["queued", queuedUntil, /queued.*until/],
+    ["releasable after the rate limit", releasableNow, /releasable since/],
+    ["releasable by execution", releasableByExecution, /approved.*releasable/],
+    ["released", released, /^released/],
+  ] as const)("%s", (_caseName, state, pattern) => {
     const text = describeInboundTransferState(state);
     expect(text).toMatch(pattern);
     expect(text).not.toContain("redeemed");
@@ -433,6 +510,7 @@ describe("runInboundRedeem", () => {
   test.each([
     ["queued", queuedUntil],
     ["releasable now", releasableNow],
+    ["approved, not executed", releasableByExecution],
     ["released", released],
   ] as const)(
     "a second redeem on a %s item submits nothing",
@@ -465,6 +543,19 @@ describe("runInboundRedeem", () => {
       state: released,
     });
     expect(record.submitCount).toBe(1);
+  });
+
+  test("a confirmed redeem below the attestation threshold reports not approved", async () => {
+    const { steps } = fakeRedeemSteps({
+      stateBefore: notReceived,
+      submit: "confirmed",
+      stateAfter: notApproved,
+    });
+    expect(await runInboundRedeem(steps, { dryRun: false })).toEqual({
+      kind: "submitted",
+      transactionId: "sig-redeem",
+      state: notApproved,
+    });
   });
 
   test("a confirmed redeem that the rate limit queued reports the queued state", async () => {
@@ -626,6 +717,21 @@ describe("runInboundRelease", () => {
       expect(record.submitCount).toBe(0);
     }
   );
+
+  test("an approved, not executed item is released", async () => {
+    const { steps, record } = fakeReleaseSteps({
+      stateBefore: releasableByExecution,
+      paused: false,
+      submit: "confirmed",
+      stateAfter: released,
+    });
+    expect(await runInboundRelease(steps, { dryRun: false })).toEqual({
+      kind: "submitted",
+      transactionId: "sig-release",
+      state: released,
+    });
+    expect(record.submitCount).toBe(1);
+  });
 
   test("a release while the manager is paused is refused", async () => {
     const { steps, record } = fakeReleaseSteps({
