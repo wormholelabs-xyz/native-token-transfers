@@ -127,8 +127,8 @@ Version 0.9.x changes these values:
   `tryMessageFeeGovernanceTimestampForRegenesis` for the earlier `CoreState`.
   `AcceptGenesis` checks it and copies it into the new `CoreState`.
 - No `ntt` or `wormhole-genesis` choice exercises `ConsumeDigest`. The CI
-  script `ci/check_dars_never_exercise_consume_digest.sh` checks the built
-  DARs.
+  script `ci/check_dars_never_exercise_consume_digest.sh` checks every package
+  in each built DAR: the main package and each dependency package.
 
 Version 0.8.x changed these values:
 
@@ -787,6 +787,23 @@ stale or wrong peer cannot send the tokens to a destination manager that the
 user did not select. The SDK option is `recipientManager`. The CLI and the
 manual route pass the destination manager of their own configuration
 (`TestDestinationManagerPin`).
+
+The peer manager address is the 32-byte universal address that the peer
+chain writes as `sourceNttManager` in its transfers. The route and the SDK
+convert a native address with `toUniversal`:
+
+| Chain | Native manager address | Universal address |
+|---|---|---|
+| EVM | The `NttManager` contract address (20 bytes) | The address, left-padded with zeros to 32 bytes |
+| Solana | The NTT program id (base58) | The 32 bytes of the program id |
+| Sui | The object id of the manager `State` object (`0x` and 64 hex) | The 32 bytes of the object id |
+
+The Sui form comes from `ntt_common::outbound_message::new`. It sets
+`source_ntt_manager` from `contract_auth::auth_as`, which returns
+`object::id_address` of the manager `State` object. The package id of the
+manager is a different value. Canton rejects a Sui transfer when the peer
+holds the package id (`admin.test.ts`, "stores a Sui manager as the universal address a transfer
+pins").
 
 `Transfer` takes these arguments: `user`, `transceiverEmitterCid`,
 `coreStateCid`, `ledgerCid` (lock/unlock only), `recipientChain`,
