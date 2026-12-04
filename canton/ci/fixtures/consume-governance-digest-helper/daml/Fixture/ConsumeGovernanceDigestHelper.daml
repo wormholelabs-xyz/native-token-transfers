@@ -1,0 +1,19 @@
+-- Guard fixture: a choice that consumes a governance digest through the core
+-- helper, without a reference to the ConsumeDigest record.
+module Fixture.ConsumeGovernanceDigestHelper where
+
+import Wormhole.Core.Bytes (VaaDigest)
+import Wormhole.Core.Replay (ReplayNode)
+import Wormhole.Core.State (consumeGovernanceDigest)
+
+template ConsumeGovernanceDigestHelper with
+    guardianGovernance : Party
+  where
+    signatory guardianGovernance
+
+    choice ConsumeThroughHelper : ContractId ReplayNode
+      with
+        replayNodeCid : ContractId ReplayNode
+        digest : VaaDigest
+      controller guardianGovernance
+      do consumeGovernanceDigest guardianGovernance replayNodeCid digest
