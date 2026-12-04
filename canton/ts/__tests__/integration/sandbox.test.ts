@@ -57,7 +57,9 @@ import {
   CantonNtt,
   HttpNttFlowSource,
   NttAnchorError,
+  flowLockedLedger,
   register,
+  vaaDigest,
 } from "../../src/index.js";
 
 jest.setTimeout(300_000);
@@ -530,6 +532,72 @@ else
       expect(await balance(setup.locking)).toBe(before);
     });
 
+    it("submits the replay of a Release above the LockedLedger balance, and the ledger answers with the replay rejection", async () => {
+      // Only the served ReplayNode's record of the digest lets this replay reach the ledger. Release consumes the
+      // digest before its balance assertion, so the answer is the replay rejection.
+      if (!redeemedRelease) throw new Error("the Release test did not run");
+      await sleep(FLOW_CACHE_MS);
+      const ledgerBalanceUnits = flowLockedLedger(
+        await locking.verifiedFlow(
+          "release",
+          { digest: vaaDigest(redeemedRelease.hash), recipient: setup.user },
+          { recipient: setup.user }
+        )
+      ).balance;
+      // LockedLedger units are 10^-10; the VAA carries 8 decimals.
+      const wireAmount = ledgerBalanceUnits / 100n;
+      expect(wireAmount).toBeGreaterThan(0n);
+      const drainingRelease = transferVaa(
+        setup.locking,
+        setup.user,
+        wireAmount
+      );
+      await signer.signAndSend(
+        await collect(
+          locking.redeem(
+            [drainingRelease],
+            new CantonAddress(setup.user) as never
+          )
+        )
+      );
+      await sleep(FLOW_CACHE_MS);
+      const otherSigner = new CantonLocalSigner("Canton", ledger, setup.other, {
+        userId: USER_ID,
+      });
+      const replay = await otherSigner
+        .signAndSend(
+          await collect(
+            locking.redeem(
+              [drainingRelease],
+              new CantonAddress(setup.other) as never,
+              { recipient: setup.user }
+            )
+          )
+        )
+        .catch((err: Error) => err);
+      expect(replay).toBeInstanceOf(CantonLedgerError);
+      expect((replay as CantonLedgerError).body).toContain(
+        "digest already consumed"
+      );
+      expect(
+        locking.redeemRejectionProvesDigestConsumed(replay, drainingRelease)
+      ).toBe(true);
+      named["releaseBelowLedgerReplayError"] = (
+        replay as CantonLedgerError
+      ).body.slice(0, 2000);
+      // Lock the released amount again for the later tests.
+      await signer.signAndSend(
+        await collect(
+          locking.transfer(
+            new CantonAddress(setup.user) as never,
+            wireAmount * 100n,
+            { chain: peerChain, address: EVM_RECIPIENT },
+            { queue: false, recipientManager: peerManager }
+          )
+        )
+      );
+    });
+
     it("refuses a redeem to a recipient without a preapproval, before anything is submitted", async () => {
       const submitsBefore = submitCount();
       const toOther = (deployment: DeploymentSetup) =>
@@ -544,7 +612,9 @@ else
           }
         )
       ).catch((err: Error) => err);
-      expect(String(mint)).toMatch(/the VAA stays redeemable/);
+      expect(String(mint)).toMatch(
+        /the flow service's ReplayNode does not record the digest, so the VAA stays redeemable/
+      );
       // Release: the CoinFactory needs the recipient's TransferPreapproval, which the flow lacks.
       const release = await collect(
         locking.redeem(

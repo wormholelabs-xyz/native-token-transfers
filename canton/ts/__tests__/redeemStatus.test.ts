@@ -184,6 +184,57 @@ describe("redeemRejectionProvesDigestConsumed", () => {
       MINT_DIGEST,
     ],
     [
+      "a duplicate whose change id holds the command id only in its party set",
+      () =>
+        duplicateRejection((body) => {
+          body.context["changeId"] =
+            `ChangeId(ntt-sdk-test,other-command,Set(x,${redeemCommandId(MINT_DIGEST)},y))`;
+        }),
+      MINT_DIGEST,
+    ],
+    [
+      "a duplicate whose change id has text after the party set",
+      () =>
+        duplicateRejection((body) => {
+          body.context["changeId"] = `${body.context["changeId"]!}x`;
+        }),
+      MINT_DIGEST,
+    ],
+    [
+      "a duplicate whose change id holds a longer command id",
+      () =>
+        duplicateRejection((body) => {
+          body.context["changeId"] = body.context["changeId"]!.replace(
+            redeemCommandId(MINT_DIGEST),
+            `${redeemCommandId(MINT_DIGEST)}0`
+          );
+        }),
+      MINT_DIGEST,
+    ],
+    [
+      "a replay whose commands hold the command id only inside another field",
+      () =>
+        replayRejection((body) => {
+          const commandIdField = `commandId: '${redeemCommandId(MINT_DIGEST)}'`;
+          body.context["commands"] = body.context["commands"]!.replace(
+            commandIdField,
+            "commandId: 'other-command'"
+          ).replace("workflowId: }", `workflowId: x${commandIdField}}`);
+        }),
+      MINT_DIGEST,
+    ],
+    [
+      "a replay whose commands hold two commandId fields",
+      () =>
+        replayRejection((body) => {
+          body.context["commands"] = body.context["commands"]!.replace(
+            "workflowId: }",
+            "workflowId: , commandId: 'other-command'}"
+          );
+        }),
+      MINT_DIGEST,
+    ],
+    [
       "the recorded stale-contract rejection",
       () =>
         ledgerRejection(
@@ -349,11 +400,13 @@ describe("redeem when the served ReplayNode records the digest", () => {
 
   it("keeps the coverage check when the served ReplayNode does not record the digest", async () => {
     const { source, served } = sourceServing(staleReleaseFlow());
-    await expect(
-      collect(
-        nttOf("locking", { flowSource: source }).redeem([RELEASE_VAA], USER)
-      )
-    ).rejects.toThrow(NttAnchorError);
+    const refusal = await collect(
+      nttOf("locking", { flowSource: source }).redeem([RELEASE_VAA], USER)
+    ).catch((err: Error) => err);
+    expect(refusal).toBeInstanceOf(NttAnchorError);
+    expect((refusal as Error).message).toMatch(
+      /the LockedLedger tracks no custody holding; nothing has been submitted; the flow service's ReplayNode does not record the digest, so the VAA stays redeemable$/
+    );
     expect(served()).toBe(2);
   });
 });

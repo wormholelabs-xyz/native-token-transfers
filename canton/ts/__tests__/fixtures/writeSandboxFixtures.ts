@@ -193,6 +193,11 @@ function sandboxFixture(recording: Recording) {
     staleRejection: { status: stale.status, body: stale.body },
     mintDuplicateError: namedValue(recording, "mintDuplicateError"),
     mintReplayError: namedValue(recording, "mintReplayError"),
+    releaseReplayError: namedValue(recording, "releaseReplayError"),
+    releaseBelowLedgerReplayError: namedValue(
+      recording,
+      "releaseBelowLedgerReplayError"
+    ),
     executed: {
       vaa: namedValue(recording, "executedVaa"),
       before: flowAt(recording, "executedFlowBefore"),
