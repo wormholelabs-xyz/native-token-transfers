@@ -66,15 +66,15 @@ fill the cap.
 - `GET /v1/flows/{flow}` — the disclosure set of one flow. A role labels each
   contract. The parameters of each flow are:
 
-  | Flow           | Parameters                                                                               |
-  | -------------- | ---------------------------------------------------------------------------------------- |
-  | `release`      | `manager`, `digest`, `recipient` (optional)                                              |
-  | `mint`         | `manager`, `digest`, `recipient`                                                         |
-  | `set-peer`     | `manager`, `digest`                                                                      |
-  | `accept-admin` | `manager`, `digest`                                                                      |
-  | `transfer`     | `manager`                                                                                |
-  | `register`     | `admin`, `instrument-admin`, `instrument-id`, `gg` (optional), `by-vaa` (bool, optional) |
-  | `consolidate`  | `manager`                                                                                |
+  | Flow           | Parameters                                                                                                                  |
+  | -------------- | --------------------------------------------------------------------------------------------------------------------------- |
+  | `release`      | `manager`, `digest`, `recipient` (optional)                                                                                 |
+  | `mint`         | `manager`, `digest`, `recipient`                                                                                            |
+  | `set-peer`     | `manager`, `digest`                                                                                                         |
+  | `accept-admin` | `manager`, `digest`                                                                                                         |
+  | `transfer`     | `manager`                                                                                                                   |
+  | `register`     | `admin`, `instrument-admin`, `instrument-id`, `gg` (optional), `by-vaa` (bool, optional), `vaa-digest` (with `by-vaa=true`) |
+  | `consolidate`  | `manager`                                                                                                                   |
 
 `manager` is the manager address and `digest` is the VAA hash. Each is a hex
 string of 64 characters. `recipient`, `gg`, `admin` and `instrument-admin` are
@@ -146,6 +146,12 @@ With `by-vaa=true`, `instrument-admin` must be `gg`, because
 `instrument-id` against the VAA. A burn/mint registration with
 `RegisterManager` must also give `instrument-admin=gg`. The request does not
 have the token configuration, so the service does not check this case.
+
+With `by-vaa=true`, the request needs `vaa-digest`: the 64-hex digest of the
+registration VAA. The service then also serves the node of the governance
+replay trie of the `NttGovernance` root that covers the digest
+(`ntt-governance:<rootIdentity>`). `RegisterManagerByVaa` consumes the digest
+in that node. Without `by-vaa=true`, a `vaa-digest` gives 400.
 
 The service reads `nextId` from the `NttGovernance` root at the offset of the
 response. A `nextId` that is not an integer from 0 to 2^63-1 gives 500. The

@@ -59,6 +59,7 @@ const (
 	roleReplayRootRegistry              = "ReplayRootRegistry"
 	roleCanonicalCoinFactory            = "canonical CoinFactory"
 	roleCoveringClaimedRootsNode        = "covering claimed-roots ReplayNode"
+	roleCoveringNttGovernanceNode       = "covering NTT governance ReplayNode"
 )
 
 // NttTokenConfig's two constructors, decoded as plain strings.
@@ -129,8 +130,17 @@ type daGuardianAnchor struct {
 
 // daNttGovernance decodes the NttGovernance fields the register flow reads.
 type daNttGovernance struct {
-	GuardianGovernance partyID     `json:"guardianGovernance"`
-	NextID             json.Number `json:"nextId"`
+	GuardianGovernance partyID                        `json:"guardianGovernance"`
+	NextID             json.Number                    `json:"nextId"`
+	RootIdentity       nttGovernanceRootIdentityValue `json:"rootIdentity"`
+}
+
+// nttGovernanceReplayNamespacePrefix is Daml Wormhole.Ntt.Governance.nttGovernanceReplayNamespacePrefix.
+const nttGovernanceReplayNamespacePrefix = "ntt-governance:"
+
+// nttGovernanceReplayNamespaceFor is Daml Wormhole.Ntt.Governance.nttGovernanceReplayNamespaceFor.
+func nttGovernanceReplayNamespaceFor(rootIdentity nttGovernanceRootIdentityValue) string {
+	return nttGovernanceReplayNamespacePrefix + rootIdentity.nttGovernanceRootIdentityHexText
 }
 
 // guardianAnchored is a decode shape with a guardianGovernance field.
@@ -1136,6 +1146,16 @@ func (srv *server) assembleRegister(ctx context.Context, request registerRequest
 		return nil, err
 	}
 	disclosures = append(disclosures, discloseAs(roleCoveringClaimedRootsNode, claimedRootsNode.entry))
+
+	if byVaa {
+		// SECURITY: RegisterManagerByVaa consumes the VAA digest in the governance replay trie of this root.
+		governanceNode, err := srv.fetchCoveringNode(ctx, anchorGuardianGovernance,
+			nttGovernanceReplayNamespaceFor(nttGovernance.value.RootIdentity), request.vaaDigest)
+		if err != nil {
+			return nil, err
+		}
+		disclosures = append(disclosures, discloseAs(roleCoveringNttGovernanceNode, governanceNode.entry))
+	}
 
 	return &flowResponse{
 		Flow:           "register",

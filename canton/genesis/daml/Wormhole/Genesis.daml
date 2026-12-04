@@ -2,42 +2,44 @@
 -- in a 'WormholeGenesisOffer'; guardianGovernance (gg) and the two custody parties
 -- accept once with 'AcceptGenesis', which creates the 'CoreState', 'EmitterRegistry',
 -- 'ReplayRootRegistry' and 'NttGovernance' root. A first genesis also creates the gg
--- 'CoinFactory' and the root of the gg claimed-roots tree.
+-- 'CoinFactory', the root of the gg claimed-roots tree and the roots of the core and
+-- NTT governance replay tries.
 --
 -- SECURITY: 'AcceptGenesis' is the only code that runs with gg authority outside a
 -- VAA path. It creates only the roots and checks each against the agreed parameters.
 --
 -- A re-genesis ('ReGenesisReplacing') names the earlier roots. 'AcceptGenesis' checks
--- that the parameters equal what they imply (governance replay records, the message fee
--- governance timestamp, guardian sets, next ids), archives them and creates the new roots in one transaction. So one gg has
--- one set of active roots, earlier governance VAAs stay consumed or below the eviction
--- floor, the guardian set index stays, and new emitter and manager ids exceed the
--- earlier ones. The new 'NttGovernance' keeps the earlier root identity. The earlier
--- 'CoinFactory' stays active and is the factory of the new roots: burn/mint managers
--- hold its cid, and one gg has one canonical factory. The claimed-roots tree stays
--- active, so each (consumer, namespace) pair claimed before stays claimed.
+-- that the parameters equal what they imply (the message fee governance timestamp,
+-- guardian sets, next ids), archives them and creates the new roots in one transaction.
+-- So one gg has one set of active roots, the guardian set index stays, and new emitter
+-- and manager ids exceed the earlier ones. The new 'NttGovernance' keeps the earlier
+-- root identity. The earlier 'CoinFactory' stays active and is the factory of the new
+-- roots: burn/mint managers hold its cid, and one gg has one canonical factory. The
+-- claimed-roots tree and both governance replay tries stay active, so each pair claimed
+-- before stays claimed and each governance VAA consumed before stays consumed.
+--
+-- SECURITY: a second 'FirstGenesis' under one gg would create a second pair of
+-- governance tries; the guardian ceremony checks that no earlier genesis of the gg exists.
 module Wormhole.Genesis where
 
 import DA.List (dedup, sort)
 import DA.Map qualified as Map
 import DA.Optional (isNone)
-import DA.Set qualified as Set
 import Splice.Api.Token.HoldingV1 (InstrumentId)
 import Token.CIP0056.CoinFactory (CoinFactory (..))
 import Wormhole.Core.Bytes (EmitterAddress, checkHexValueIsWellFormed, hexTextOf)
 import Wormhole.Core.GuardianSet
   ( attachedPublicKeyCount, checkGuardianSetMembersAreWellFormed, numGuardians )
-import Wormhole.Core.Replay (ReplayNode (..), claimedRootsNamespace)
+import Wormhole.Core.Replay (ReplayNode (..), claimedRootsNamespace, coreGovernanceReplayNamespace)
 import Wormhole.Core.Setup
   ( GenesisGuardianSet (..), RegistryParties (..), cantonChainId, guardianSetMemberOfGenesisGuardian
-  , mkInitialClaimedRootsNode, mkInitialCoreState, mkInitialEmitterRegistry, mkInitialReplayRootRegistry )
+  , mkInitialClaimedRootsNode, mkInitialCoreGovernanceReplayNode, mkInitialCoreState, mkInitialEmitterRegistry
+  , mkInitialGovernanceReplayNode, mkInitialReplayRootRegistry )
 import Wormhole.Core.State
-  ( CoreState (..), EmitterRegistry (..), GovernanceReplayRecord (..), RegenesisGuardianSets (..)
-  , ReplayRootRegistry (..), checkConsumedGovernanceIsBounded, maxEmitterId
-  , tryGovernanceReplayRecordForRegenesis, tryGovernanceReplayRecordForRegenesisFromRecords, tryGuardianSetsForRegenesis
-  , tryMessageFeeGovernanceTimestampForRegenesis )
+  ( CoreState (..), EmitterRegistry (..), RegenesisGuardianSets (..), ReplayRootRegistry (..), maxEmitterId
+  , tryGenesisGuardianSetIndexForRegenesis, tryGuardianSetsForRegenesis, tryMessageFeeGovernanceTimestampForRegenesis )
 import Wormhole.Ntt.Bytes (NttGovernanceRootIdentity)
-import Wormhole.Ntt.Governance (NttGovernance (..), nttGovernanceReplayRecordOf)
+import Wormhole.Ntt.Governance (NttGovernance (..), nttGovernanceReplayNamespaceFor)
 import Wormhole.Ntt.Manager (nttGovernanceRootIdentityFor)
 
 -- | 2^53 - 1, as core 'maxEmitterId': manager ids stay exact in JSON doubles.
@@ -73,9 +75,7 @@ data GenesisParameters = GenesisParameters with
     replayRootClaimFee         : Int                     -- 10^-10 feeInstrument units
     firstEmitterId             : Int                     -- EmitterRegistry nextId; the earlier registry's nextId on a re-genesis
     firstNttManagerId          : Int                     -- NttGovernance nextId; the earlier root's nextId on a re-genesis
-    coreGovernanceReplayRecord : GovernanceReplayRecord  -- empty at a first genesis; tryGovernanceReplayRecordForRegenesis of the earlier CoreState
     messageFeeGovernanceTimestampSeconds : Optional Int  -- None at a first genesis; tryMessageFeeGovernanceTimestampForRegenesis of the earlier CoreState
-    nttGovernanceReplayRecord  : GovernanceReplayRecord  -- empty at a first genesis; tryGovernanceReplayRecordForRegenesisFromRecords [nttGovernanceReplayRecordOf earlierNttGovernance]
     genesisKind                : GenesisKind
   deriving (Eq, Show)
 
@@ -87,26 +87,17 @@ data GenesisRoots = GenesisRoots with
     nttGovernanceCid      : ContractId NttGovernance
     coinFactoryCid        : ContractId CoinFactory
     claimedRootsNodeCid   : Optional (ContractId ReplayNode)  -- the claimed-roots tree root; a first genesis only
+    coreGovernanceReplayNodeCid : Optional (ContractId ReplayNode)  -- the core governance trie root; a first genesis only
+    nttGovernanceReplayNodeCid  : Optional (ContractId ReplayNode)  -- the NTT governance trie root; a first genesis only
   deriving (Eq, Show)
 
 -- | Guardian set state and root identity of the new roots: from the parameters at a
 -- first genesis, from the earlier roots on a re-genesis.
 data GenesisLineage = GenesisLineage with
-    guardianSets : RegenesisGuardianSets
-    rootIdentity : NttGovernanceRootIdentity
+    guardianSets            : RegenesisGuardianSets
+    genesisGuardianSetIndex : Int  -- the CoreState genesis index: the parameters at a first genesis, the earlier CoreState on a re-genesis
+    rootIdentity            : NttGovernanceRootIdentity
   deriving (Eq, Show)
-
-checkGovernanceReplayRecordIsWellFormed : Text -> GovernanceReplayRecord -> Either Text ()
-checkGovernanceReplayRecordIsWellFormed recordName replayRecord = do
-  assertMsg ("genesis: a consumed " <> recordName <> " governance digest is not a well-formed VaaDigest")
-    (all checkHexValueIsWellFormed (Map.keys replayRecord.consumedGovernance))
-  assertMsg ("genesis: the " <> recordName <> " governance replay record is not bounded")
-    (checkConsumedGovernanceIsBounded replayRecord.evictedGovernanceMaxTimestampSeconds replayRecord.consumedGovernance)
-
-checkGenesisReplayRecordsAreWellFormed : GenesisParameters -> Bool
-checkGenesisReplayRecordsAreWellFormed parameters =
-  checkGovernanceReplayRecordIsWellFormed "core" parameters.coreGovernanceReplayRecord == Right ()
-    && checkGovernanceReplayRecordIsWellFormed "NTT" parameters.nttGovernanceReplayRecord == Right ()
 
 -- | Operator's offer of the genesis parameters; gg and the custody parties accept it.
 template WormholeGenesisOffer
@@ -116,7 +107,6 @@ template WormholeGenesisOffer
   where
     signatory operator
     observer parameters.guardianGovernance, parameters.feeCustody, parameters.nttCustody
-    ensure checkGenesisReplayRecordsAreWellFormed parameters
 
     -- | Create the roots. gg, feeCustody and nttCustody sign each root and archive each
     -- earlier root; the operator signs only this offer, which the choice archives.
@@ -148,7 +138,7 @@ template WormholeGenesisOffer
 
 -- | Parameter checks before the creates, both genesis kinds. 'CoreState', registry
 -- and 'NttGovernance' preconditions run on each create. The core key precondition
--- binds only without governance history, so guardian keys are checked here too.
+-- binds only at the genesis guardian set index, so guardian keys are checked here too.
 checkGenesisParametersAreWellFormed : GenesisParameters -> Either Text ()
 checkGenesisParametersAreWellFormed parameters = do
   checkGuardianSetMembersAreWellFormed
@@ -166,31 +156,21 @@ checkGenesisParametersAreWellFormed parameters = do
   assertMsg "genesis: first emitter id exceeds the bound" (parameters.firstEmitterId <= maxEmitterId + 1)
   assertMsg "genesis: first NTT manager id is negative" (parameters.firstNttManagerId >= 0)
   assertMsg "genesis: first NTT manager id exceeds the bound" (parameters.firstNttManagerId <= maxNttManagerId)
-  checkGovernanceReplayRecordIsWellFormed "core" parameters.coreGovernanceReplayRecord
-  checkGovernanceReplayRecordIsWellFormed "NTT" parameters.nttGovernanceReplayRecord
 
--- | A first genesis has no governance history, so the core key precondition
--- requires each guardian public key.
+-- | A first genesis starts the id counters at 0 and has no fee governance timestamp.
 checkFirstGenesisStartsEmpty : GenesisParameters -> Either Text ()
 checkFirstGenesisStartsEmpty parameters = do
   assertMsg "genesis: a first genesis starts at emitter id 0" (parameters.firstEmitterId == 0)
   assertMsg "genesis: a first genesis starts at NTT manager id 0" (parameters.firstNttManagerId == 0)
-  assertMsg "genesis: a first genesis has no consumed core governance digest"
-    (Map.null parameters.coreGovernanceReplayRecord.consumedGovernance)
-  assertMsg "genesis: a first genesis has no evicted core governance timestamp floor"
-    (isNone parameters.coreGovernanceReplayRecord.evictedGovernanceMaxTimestampSeconds)
   assertMsg "genesis: a first genesis has no message fee governance timestamp"
     (isNone parameters.messageFeeGovernanceTimestampSeconds)
-  assertMsg "genesis: a first genesis has no consumed NTT governance digest"
-    (Map.null parameters.nttGovernanceReplayRecord.consumedGovernance)
-  assertMsg "genesis: a first genesis has no evicted NTT governance timestamp floor"
-    (isNone parameters.nttGovernanceReplayRecord.evictedGovernanceMaxTimestampSeconds)
 
 firstGenesisLineageOf : GenesisParameters -> Time -> GenesisLineage
 firstGenesisLineageOf parameters genesisTime = GenesisLineage with
   guardianSets = RegenesisGuardianSets with
     guardianSetIndex = parameters.genesisGuardianSet.guardianSetIndex
     guardianSets = (expectedFirstCoreStateOf parameters).guardianSets
+  genesisGuardianSetIndex = parameters.genesisGuardianSet.guardianSetIndex
   rootIdentity = nttGovernanceRootIdentityFor parameters.guardianGovernance genesisTime
 
 -- | Re-genesis guardian set state: the parameters name the earlier root's current
@@ -226,16 +206,11 @@ archiveEarlierRootsMatchingParameters parameters earlierRoots = do
     (parameters.firstEmitterId == earlierEmitterRegistry.nextId)
   assertMsg "genesis: first NTT manager id differs from the earlier NttGovernance nextId"
     (parameters.firstNttManagerId == earlierNttGovernance.nextId)
-  earlierCoreReplayRecord <- either assertFail pure (tryGovernanceReplayRecordForRegenesis [earlierCoreState])
-  assertMsg "genesis: core governance replay record differs from the earlier CoreState"
-    (parameters.coreGovernanceReplayRecord == earlierCoreReplayRecord)
   earlierMessageFeeGovernanceTimestampSeconds <- either assertFail pure
     (tryMessageFeeGovernanceTimestampForRegenesis [earlierCoreState])
   assertMsg "genesis: message fee governance timestamp differs from the earlier CoreState"
     (parameters.messageFeeGovernanceTimestampSeconds == earlierMessageFeeGovernanceTimestampSeconds)
-  earlierNttReplayRecord <- either assertFail pure (tryGovernanceReplayRecordForRegenesisFromRecords [nttGovernanceReplayRecordOf earlierNttGovernance])
-  assertMsg "genesis: NTT governance replay record differs from the earlier NttGovernance"
-    (parameters.nttGovernanceReplayRecord == earlierNttReplayRecord)
+  earlierGenesisGuardianSetIndex <- either assertFail pure (tryGenesisGuardianSetIndexForRegenesis [earlierCoreState])
   regenesisSets <- either assertFail pure (tryGuardianSetsForRegenesis [earlierCoreState])
   either assertFail pure (checkGenesisGuardianSetMatchesEarlierRoots parameters regenesisSets)
   archive earlierRoots.coreStateCid
@@ -244,6 +219,7 @@ archiveEarlierRootsMatchingParameters parameters earlierRoots = do
   archive earlierRoots.nttGovernanceCid
   pure GenesisLineage with
     guardianSets = regenesisSets
+    genesisGuardianSetIndex = earlierGenesisGuardianSetIndex
     rootIdentity = earlierNttGovernance.rootIdentity
 
 registryPartiesOf : GenesisParameters -> RegistryParties
@@ -261,9 +237,8 @@ expectedCoreStateOf parameters lineage = (expectedFirstCoreStateOf parameters) w
   guardianSetIndex = lineage.guardianSets.guardianSetIndex
   guardianSets = lineage.guardianSets.guardianSets
   messageFee = parameters.initialMessageFee
-  consumedGovernance = parameters.coreGovernanceReplayRecord.consumedGovernance
-  evictedGovernanceMaxTimestampSeconds = parameters.coreGovernanceReplayRecord.evictedGovernanceMaxTimestampSeconds
   messageFeeGovernanceTimestampSeconds = parameters.messageFeeGovernanceTimestampSeconds
+  genesisGuardianSetIndex = lineage.genesisGuardianSetIndex
 
 expectedNttGovernanceOf : GenesisParameters -> GenesisLineage -> NttGovernance
 expectedNttGovernanceOf parameters lineage = NttGovernance with
@@ -271,8 +246,10 @@ expectedNttGovernanceOf parameters lineage = NttGovernance with
   nttCustody = parameters.nttCustody
   nextId = parameters.firstNttManagerId
   rootIdentity = lineage.rootIdentity
-  consumedGovernance = parameters.nttGovernanceReplayRecord.consumedGovernance
-  evictedGovernanceMaxTimestampSeconds = parameters.nttGovernanceReplayRecord.evictedGovernanceMaxTimestampSeconds
+
+-- | The claimed-roots tree root of a first genesis: it records the core and NTT governance claim pairs.
+expectedClaimedRootsNodeOf : Party -> NttGovernanceRootIdentity -> ReplayNode
+expectedClaimedRootsNodeOf gg rootIdentity = mkInitialClaimedRootsNode gg [nttGovernanceReplayNamespaceFor rootIdentity]
 
 -- | The earlier 'CoinFactory', checked to be administered by gg.
 requireEarlierCoinFactoryOf : Party -> ContractId CoinFactory -> Update (ContractId CoinFactory)
@@ -289,9 +266,14 @@ createGenesisRoots parameters lineage coinFactoryCid = do
     nextId = parameters.firstEmitterId
   replayRootRegistryCid <- create (mkInitialReplayRootRegistry (registryPartiesOf parameters) parameters.replayRootClaimFee)
   nttGovernanceCid <- create (expectedNttGovernanceOf parameters lineage)
-  claimedRootsNodeCid <- case parameters.genesisKind of
-    FirstGenesis -> Some <$> create (mkInitialClaimedRootsNode parameters.guardianGovernance)
-    ReGenesisReplacing _ -> pure None
+  let gg = parameters.guardianGovernance
+      createOnFirstGenesis node = case parameters.genesisKind of
+        FirstGenesis -> Some <$> create node
+        ReGenesisReplacing _ -> pure None
+  claimedRootsNodeCid <- createOnFirstGenesis (expectedClaimedRootsNodeOf gg lineage.rootIdentity)
+  coreGovernanceReplayNodeCid <- createOnFirstGenesis (mkInitialCoreGovernanceReplayNode gg)
+  nttGovernanceReplayNodeCid <- createOnFirstGenesis
+    (mkInitialGovernanceReplayNode gg (nttGovernanceReplayNamespaceFor lineage.rootIdentity))
   pure GenesisRoots with ..
 
 checkSignatoriesAre : Text -> [Party] -> [Party] -> Update ()
@@ -317,10 +299,7 @@ checkGenesisRootsMatchParameters parameters lineage roots = do
   assertMsg "genesis: CoreState messageFee" (coreState.messageFee == parameters.initialMessageFee)
   assertMsg "genesis: CoreState feeInstrument" (coreState.feeInstrument == parameters.feeInstrument)
   assertMsg "genesis: CoreState feeRecipient" (coreState.feeRecipient == parameters.feeCustody)
-  assertMsg "genesis: CoreState consumedGovernance"
-    (coreState.consumedGovernance == parameters.coreGovernanceReplayRecord.consumedGovernance)
-  assertMsg "genesis: CoreState evictedGovernanceMaxTimestampSeconds"
-    (coreState.evictedGovernanceMaxTimestampSeconds == parameters.coreGovernanceReplayRecord.evictedGovernanceMaxTimestampSeconds)
+  assertMsg "genesis: CoreState genesisGuardianSetIndex" (coreState.genesisGuardianSetIndex == lineage.genesisGuardianSetIndex)
   assertMsg "genesis: CoreState messageFeeGovernanceTimestampSeconds"
     (coreState.messageFeeGovernanceTimestampSeconds == parameters.messageFeeGovernanceTimestampSeconds)
   assertMsg "genesis: CoreState differs from the expected root" (coreState == expectedCoreState)
@@ -347,10 +326,6 @@ checkGenesisRootsMatchParameters parameters lineage roots = do
   assertMsg "genesis: NttGovernance nttCustody" (nttGovernance.nttCustody == parameters.nttCustody)
   assertMsg "genesis: NttGovernance nextId" (nttGovernance.nextId == parameters.firstNttManagerId)
   assertMsg "genesis: NttGovernance rootIdentity" (nttGovernance.rootIdentity == lineage.rootIdentity)
-  assertMsg "genesis: NttGovernance consumedGovernance"
-    (nttGovernance.consumedGovernance == parameters.nttGovernanceReplayRecord.consumedGovernance)
-  assertMsg "genesis: NttGovernance evictedGovernanceMaxTimestampSeconds"
-    (nttGovernance.evictedGovernanceMaxTimestampSeconds == parameters.nttGovernanceReplayRecord.evictedGovernanceMaxTimestampSeconds)
   assertMsg "genesis: NttGovernance differs from the expected root" (nttGovernance == expectedNttGovernance)
 
   coinFactory <- fetch roots.coinFactoryCid
@@ -358,22 +333,37 @@ checkGenesisRootsMatchParameters parameters lineage roots = do
   assertMsg "genesis: CoinFactory has observers" (null (observer coinFactory))
   assertMsg "genesis: CoinFactory admin" (coinFactory.admin == gg)
 
-  case (parameters.genesisKind, roots.claimedRootsNodeCid) of
-    (FirstGenesis, Some claimedRootsNodeCid) -> checkInitialClaimedRootsNode gg claimedRootsNodeCid
-    (FirstGenesis, None) -> abort "genesis: a first genesis has no claimed-roots node"
-    (ReGenesisReplacing _, None) -> pure ()
-    (ReGenesisReplacing _, Some _) -> abort "genesis: a re-genesis created a claimed-roots node"
+  case parameters.genesisKind of
+    FirstGenesis -> do
+      assertMsg "genesis: a first genesis starts at its own guardian set index"
+        (lineage.genesisGuardianSetIndex == parameters.genesisGuardianSet.guardianSetIndex)
+      let requireCreated rootName optionalCid = case optionalCid of
+            Some createdCid -> pure createdCid
+            None -> abort ("genesis: a first genesis has no " <> rootName)
+      claimedRootsNodeCid <- requireCreated "claimed-roots node" roots.claimedRootsNodeCid
+      checkInitialReplayNode "claimed-roots ReplayNode" gg claimedRootsNamespace
+        (expectedClaimedRootsNodeOf gg lineage.rootIdentity) claimedRootsNodeCid
+      coreGovernanceReplayNodeCid <- requireCreated "core governance trie root" roots.coreGovernanceReplayNodeCid
+      checkInitialReplayNode "core governance ReplayNode" gg coreGovernanceReplayNamespace
+        (mkInitialCoreGovernanceReplayNode gg) coreGovernanceReplayNodeCid
+      nttGovernanceReplayNodeCid <- requireCreated "NTT governance trie root" roots.nttGovernanceReplayNodeCid
+      let nttGovernanceNamespace = nttGovernanceReplayNamespaceFor lineage.rootIdentity
+      checkInitialReplayNode "NTT governance ReplayNode" gg nttGovernanceNamespace
+        (mkInitialGovernanceReplayNode gg nttGovernanceNamespace) nttGovernanceReplayNodeCid
+    ReGenesisReplacing _ -> do
+      assertMsg "genesis: a re-genesis created a claimed-roots node" (isNone roots.claimedRootsNodeCid)
+      assertMsg "genesis: a re-genesis created a core governance trie root" (isNone roots.coreGovernanceReplayNodeCid)
+      assertMsg "genesis: a re-genesis created an NTT governance trie root" (isNone roots.nttGovernanceReplayNodeCid)
 
--- | The root of a new gg claimed-roots tree: gg alone signs, and the tree is empty.
-checkInitialClaimedRootsNode : Party -> ContractId ReplayNode -> Update ()
-checkInitialClaimedRootsNode gg claimedRootsNodeCid = do
-  claimedRootsNode <- fetch claimedRootsNodeCid
-  checkSignatoriesAre "claimed-roots ReplayNode" [gg] (signatory claimedRootsNode)
-  assertMsg "genesis: claimed-roots ReplayNode has observers" (null (observer claimedRootsNode))
-  assertMsg "genesis: claimed-roots ReplayNode consumer" (claimedRootsNode.consumer == gg)
-  assertMsg "genesis: claimed-roots ReplayNode guardianGovernance" (claimedRootsNode.guardianGovernance == gg)
-  assertMsg "genesis: claimed-roots ReplayNode namespace" (claimedRootsNode.namespace == claimedRootsNamespace)
-  assertMsg "genesis: claimed-roots ReplayNode prefix" (hexTextOf claimedRootsNode.prefix == "")
-  assertMsg "genesis: claimed-roots ReplayNode consumed" (Set.null claimedRootsNode.consumed)
-  assertMsg "genesis: claimed-roots ReplayNode differs from the expected root"
-    (claimedRootsNode == mkInitialClaimedRootsNode gg)
+-- | A trie root of a first genesis: gg alone signs, consumer gg, @namespace@, the
+-- empty prefix, and equal to @expectedNode@.
+checkInitialReplayNode : Text -> Party -> Text -> ReplayNode -> ContractId ReplayNode -> Update ()
+checkInitialReplayNode nodeName gg namespace expectedNode replayNodeCid = do
+  replayNode <- fetch replayNodeCid
+  checkSignatoriesAre nodeName [gg] (signatory replayNode)
+  assertMsg ("genesis: " <> nodeName <> " has observers") (null (observer replayNode))
+  assertMsg ("genesis: " <> nodeName <> " consumer") (replayNode.consumer == gg)
+  assertMsg ("genesis: " <> nodeName <> " guardianGovernance") (replayNode.guardianGovernance == gg)
+  assertMsg ("genesis: " <> nodeName <> " namespace") (replayNode.namespace == namespace)
+  assertMsg ("genesis: " <> nodeName <> " prefix") (hexTextOf replayNode.prefix == "")
+  assertMsg ("genesis: " <> nodeName <> " differs from the expected root") (replayNode == expectedNode)

@@ -75,6 +75,18 @@ func (address *emitterAddressValue) UnmarshalJSON(rawDamlJSON []byte) error {
 }
 
 // digestNibblePrefixValue is a DigestNibblePrefix: 0 to 63 lowercase hex characters.
+// nttGovernanceRootIdentityValue is an NttGovernanceRootIdentity (ntt Wormhole.Ntt.Bytes): 64 lowercase hex characters.
+type nttGovernanceRootIdentityValue struct{ nttGovernanceRootIdentityHexText string }
+
+func (rootIdentity *nttGovernanceRootIdentityValue) UnmarshalJSON(rawDamlJSON []byte) error {
+	hexText, err := decodeDamlByteValue(rawDamlJSON, "NttGovernanceRootIdentity", 64, 64)
+	if err != nil {
+		return err
+	}
+	rootIdentity.nttGovernanceRootIdentityHexText = hexText
+	return nil
+}
+
 type digestNibblePrefixValue struct{ digestNibblePrefixHexText string }
 
 func (prefix *digestNibblePrefixValue) UnmarshalJSON(rawDamlJSON []byte) error {

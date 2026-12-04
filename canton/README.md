@@ -78,12 +78,32 @@ One version number identifies one build. Do not use a version number again
 for a different build. Participants use the package name and version to put
 the upgrades of a package in order.
 
+### Version 0.10.0 is not upgrade-compatible
+
+Version 0.10.0 builds against core 0.13.0 (`2b142817...`, SDK 3.7.3) and has
+the package id
+`561e2eb3f9493a13dc19b3c09688e93fbc2e80f4f0120e41797a9bd9adb2c430`.
+`wormhole-genesis` 0.6.0 builds against `ntt` 0.10.0 and core 0.13.0. It has
+the package id
+`4c2131966de7a4b7bd432fd7c9688befcf5cd5923b6b5abcb31cd659f3d0170b`.
+
+Version 0.10.0 changes these values:
+
+- Core 0.13.0 records each core governance digest in a replay trie, not in
+  `CoreState`. `SubmitGovernanceVAA` takes the covering node.
+- `NttGovernance` has no replay record. `RegisterManagerByVaa` takes
+  `governanceReplayNodeCid` and consumes the VAA digest in the governance
+  replay trie of the root (see "Governance VAA replay").
+- `GenesisParameters` has no replay records. A first genesis creates the
+  roots of both governance tries. `GenesisRoots` has
+  `coreGovernanceReplayNodeCid` and `nttGovernanceReplayNodeCid`.
+
 ### Version 0.9.x is not upgrade-compatible
 
-Version 0.9.1 builds against core 0.12.6 (`929e95ce...`, SDK 3.7.3) and has
+Version 0.9.1 built against core 0.12.6 (`929e95ce...`, SDK 3.7.3) and had
 the package id
 `fb8acee08df9d709f996d330782b2b709502968f5db1d7df054af672a39e5755`.
-`wormhole-genesis` 0.5.1 builds against `ntt` 0.9.1 and core 0.12.6. It has
+`wormhole-genesis` 0.5.1 built against `ntt` 0.9.1 and core 0.12.6. It had
 the package id
 `fbab0ef9e3730735191320841cf7db14ad06facdaf0dba131d2b61ae2ae3eee6`.
 Version 0.9.1 replaces 0.9.0 (`e12daaf1...`). `settleSyncTransfer` rejects
@@ -305,27 +325,25 @@ registration fails. NTT reserves the replay namespace prefix `ntt:`.
 
 ### Governance VAA replay
 
-`RegisterManagerByVaa` records the digest and the timestamp of each
-registration VAA in the `NttGovernance` replay record. The record uses the
-core rules (`recordGovernanceDigest`, `checkConsumedGovernanceIsBounded`):
-
-- The record holds 32 digests or fewer.
-- On a full record, `recordGovernanceDigest` removes each digest at the
-  lowest timestamp. The floor (`evictedGovernanceMaxTimestampSeconds`)
-  increases to that timestamp.
-- The ledger rejects a registration VAA with a timestamp at or below the
-  floor.
-
-After 33 registrations with timestamps at or above its own timestamp, a
-pending registration VAA is at or below the floor. Then the ledger rejects
-it, and the guardians sign the registration again with a newer timestamp.
+`RegisterManagerByVaa` consumes the digest of each registration VAA in the
+governance replay trie of the `NttGovernance` root: consumer `gg`, namespace
+`ntt-governance:<rootIdentity>` (`nttGovernanceReplayNamespaceFor`). It calls
+`VerifyAndConsumeVAA` with the gg authority of the root. The trie keeps each
+digest, so each registration VAA applies once, in any timestamp order.
 
 A registration has no other replay protection. A second registration with
-one VAA makes a second manager for the same instrument. Thus the floor
-applies to each registration.
+one VAA would make a second manager for the same instrument.
+
+The first genesis creates the root of the trie and records its claim pair in
+the claimed-roots tree, so no claim creates a second root. A re-genesis keeps
+`rootIdentity`, so it keeps the trie and its history. Only
+`RegisterManagerByVaa` consumes into this namespace. Each other NTT
+`VerifyAndConsumeVAA` call passes the stored `manager.namespace`, which starts
+with `ntt:`. The disclosure service serves the covering node in the
+`register` flow with `by-vaa=true` and `vaa-digest`.
 
 `AcceptAdminTransferByVaa`, `SetPeerByVaa` and `SetFactoryByVaa` do not use
-this record. Each of them consumes its VAA in the `gg` replay trie of the
+this trie. Each of them consumes its VAA in the `gg` replay trie of the
 deployment (`VerifyAndConsumeVAA`). The trie keeps each digest, and the
 `configEpoch` in the VAA must equal the current value.
 
@@ -374,13 +392,26 @@ It then creates these contracts:
 | `CoinFactory`        | `gg`               |
 | `ReplayNode`         | `gg`               |
 
-A first genesis creates the `CoinFactory` and the `ReplayNode` root of the
-claimed-roots tree (`mkInitialClaimedRootsNode gg`). Its namespace is
-`wormhole-core:replay-roots`. `GenesisRoots.claimedRootsNodeCid` holds its
-contract id. A re-genesis keeps the earlier `CoinFactory` and the
-claimed-roots tree. It creates no node of the tree and archives no node.
-Thus each pair that a registration claimed before the re-genesis stays
-claimed. `GenesisRoots.claimedRootsNodeCid` is `None` after a re-genesis.
+A first genesis creates the `CoinFactory` and three `ReplayNode` roots:
+
+- the claimed-roots tree (`mkInitialClaimedRootsNode gg [ntt governance namespace]`),
+  namespace `wormhole-core:replay-roots`. It records the claim pairs of the
+  core and the NTT governance namespaces;
+- the core governance trie (`mkInitialCoreGovernanceReplayNode gg`),
+  namespace `wormhole-core:governance`;
+- the NTT governance trie (`mkInitialGovernanceReplayNode gg`),
+  namespace `ntt-governance:<rootIdentity>`.
+
+`GenesisRoots.claimedRootsNodeCid`, `coreGovernanceReplayNodeCid` and
+`nttGovernanceReplayNodeCid` hold their contract ids. A re-genesis keeps the
+earlier `CoinFactory`, the claimed-roots tree and both governance tries. It
+creates no node of them and archives no node. Thus each pair claimed before
+the re-genesis stays claimed, and each governance VAA consumed before it stays
+consumed. The three fields are `None` after a re-genesis.
+
+A second first genesis under the same `gg` would create a second set of
+governance tries. The guardian genesis check confirms that no earlier genesis
+of the `gg` exists.
 
 The same transaction archives the offer. No created contract has the operator
 as a stakeholder. After genesis, each host of `gg`, `feeCustody` and
@@ -391,23 +422,18 @@ contract ids of the earlier `CoreState`, `EmitterRegistry`,
 `ReplayRootRegistry`, `NttGovernance` and `CoinFactory`. Set these parameters
 from the same contracts:
 
-- `coreGovernanceReplayRecord`: `tryGovernanceReplayRecordForRegenesis` of
-  the earlier `CoreState`.
-- `nttGovernanceReplayRecord`: `tryGovernanceReplayRecordForRegenesisFromRecords`
-  of the record of the earlier `NttGovernance` (`nttGovernanceReplayRecordOf`).
+- `messageFeeGovernanceTimestampSeconds`: `tryMessageFeeGovernanceTimestampForRegenesis`
+  of the earlier `CoreState`.
 - `genesisGuardianSet`: the index and the current set of the earlier
   `CoreState`, with the public key of each guardian.
 - `firstEmitterId`: the `nextId` of the earlier `EmitterRegistry`.
 - `firstNttManagerId`: the `nextId` of the earlier `NttGovernance`.
 
-A replay record is the consumed digests (digest to VAA timestamp) and the
-eviction floor. For one earlier root, it equals the record of that root.
-
 `AcceptGenesis` fetches the earlier roots. It rejects the re-genesis if a
 root has another `gg` or custody party. It also rejects the re-genesis if one
 of these values differs from what the earlier roots give: the two first ids
-(`firstEmitterId`, `firstNttManagerId`), the two replay records, the guardian
-set index and the genesis guardians. It also rejects an earlier `CoinFactory`
+(`firstEmitterId`, `firstNttManagerId`), the message fee governance timestamp,
+the guardian set index and the genesis guardians. It also rejects an earlier `CoinFactory`
 with an admin other than `gg`. The ledger compares only these values. Each guardian must
 compare each other parameter with the earlier roots: the governance chain,
 the governance contract, the fee instrument, each fee, `onboardingFeeAdmin`.
@@ -415,8 +441,9 @@ the governance contract, the fee instrument, each fee, `onboardingFeeAdmin`.
 new roots in the same transaction. The new `CoreState` gets the guardian set
 index and the stored sets of the earlier `CoreState`
 (`tryGuardianSetsForRegenesis`). The new `NttGovernance` gets the earlier
-`rootIdentity`. Thus the new roots reject each earlier governance VAA: a
-consumed digest stays in the record or at or below the floor, and an earlier
+`rootIdentity` and the new `CoreState` gets the earlier
+`genesisGuardianSetIndex`. Thus the new roots reject each earlier governance
+VAA: a consumed digest stays in its governance trie, and an earlier
 GuardianSetUpgrade does not match the current index. Each new emitter id is
 above the earlier ones. Each new manager id is also above the earlier ones.
 

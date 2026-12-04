@@ -14,18 +14,16 @@
 -- 'EmitterRegistry' and 'ReplayRootRegistry' anchors and on this root.
 module Wormhole.Ntt.Governance where
 
-import DA.Map (Map)
 import DA.Map qualified as Map
+import DA.Text qualified as T
 import Splice.Api.Token.AllocationV1 (Allocation)
 import Splice.Api.Token.HoldingV1 (InstrumentId (..))
 import Splice.Api.Token.MetadataV1 (ExtraArgs)
-import Wormhole.Core.Bytes (EncodedVaa, VaaDigest, checkHexValueIsWellFormed)
-import Wormhole.Core.Replay (ReplayNode)
+import Wormhole.Core.Bytes (EncodedVaa, checkHexValueIsWellFormed, hexTextOf)
+import Wormhole.Core.Replay (ReplayNode, checkReplayNodeRecordsDigest)
 import Wormhole.Core.State
   ( Emitter, CoreState, EmitterRegistry, ReplayRootRegistry, WormholeMessage
-  , RegisterEmitter (..), ClaimReplayRoot (..), ParseAndVerifyVAA (..), PublishMessage (..)
-  , GovernanceReplayRecord (..), checkConsumedGovernanceIsBounded
-  , checkTimestampIsAboveEvictedGovernanceFloor, recordGovernanceDigest )
+  , RegisterEmitter (..), ClaimReplayRoot (..), VerifyAndConsumeVAA (..), PublishMessage (..) )
 import Wormhole.Core.VAA ()   -- HasField instances for VAA record-dot access
 import Wormhole.Ntt.Bytes (NttGovernanceRootIdentity)
 import Wormhole.Ntt.Ledger
@@ -39,19 +37,12 @@ template NttGovernance
     guardianGovernance : Party
     nttCustody         : Party  -- owns quorum-held lock/unlock reserves; see 'Wormhole.Ntt.Manager.reserveCustodianFor'
     nextId             : Int
-    rootIdentity       : NttGovernanceRootIdentity  -- fixed at the first genesis; carried by each re-genesis
-    consumedGovernance : Map VaaDigest Int  -- RegisterManagerByVaa replay protection: digest ->
-                                            -- VAA body timestamp, seconds. At most
-                                            -- 'maxRetainedGovernanceDigests' entries.
-    evictedGovernanceMaxTimestampSeconds : Optional Int
-                                            -- highest timestamp of an evicted digest;
-                                            -- registration VAAs at or below it fail
+    rootIdentity       : NttGovernanceRootIdentity  -- fixed at the first genesis; carried by each re-genesis;
+                                                    -- names the governance replay trie ('nttGovernanceReplayNamespaceFor')
   where
     signatory guardianGovernance, nttCustody
     ensure nttCustody /= guardianGovernance
       && checkHexValueIsWellFormed rootIdentity
-      && all checkHexValueIsWellFormed (Map.keys consumedGovernance)
-      && checkConsumedGovernanceIsBounded evictedGovernanceMaxTimestampSeconds consumedGovernance
 
     -- | Atomically stand up a deployment: allocate the next manager id, mint the
     -- gg-owned transceiver 'Emitter', claim the gg-scoped replay-trie root, create
@@ -155,6 +146,7 @@ template NttGovernance
         claimFeeAllocation    : (ContractId Allocation, ExtraArgs)  -- the ReplayRootRegistry claim fee
         feeAllocation         : Optional (ContractId Allocation, ExtraArgs)  -- the TransceiverInit message fee
         vaaBytes              : EncodedVaa
+        governanceReplayNodeCid : ContractId ReplayNode  -- covers the VAA digest in this root's governance replay trie
         extraArgs             : ExtraArgs
       controller admin
       do
@@ -162,10 +154,17 @@ template NttGovernance
         -- 1. Pin CoreState before trusting any of its fields.
         committedCoreState <- requireCommittedCoreState guardianGovernance coreStateCid
 
-        -- 2. Read-only VAA signature verification; nothing consumed yet.
-        vaa <- exercise coreStateCid ParseAndVerifyVAA with
-          verifier = admin
+        -- 2. Verify and consume in the governance replay trie of this root, with gg authority
+        -- from this contract's signature. Registration has no structural replay protection.
+        let governanceNamespace = nttGovernanceReplayNamespaceFor rootIdentity
+        (vaa, recordingNodeCid) <- exercise coreStateCid VerifyAndConsumeVAA with
           encodedVAA = vaaBytes
+          consumer = guardianGovernance
+          namespace = governanceNamespace
+          replayNodeCid = governanceReplayNodeCid
+        recordingNode <- fetch recordingNodeCid
+        assertMsg "ntt governance: VAA digest not recorded" (checkReplayNodeRecordsDigest recordingNode vaa.hash)
+        assertMsg "ntt governance: replay node namespace changed" (recordingNode.namespace == governanceNamespace)
 
         -- 3. VAA origin checks.
         checkVaaIsCurrentSetGovernance committedCoreState vaa
@@ -175,32 +174,25 @@ template NttGovernance
           RegisterBurnMintManager chain binding decimals initialAdminChoice -> pure (chain, binding, decimals, initialAdminChoice)
           _ -> abort "ntt governance: not a register-burn-mint-manager action"
 
-        -- 5. Replay, before the binding check. Registration has no structural
-        -- replay protection, so the evicted-timestamp floor applies.
-        assertMsg "ntt governance: registration VAA already consumed"
-          (not (Map.member vaa.hash consumedGovernance))
-        assertMsg "ntt governance: VAA timestamp at or below the evicted governance timestamp floor"
-          (checkTimestampIsAboveEvictedGovernanceFloor evictedGovernanceMaxTimestampSeconds vaa.timestamp)
-
-        -- 6. Range asserts ahead of the binding check; repeated in 'registerManagerBody'.
+        -- 5. Range asserts ahead of the binding check; repeated in 'registerManagerBody'.
         assertMsg "ntt: tokenDecimals must be between 0 and 10"
           (tokenDecimals >= 0 && tokenDecimals <= 10)
         assertMsg "ntt: chainId must be a positive uint16"
           (chainId > 0 && chainId <= 65535)
 
-        -- 7. Binding: party fingerprints are only known after allocation, so no
+        -- 6. Binding: party fingerprints are only known after allocation, so no
         -- static VAA can pass.
         assertMsg "ntt governance: registration binding does not match"
           (registrationBinding == nttRegistrationBindingFor rootIdentity guardianGovernance admin instrumentNonce)
 
-        -- 8. Factory template pin; repeated in the shared body.
+        -- 7. Factory template pin; repeated in the shared body.
         requireCanonicalFactory guardianGovernance factory
 
         let instrumentId = InstrumentId with
               admin = guardianGovernance
               id = nttInstrumentIdFor admin instrumentNonce
 
-        -- 9. Run the shared registration body; recreate the root once.
+        -- 8. Run the shared registration body; recreate the root once.
         (managerCid, emitterCid, ledgerCid, transceiverInitMessage) <- registerManagerBody ManagerRegistration with
           guardianGovernance
           nttCustody
@@ -223,23 +215,24 @@ template NttGovernance
           initialAdmin = case registrationInitialAdmin of
             RegisteringAdminIsInitialAdmin -> admin
             GuardianGovernanceIsInitialAdmin -> guardianGovernance
-        let replayRecord = recordGovernanceDigest
-              evictedGovernanceMaxTimestampSeconds consumedGovernance vaa.hash vaa.timestamp
-        assertMsg "ntt governance: VAA digest not recorded"
-          (Map.lookup vaa.hash replayRecord.consumedGovernance == Some vaa.timestamp
-            || not (checkTimestampIsAboveEvictedGovernanceFloor
-                 replayRecord.evictedGovernanceMaxTimestampSeconds vaa.timestamp))
-        successorRootCid <- create this with
-          nextId = nextId + 1
-          consumedGovernance = replayRecord.consumedGovernance
-          evictedGovernanceMaxTimestampSeconds = replayRecord.evictedGovernanceMaxTimestampSeconds
+        successorRootCid <- create this with nextId = nextId + 1
         pure (successorRootCid, managerCid, emitterCid, ledgerCid, transceiverInitMessage)
 
--- | The replay record of @root@, for 'Wormhole.Core.State.tryGovernanceReplayRecordForRegenesisFromRecords'.
-nttGovernanceReplayRecordOf : NttGovernance -> GovernanceReplayRecord
-nttGovernanceReplayRecordOf root = GovernanceReplayRecord with
-  consumedGovernance = root.consumedGovernance
-  evictedGovernanceMaxTimestampSeconds = root.evictedGovernanceMaxTimestampSeconds
+-- | Prefix of 'nttGovernanceReplayNamespaceFor'; distinct from the @"ntt:"@ prefix of 'nttNamespaceFor'.
+nttGovernanceReplayNamespacePrefix : Text
+nttGovernanceReplayNamespacePrefix = "ntt-governance:"
+
+-- | Namespace of the governance replay trie of the 'NttGovernance' root with @rootIdentity@
+-- (consumer guardianGovernance): 79 characters, under the core's 128-character bound.
+--
+-- SECURITY: only 'RegisterManagerByVaa' consumes into this trie. Each other NTT
+-- 'VerifyAndConsumeVAA' passes the stored @manager.namespace@ ('nttNamespaceFor').
+nttGovernanceReplayNamespaceFor : NttGovernanceRootIdentity -> Text
+nttGovernanceReplayNamespaceFor rootIdentity =
+  let namespace = nttGovernanceReplayNamespacePrefix <> hexTextOf rootIdentity
+  in if T.length namespace == T.length nttGovernanceReplayNamespacePrefix + 64
+       then namespace
+       else error "nttGovernanceReplayNamespaceFor: root identity is not 32 bytes"
 
 -- | Inputs of 'registerManagerBody'. @managerId@ is the root's @nextId@.
 data ManagerRegistration = ManagerRegistration with
