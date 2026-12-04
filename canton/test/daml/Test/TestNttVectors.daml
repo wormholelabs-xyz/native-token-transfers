@@ -22,6 +22,7 @@ import Wormhole.Core.Bytes
 import Wormhole.Core.Replay (claimedRootDigest)
 import Wormhole.Ntt.Amount
 import Wormhole.Ntt.Bytes
+import Wormhole.Ntt.Get (wireAmountUint64FromDecimal)
 import Wormhole.Ntt.Payload
 
 parseHexValue : HexEncodedValue a => Text -> a
@@ -87,7 +88,7 @@ vecRecipient = parseHexValue "feebcafe000000000000000000000000000000000000000000
 vecNtt : NativeTokenTransfer
 vecNtt = NativeTokenTransfer with
     decimals = 7
-    amount = 1234567.0
+    amount = wireAmountUint64FromDecimal 1234567.0
     sourceToken = vecSourceToken
     recipientAddress = vecRecipient
     recipientChain = 2
@@ -218,33 +219,34 @@ testVectorExactLengthNativeTokenTransferNoPayload =
 -- decimals. These tests pin where the two agree and where they diverge.
 ----------------------------------------------------------------------
 
+-- | A trimmed amount at @decimals@ whose wire amount is @amount@.
+trimmedAmountOf : Int -> Decimal -> TrimmedAmount
+trimmedAmountOf decimals amount = TrimmedAmount with decimals, amount = wireAmountUint64FromDecimal amount
+
 -- | Cases where min(8, from, to) == min(8, from): Canton matches the reference.
 testTrimVectorsMatching : Script ()
 testTrimVectorsMatching = do
   -- reference trim(1e17, from=18, to=13) -> {amount 1e7, decimals 8};
   -- min(8,18,13) == min(8,18) == 8, so Canton agrees.
-  let t1 = trimToWireDecimals 100000000000000000 18
-  t1 === TrimmedAmount with decimals = 8, amount = 10000000
+  let t1 = trimToWireDecimals 100000000000000000.0 18
+  t1 === trimmedAmountOf 8 10000000.0
 
   -- reference trim(1e17, from=7, to=11) -> unchanged at decimals 7 (NOOP);
   -- min(8,7,11) == min(8,7) == 7.
-  let t2 = trimToWireDecimals 100000000000000000 7
-  t2 === TrimmedAmount with decimals = 7, amount = 100000000000000000
+  let t2 = trimToWireDecimals 100000000000000000.0 7
+  t2 === trimmedAmountOf 7 100000000000000000.0
 
-  -- reference trim(5e18,18,8).untrim(18) == 5e18 (EVM testTrimmingRoundTrip,
-  -- scaled down from 50e18: the reference uses a uint256/u64 amount, but 50e18
-  -- exceeds Daml's signed 64-bit Int max (~9.2e18) and cannot be written here
-  -- at all -- see testAmountUint64Bound for that divergence).
-  let t3 = trimToWireDecimals 5000000000000000000 18
-  untrimToDecimals t3 18 === 5000000000000000000
+  -- reference trim(50e18,18,8).untrim(18) == 50e18 (EVM testTrimmingRoundTrip).
+  let t3 = trimToWireDecimals 50000000000000000000.0 18
+  untrimToDecimals t3 18 === 50000000000000000000.0
 
   -- reference {amount 1, decimals 6}.untrim(13) == 1e7.
-  untrimToDecimals (TrimmedAmount with decimals = 6, amount = 1) 13 === 10000000
+  untrimToDecimals (trimmedAmountOf 6 1.0) 13 === 10000000.0
 
   -- reference trim(100555555555555555,18,9).untrim(18) == 100555550000000000;
   -- min(8,18,9) == 8, matches Canton.
-  let t5 = trimToWireDecimals 100555555555555555 18
-  untrimToDecimals t5 18 === 100555550000000000
+  let t5 = trimToWireDecimals 100555555555555555.0 18
+  untrimToDecimals t5 18 === 100555550000000000.0
 
 -- | The destination-decimals cases. The reference trims to min(8, fromDecimals,
 -- toDecimals) so no precision is put on the wire that the peer cannot represent,
@@ -255,34 +257,38 @@ testTrimVectorsMatching = do
 testTrimToPeerDecimals : Script ()
 testTrimToPeerDecimals = do
   -- reference trim(158434, from=6, to=3) == {amount 158, decimals 3}.
-  trimAmountTo 158434 6 3 === TrimmedAmount with decimals = 3, amount = 158
+  trimAmountTo 158434.0 6 3 === trimmedAmountOf 3 158.0
   -- The bare source-only helper keeps all 6 decimals (why the manager must not
   -- use it against a lower-decimals peer).
-  trimToWireDecimals 158434 6 === TrimmedAmount with decimals = 6, amount = 158434
+  trimToWireDecimals 158434.0 6 === trimmedAmountOf 6 158434.0
 
   -- reference trim(100555555555555555, from=18, to=1).untrim(18)
   --   == 100000000000000000 (trimmed to 1 decimal).
-  let t = trimAmountTo 100555555555555555 18 1
-  untrimToDecimals t 18 === 100000000000000000
+  let t = trimAmountTo 100555555555555555.0 18 1
+  untrimToDecimals t 18 === 100000000000000000.0
 
   -- A round amount for a 3-decimal peer survives with no dust: 158000 units at
   -- 6 decimals (= 0.158) trims to {158, dec 3} and round-trips exactly, so the
   -- manager's dust check (untrim == raw) passes.
-  let onWire = trimAmountTo 158000 6 3
-  onWire === TrimmedAmount with decimals = 3, amount = 158
-  untrimToDecimals onWire 6 === 158000
+  let onWire = trimAmountTo 158000.0 6 3
+  onWire === trimmedAmountOf 3 158.0
+  untrimToDecimals onWire 6 === 158000.0
 
   -- 158434 does NOT round-trip to a 3-decimal peer (untrim gives 158000, not
   -- 158434): the dust the manager's Transfer rejects.
-  assert (untrimToDecimals (trimAmountTo 158434 6 3) 6 /= 158434)
+  assert (untrimToDecimals (trimAmountTo 158434.0 6 3) 6 /= 158434.0)
+
+  -- Truncation is exact one unit below a power of ten, where a rounded quotient
+  -- would reach the next whole number.
+  trimAmountTo 199999999999999999.0 18 1 === trimmedAmountOf 1 1.0
 
 -- | The wire amount field is a uint64 (0 .. 2^64-1). It decodes into 'Decimal', so
 -- amounts in [2^63, 2^64), legal on the wire from an EVM or Solana peer, round-trip.
 testAmountUint64Bound : Script ()
 testAmountUint64Bound = do
-  let maxWire = vecNtt with amount = 18446744073709551615.0
+  let maxWire = vecNtt with amount = wireAmountUint64FromDecimal 18446744073709551615.0
   decodeNativeTokenTransfer (encodeNativeTokenTransfer maxWire) === maxWire
-  let aboveInt = vecNtt with amount = 9223372036854775808.0
+  let aboveInt = vecNtt with amount = wireAmountUint64FromDecimal 9223372036854775808.0
   decodeNativeTokenTransfer (encodeNativeTokenTransfer aboveInt) === aboveInt
 
 ----------------------------------------------------------------------

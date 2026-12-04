@@ -14,7 +14,7 @@ import Splice.Api.Token.TransferInstructionV1 (TransferFactory)
 import Token.CIP0056.CoinFactory (CoinFactory (..))
 import Wormhole.Core.Bytes
 import Wormhole.Ntt.Amount
-import Wormhole.Ntt.Get (runGet)
+import Wormhole.Ntt.Get (runGet, wireAmountUint64Decimal, wireAmountUint64FromDecimal)
 import Wormhole.Ntt.Manager
 import Wormhole.Ntt.Payload
 import Test.TestNtt (bytes32FromTail, cantonChainId)
@@ -62,7 +62,7 @@ testInboundAmountDecodesAndUntrimsInDecimal =
   forA_ inboundAmountRows \row -> do
     let decoded = decodeNativeTokenTransfer (nativeTokenTransferBytes row.wireDecimals row.amountHex)
     assertMsg (row.label <> ": decoded amount " <> show decoded.amount)
-      (decoded.amount == row.wireAmount)
+      (wireAmountUint64Decimal decoded.amount == row.wireAmount)
     assertMsg (row.label <> ": decoded decimals " <> show decoded.decimals)
       (decoded.decimals == row.wireDecimals)
     let payout = untrimToDecimal decoded.amount decoded.decimals row.tokenDecimals
@@ -90,7 +90,7 @@ testNativeTokenTransferRoundTripsAboveInt64 : Script ()
 testNativeTokenTransferRoundTripsAboveInt64 =
   forA_ [0.0, 1.0, 9223372036854775807.0, 9223372036854775808.0, 18446744073709551615.0] \wireAmount -> do
     let transfer = decodeNativeTokenTransfer (nativeTokenTransferBytes 8 "0000000000000000")
-        withAmount = transfer with amount = wireAmount
+        withAmount = transfer with amount = wireAmountUint64FromDecimal wireAmount
     decodeNativeTokenTransfer (encodeNativeTokenTransfer withAmount) === withAmount
 
 ----------------------------------------------------------------------
@@ -119,10 +119,10 @@ deployTenDecimalBurnMint env admin = do
     >>= setTestPeer env
 
 -- | @user@ locks @rawAmount@ units of the 10-decimal token.
-lockTenDecimalFrom : RedTeamEnv -> Party -> ContractId NttManager -> Int -> Script ()
+lockTenDecimalFrom : RedTeamEnv -> Party -> ContractId NttManager -> Decimal -> Script ()
 lockTenDecimalFrom env user managerCid rawAmount = do
-  coinCid <- mintIssuerCoin env user (intToDecimal rawAmount / tenDecimalTokenUnitsPerWhole)
-  transferAttempt env user managerCid (outboundTransferOf rawAmount [coinCid])
+  coinCid <- mintIssuerCoin env user (rawAmount / tenDecimalTokenUnitsPerWhole)
+  transferAttempt env user managerCid ((outboundTransferOf 0 [coinCid]) with rawAmount)
     >>= either (\err -> abort ("lock failed: " <> rejectionText err)) pure
 
 testReleaseOfTenToTheSeventeenIntoTenDecimalToken : Script ()
@@ -132,9 +132,8 @@ testReleaseOfTenToTheSeventeenIntoTenDecimalToken = do
   alice <- allocateParty "DecimalReleaseAlice"
   bob <- allocateParty "DecimalReleaseBob"
   managerCid <- deployTenDecimalLockUnlock env admin
-  -- 10^9 tokens: two locks, each below the Int range of a 10-decimal raw amount.
-  lockTenDecimalFrom env alice managerCid 5000000000000000000
-  lockTenDecimalFrom env alice managerCid 5000000000000000000
+  lockTenDecimalFrom env alice managerCid 5000000000000000000.0
+  lockTenDecimalFrom env alice managerCid 5000000000000000000.0
   manager <- managerOf env managerCid
   (_, lockedLedger) <- ledgerOf env manager.managerAddress
   lockedLedger.balance === 1000000000.0
@@ -166,7 +165,7 @@ testReleaseRejectsWireDecimalsAboveEight = do
   alice <- allocateParty "DecimalRejectAlice"
   bob <- allocateParty "DecimalRejectBob"
   managerCid <- deployTenDecimalLockUnlock env admin
-  lockTenDecimalFrom env alice managerCid 10000000000
+  lockTenDecimalFrom env alice managerCid 10000000000.0
   manager <- managerOf env managerCid
   checkAttacksRejected
     [ AttackCase "release at wire decimals 9" "wire decimals above 8" $ do
@@ -176,3 +175,30 @@ testReleaseRejectsWireDecimalsAboveEight = do
     ]
   (_, lockedLedger) <- ledgerOf env manager.managerAddress
   lockedLedger.balance === 1.0
+
+-- | Wire amount 1 at 8 decimals truncates to 0 at a 6-decimal token: the release
+-- aborts before any value moves and the balance stays.
+testReleaseThatTruncatesToZeroIsRejected : Script ()
+testReleaseThatTruncatesToZeroIsRejected = do
+  env <- redTeamSetup
+  admin <- allocateParty "DecimalZeroAdmin"
+  alice <- allocateParty "DecimalZeroAlice"
+  bob <- allocateParty "DecimalZeroBob"
+  managerCid <- registerManagerAttemptWithDecimals env admin [] (issuerInstrument env) LockUnlock
+    (TransferFactoryCid (toInterfaceContractId @TransferFactory env.issuerFactoryCid)) 6
+    >>= either (\err -> abort ("registration failed: " <> rejectionText err)) pure
+    >>= setTestPeer env
+  coinCid <- mintIssuerCoin env alice 1.0
+  transferAttempt env alice managerCid (outboundTransferOf 1000000 [coinCid])
+    >>= expectAccepted "lock of one 6-decimal token"
+  manager <- managerOf env managerCid
+  truncatedVaa <- signInboundTransfer env.guardianKey (inboundTransferTo manager.managerAddress bob 1 1)
+  checkAttacksRejected
+    [ AttackCase "release of 10^-8 into a 6-decimal token" "received amount is zero at this token's decimals" $
+        releaseAttempt env managerCid (inboundCallBy env bob bob) truncatedVaa ]
+  (_, lockedLedger) <- ledgerOf env manager.managerAddress
+  lockedLedger.balance === 1.0
+  coinBalance env.issuer bob (issuerInstrument env) >>= (=== 0.0)
+  exactVaa <- signInboundTransfer env.guardianKey (inboundTransferTo manager.managerAddress bob 2 100)
+  releaseAttempt env managerCid (inboundCallBy env bob bob) exactVaa >>= expectAccepted "release of 10^-6"
+  coinBalance env.issuer bob (issuerInstrument env) >>= (=== 0.000001)
