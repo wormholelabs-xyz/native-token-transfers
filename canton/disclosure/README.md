@@ -90,7 +90,7 @@ other flow is 1024 bytes or less. The `register` limit holds each parameter
 value at its maximum length with each byte percent-encoded. The parameter
 names count without encoding.
 
-On the Ledger API, `ntt` 0.7.x and core 0.12.x encode each byte value as a
+On the Ledger API, the `ntt` and core packages encode each byte value as a
 variant: `{"tag": "<type>", "value": "<lowercase hex>"}`. The service reads
 the `NttManagerAddress` of `NttManager`, `LockedLedger` and
 `AdminTransferProposal`, and the `DigestNibblePrefix` of `ReplayNode`, from
@@ -376,7 +376,9 @@ Callers of one key share one upstream read. When the last caller stops
 waiting, the service cancels the read. Each read in progress thus has a
 caller: an inbound request or the readiness check. The cache permits 65
 reads in progress. Above this cap, the request gets 503 and the service
-writes a log line.
+writes a log line. This 503 is intentional: it keeps the read map at 65.
+A canceled read can continue until the upstream call returns. It is not in
+the 65, but it holds its upstream slot of the 8 until it returns.
 
 The service keeps a read by contract ID that finds no contract for 1 s or
 less. These entries use 128 of the 512 entries or fewer. When 128 are in
@@ -804,8 +806,8 @@ the detail for that request ID. The response does not contain upstream text.
 | 502, 503, 504 | The upstream participant failed, a read passed a bound, the service shed the load, or the upstream timed out.                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 A 400 text repeats a client value of 32 bytes or less, in quotes. A body
-fault has a fixed text. All causes of a 404 for a contract ID have the same
-text. Thus a caller cannot learn if `gg` sees a contract with that ID. The
+fault has a fixed text. For one template, all causes of a 404 for a
+contract ID have the same text. Thus a caller cannot learn if `gg` sees a contract with that ID. The
 log has the cause.
 
 When the participant returns 413 for the `NttManager` list, the registry

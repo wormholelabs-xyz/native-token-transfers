@@ -200,15 +200,15 @@ func (srv *server) fetchTotalSuppliesWithinBounds(ctx context.Context, registry 
 	return registrySupplyTotals{available: false}, nil
 }
 
-// registryContractNotFound is the one 404 text of a read by contract id. Do not give the cause
-// to the client: it shows whether gg sees a contract with that id.
+// registryContractNotFound is the 404 of a read by contract id. The text names only the template.
+// Do not give the cause to the client: it shows whether gg sees a contract with that id.
 func registryContractNotFound(tail string) error {
 	return newFlowError(http.StatusNotFound, "no active %s with this id in this registry", templateTail(tail))
 }
 
 // fetchRegistryContractByID reads contractID as the registry admin. A contract the admin cannot
 // see, an archived contract, and a contract of another package or template are each a 404 with
-// one text.
+// the same text for one tail.
 func fetchRegistryContractByID[T any](ctx context.Context, srv *server, registry *registryConfig, tail string, wantContractID contractID) (decodedEntry[T], error) {
 	entry, found, err := srv.acs.ActiveContractByID(ctx, srv.registryReaderParties(registry), wantContractID)
 	if err != nil {
