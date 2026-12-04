@@ -438,6 +438,9 @@ describe("evmRedeemWithSigner and evmReleaseWithSigner inbound state", () => {
     "function completeInboundQueuedTransfer(bytes32)",
   ]);
   const TRANSFER_REDEEMED_TOPIC = id("TransferRedeemed(bytes32)");
+  const MESSAGE_ALREADY_EXECUTED_TOPIC = id(
+    "MessageAlreadyExecuted(bytes32,bytes32)"
+  );
   const parsedVaa = parseTransferVaa(ETH_TRANSFER_VAA);
   const noSleepBounds = {
     attempts: 3,
@@ -449,6 +452,7 @@ describe("evmRedeemWithSigner and evmReleaseWithSigner inbound state", () => {
     attestationCount: number;
     approved: boolean;
     executed: boolean;
+    queuedTxTimestampSeconds?: bigint;
   }
 
   function fakeInboundSigner(script: {
@@ -475,7 +479,9 @@ describe("evmRedeemWithSigner and evmReleaseWithSigner inbound state", () => {
           messageAttestations: [views.attestationCount],
           isMessageApproved: [views.approved],
           isMessageExecuted: [views.executed],
-          getInboundQueuedTransfer: [[0n, 0n, SENDER]],
+          getInboundQueuedTransfer: [
+            [0n, views.queuedTxTimestampSeconds ?? 0n, SENDER],
+          ],
           rateLimitDuration: [86_400n],
           isPaused: [false],
         };
@@ -654,5 +660,109 @@ describe("evmRedeemWithSigner and evmReleaseWithSigner inbound state", () => {
     expect(String(decoded[2].sender).slice(2)).toBe(
       parsedVaa.managerMessage.sender
     );
+  });
+
+  const approvedNotExecuted: ScriptedViews = {
+    attestationCount: 1,
+    approved: true,
+    executed: false,
+  };
+
+  test("executeMsg release that lost the race: MessageAlreadyExecuted, state from the views", async () => {
+    const { signer, signedRequests } = fakeInboundSigner({
+      latestBlockNumbers: [100n],
+      viewsAtBlock: (blockNumber) =>
+        blockNumber >= 101n ? executedViews : approvedNotExecuted,
+      receipt: {
+        status: 1,
+        blockNumber: 101n,
+        logs: [
+          {
+            address: ethereum.manager,
+            topics: [
+              MESSAGE_ALREADY_EXECUTED_TOPIC,
+              `0x${parsedVaa.sourceManager}`,
+              `0x${parsedVaa.managerMessageDigest}`,
+            ],
+            data: "0x",
+          },
+        ],
+      },
+    });
+    expect(
+      await evmReleaseWithSigner(
+        signer,
+        { network: registry.network, manager: ethereum.manager, parsedVaa },
+        { dryRun: false },
+        noSleepBounds
+      )
+    ).toMatchObject({ kind: "submitted", state: { kind: "Released" } });
+    expect(signedRequests.length).toBe(1);
+  });
+
+  test("executeMsg release skips the send when the message is executed just before it", async () => {
+    const { signer, signedRequests } = fakeInboundSigner({
+      latestBlockNumbers: [100n, 100n, 101n],
+      viewsAtBlock: (blockNumber) =>
+        blockNumber >= 101n ? executedViews : approvedNotExecuted,
+      receipt: { status: 1, blockNumber: 102n, logs: [] },
+    });
+    const result = await evmReleaseWithSigner(
+      signer,
+      { network: registry.network, manager: ethereum.manager, parsedVaa },
+      { dryRun: false },
+      noSleepBounds
+    );
+    expect(signedRequests.length).toBe(0);
+    expect(result).toMatchObject({
+      kind: "submitError",
+      state: { kind: "Released" },
+    });
+    if (result.kind === "submitError")
+      expect(result.submitErrorText).toMatch(
+        /already executed.*nothing submitted/
+      );
+  });
+
+  test("executeMsg release that the inbound rate limit queues reports the queued state", async () => {
+    const queuedTimestampSeconds = 1_800_000_000n;
+    const { signer } = fakeInboundSigner({
+      latestBlockNumbers: [100n],
+      viewsAtBlock: (blockNumber) =>
+        blockNumber >= 101n
+          ? {
+              ...executedViews,
+              queuedTxTimestampSeconds: queuedTimestampSeconds,
+            }
+          : approvedNotExecuted,
+      receipt: {
+        status: 1,
+        blockNumber: 101n,
+        logs: [
+          {
+            address: ethereum.manager,
+            topics: [id("InboundTransferQueued(bytes32)")],
+            data: AbiCoder.defaultAbiCoder().encode(
+              ["bytes32"],
+              [`0x${parsedVaa.managerMessageDigest}`]
+            ),
+          },
+        ],
+      },
+    });
+    expect(
+      await evmReleaseWithSigner(
+        signer,
+        { network: registry.network, manager: ethereum.manager, parsedVaa },
+        { dryRun: false },
+        noSleepBounds
+      )
+    ).toMatchObject({
+      kind: "submitted",
+      state: {
+        kind: "QueuedUntil",
+        releaseTimestampSeconds: queuedTimestampSeconds + 86_400n,
+      },
+    });
   });
 });

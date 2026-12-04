@@ -410,6 +410,38 @@ describe("checkEvmReceiptLogsAgreeWithState", () => {
     ).toThrow(message);
   });
 
+  test("a matching MessageAlreadyExecuted log (lost executeMsg race) stands in for TransferRedeemed", () => {
+    expect(() =>
+      checkEvmReceiptLogsAgreeWithState(
+        [alreadyExecutedLog],
+        manager,
+        digest,
+        released,
+        { requireRedeemedLogForReleasedState: true }
+      )
+    ).not.toThrow();
+  });
+
+  test("a MessageAlreadyExecuted log from the manager with another digest throws", () => {
+    const otherDigestLog = {
+      ...alreadyExecutedLog,
+      topics: [
+        alreadyExecutedLog.topics[0],
+        alreadyExecutedLog.topics[1],
+        `0x${otherDigest}`,
+      ],
+    };
+    expect(() =>
+      checkEvmReceiptLogsAgreeWithState(
+        [otherDigestLog],
+        manager,
+        digest,
+        released,
+        { requireRedeemedLogForReleasedState: false }
+      )
+    ).toThrow(/MessageAlreadyExecuted log digest/);
+  });
+
   test("a release receipt with a released state needs the TransferRedeemed log", () => {
     expect(() =>
       checkEvmReceiptLogsAgreeWithState([], manager, digest, released, {
@@ -731,6 +763,59 @@ describe("runInboundRelease", () => {
       state: released,
     });
     expect(record.submitCount).toBe(1);
+  });
+
+  test.each([
+    ["queued until a later time", queuedUntil],
+    ["queued and releasable now", releasableNow],
+    ["released", released],
+  ] as const)(
+    "an executeMsg release that ends %s is an accepted outcome",
+    async (_caseName, stateAfter) => {
+      const { steps } = fakeReleaseSteps({
+        stateBefore: releasableByExecution,
+        paused: false,
+        submit: "confirmed",
+        stateAfter,
+      });
+      expect(await runInboundRelease(steps, { dryRun: false })).toEqual({
+        kind: "submitted",
+        transactionId: "sig-release",
+        state: stateAfter,
+      });
+    }
+  );
+
+  test.each([
+    ["still approved, not executed", releasableByExecution],
+    ["not approved", notApproved],
+  ] as const)(
+    "an executeMsg release that ends %s throws",
+    async (_caseName, stateAfter) => {
+      const { steps } = fakeReleaseSteps({
+        stateBefore: releasableByExecution,
+        paused: false,
+        submit: "confirmed",
+        stateAfter,
+      });
+      await expect(runInboundRelease(steps, { dryRun: false })).rejects.toThrow(
+        /sig-release.*not released/
+      );
+    }
+  );
+
+  test("an executeMsg release with a submit error and a queued state reports the queued state", async () => {
+    const { steps } = fakeReleaseSteps({
+      stateBefore: releasableByExecution,
+      paused: false,
+      submit: "throws",
+      stateAfter: queuedUntil,
+    });
+    expect(await runInboundRelease(steps, { dryRun: false })).toEqual({
+      kind: "submitError",
+      submitErrorText: "sig-release result unknown",
+      state: queuedUntil,
+    });
   });
 
   test("a release while the manager is paused is refused", async () => {
