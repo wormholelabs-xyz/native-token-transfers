@@ -623,6 +623,38 @@ func TestCachingACSInflightCap(t *testing.T) {
 	}
 }
 
+func TestCachingACSAbandonedFlightPanicReleasesTheLock(t *testing.T) {
+	cases := []struct {
+		name      string
+		key       string
+		wantPanic bool
+	}{
+		{"key held by an abandoned flight panics", "abandoned-key", true},
+		{"free key fetches", "free-key", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := newCachingACS(&countingACS{}, time.Second)
+			cache.inflight["abandoned-key"] = &inflightCall{done: make(chan struct{}), cancelFetch: func() {}, abandoned: true}
+			var fetchCalls atomic.Int64
+			fetchAnswer := func(context.Context) (any, error) {
+				fetchCalls.Add(1)
+				return "answer", nil
+			}
+			loadKey := func() { _, _ = cache.loadOrFetch(context.Background(), tc.key, fetchAnswer) }
+			if tc.wantPanic {
+				assert.PanicsWithValue(t, "disclosure-service: abandoned flight still in the inflight map", loadKey)
+				assert.Zero(t, fetchCalls.Load())
+			} else {
+				assert.NotPanics(t, loadKey)
+				assert.Equal(t, int64(1), fetchCalls.Load())
+			}
+			require.True(t, cache.mu.TryLock(), "cache.mu is still held after loadOrFetch")
+			cache.mu.Unlock()
+		})
+	}
+}
+
 func TestCachingACSContractByIDKeys(t *testing.T) {
 	inner := &countingACS{offset: 42}
 	cache := newCachingACS(inner, 5*time.Second)

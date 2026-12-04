@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestHandleFlows_AcceptAdmin_StrangerProposalIgnored(t *testing.T) {
+func TestHandleFlows_AcceptAdmin_ProposalSelection(t *testing.T) {
 	b := newBaseFixtures(tokenConfigBurnMint)
 	proposalJSON := func(contractID, admin, newAdmin, managerAddress string) string {
 		return acsContractJSONWithArg("pkg:"+tailAdminTransferProposal, contractID, "cHJvcA==", "sync1", adminTransferProposalArg(admin, newAdmin, managerAddress))
@@ -25,6 +25,7 @@ func TestHandleFlows_AcceptAdmin_StrangerProposalIgnored(t *testing.T) {
 		{"spoofed admin only", []string{spoofedAdmin}, "", true},
 		{"spoofed newAdmin only", []string{spoofedNewAdmin}, "", true},
 		{"spoofed proposals and the real one", []string{spoofedAdmin, spoofedNewAdmin, realProposal}, "prop-real", false},
+		{"two current-epoch proposals disclose the lowest contract id", []string{proposalJSON("prop-real-b", b.admin, b.gg, b.managerAddr), proposalJSON("prop-real-a", b.admin, b.gg, b.managerAddr)}, "prop-real-a", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

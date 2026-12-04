@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -31,6 +32,21 @@ func verbatimManagerArg(b baseFixtures) string {
 		`"note":"<a&b> é€😀  ","limit":"1.50","nested":{"empty":[],"none":null}}`
 }
 
+// createArgumentAsFlowEncoded returns createArgument as writeFlowResponse writes it. The Go version
+// sets whether U+2028 and U+2029 are escaped.
+func createArgumentAsFlowEncoded(t *testing.T, srv *server, createArgument string) string {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	response := &flowResponse{Flow: "release", Disclosures: []flowDisclosureEntry{{Role: roleNttManager, CreateArgument: json.RawMessage(createArgument)}}, Missing: []flowMissingEntry{}}
+	srv.writeFlowResponse(recorder, httptest.NewRequest(http.MethodGet, "/v1/flows/release", nil), response)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	entries := rawFlowEntries(t, recorder.Body.Bytes())
+	require.Len(t, entries, 1)
+	encoded := string(entries[0]["createArgument"])
+	require.JSONEq(t, createArgument, encoded)
+	return encoded
+}
+
 func TestFlowEntriesCarryCreateArgumentVerbatim(t *testing.T) {
 	b := newBaseFixtures(tokenConfigLockUnlock)
 	potCid := "pot-cid-1"
@@ -53,7 +69,7 @@ func TestFlowEntriesCarryCreateArgumentVerbatim(t *testing.T) {
 	rr := requestFlow(t, srv, "release", "manager="+b.managerAddr+"&digest="+b.digest+"&recipient="+testRecipient)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	wantPayloadByRole := map[string]string{
-		roleNttManager:                   managerArg,
+		roleNttManager:                   createArgumentAsFlowEncoded(t, srv, managerArg),
 		roleCoreState:                    coreStateArg,
 		roleCoveringReplayNode:           replayNodeArg(b.gg, b.namespace, ""),
 		roleLockedLedger:                 ledgerArg(b.managerAddr, &potCid),
@@ -74,7 +90,8 @@ func TestFlowEntriesCarryCreateArgumentVerbatim(t *testing.T) {
 		require.True(t, known, "unexpected role %s", role)
 		assert.Equal(t, want, string(entry["createArgument"]), "role %s", role)
 	}
-	assert.Contains(t, rr.Body.String(), `"note":"<a&b> é€😀  "`, "HTML characters and non-ASCII text keep their bytes")
+	assert.Contains(t, rr.Body.String(), `"note":"<a&b> é€😀 `, "HTML characters and non-ASCII text keep their bytes")
+	assert.Contains(t, rr.Body.String(), `"limit":"1.50"`, "a decimal keeps its trailing zero")
 
 	// The typed decode sees the same payload.
 	decoded := decodeFlowResponse(t, rr)
