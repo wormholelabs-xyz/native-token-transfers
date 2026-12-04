@@ -9,11 +9,24 @@ import type {
   PrivateRegistry,
 } from "./config.js";
 import { chainLegIdentity } from "./transfer-route.js";
+import {
+  checkEvmReceiptLogsAgreeWithState,
+  classifyEvmInboundViews,
+  runInboundRedeem,
+  runInboundRelease,
+  type EvmInboundQueue,
+  type EvmInboundViews,
+  type InboundFlowResult,
+  type InboundReleaseAction,
+  type InboundTransferState,
+} from "./inbound-transfer.js";
+import type { ParsedTransferVaa } from "./vaa.js";
 import { bytesToHex } from "./hex.js";
 import {
   parseHex32,
   type EvmAddress,
   type Hex32,
+  type ManagerMessageDigestHex32,
   type RawAmount,
 } from "./types.js";
 
@@ -47,6 +60,18 @@ const managerTokenInterface = new Interface([
   "function token() view returns (address)",
 ]);
 const transceiverInterface = new Interface(["function receiveMessage(bytes)"]);
+const inboundManagerInterface = new Interface([
+  "function isMessageApproved(bytes32) view returns (bool)",
+  "function isMessageExecuted(bytes32) view returns (bool)",
+  "function getInboundQueuedTransfer(bytes32) view returns (tuple(uint72 amount, uint64 txTimestamp, address recipient))",
+  "function rateLimitDuration() view returns (uint64)",
+  "function isPaused() view returns (bool)",
+  "function completeInboundQueuedTransfer(bytes32)",
+  "function messageAttestations(bytes32) view returns (uint8)",
+  "function executeMsg(uint16, bytes32, tuple(bytes32 id, bytes32 sender, bytes payload))",
+]);
+// INttManager.NotImplemented(), from NttManagerNoRateLimiting queue views.
+const NOT_IMPLEMENTED_REVERT_DATA = id("NotImplemented()").slice(0, 10);
 
 export interface EthereumTransactionRequest {
   to: string;
@@ -62,8 +87,18 @@ export interface EthereumLogSummary {
 
 export interface EthereumReceiptSummary {
   hash: string;
+  blockNumber: bigint;
   status: number;
   logs: readonly EthereumLogSummary[];
+}
+
+export type EthereumCallResult =
+  | { kind: "returned"; returnData: string }
+  | { kind: "reverted"; revertData: string };
+
+export interface EthereumBlockSummary {
+  number: bigint;
+  timestampSeconds: bigint;
 }
 
 export interface SignedEthereumTransaction {
@@ -75,6 +110,12 @@ export interface EthereumSigner {
   getAddress(): Promise<string>;
   getChainId(): Promise<bigint>;
   call(request: EthereumTransactionRequest): Promise<string>;
+  /** A revert resolves as "reverted"; other errors reject. */
+  callAtBlock(
+    request: EthereumTransactionRequest,
+    blockNumber: bigint
+  ): Promise<EthereumCallResult>;
+  readBlock(blockTag: bigint | "latest"): Promise<EthereumBlockSummary>;
   estimateGas(request: EthereumTransactionRequest): Promise<bigint>;
   signTransaction(
     request: EthereumTransactionRequest
@@ -101,9 +142,20 @@ export class TransferBroadcastUnconfirmedError extends Error {
   }
 }
 
+export class TransactionRevertedError extends Error {
+  constructor(
+    description: string,
+    readonly txHash: string,
+    readonly blockNumber: bigint
+  ) {
+    super(`${description} ${txHash} reverted on chain in block ${blockNumber}`);
+    this.name = "TransactionRevertedError";
+  }
+}
+
 type BroadcastOutcome =
   | { kind: "confirmed"; receipt: EthereumReceiptSummary }
-  | { kind: "reverted"; txHash: string }
+  | { kind: "reverted"; txHash: string; blockNumber: bigint }
   | { kind: "broadcastUnconfirmed"; txHash: string; cause: Error };
 
 /** Signs, prints the hash, then broadcasts. Every error after the signature is "unconfirmed". */
@@ -128,7 +180,12 @@ async function broadcastAndWait(
         cause: new Error("no receipt"),
       };
     }
-    if (receipt.status !== 1) return { kind: "reverted", txHash: signed.hash };
+    if (receipt.status !== 1)
+      return {
+        kind: "reverted",
+        txHash: signed.hash,
+        blockNumber: receipt.blockNumber,
+      };
     return { kind: "confirmed", receipt };
   } catch (err) {
     return {
@@ -146,7 +203,11 @@ async function broadcastConfirmedOrThrow(
 ): Promise<EthereumReceiptSummary> {
   const outcome = await broadcastAndWait(signer, request, description);
   if (outcome.kind === "reverted") {
-    throw new Error(`${description} ${outcome.txHash} reverted on chain`);
+    throw new TransactionRevertedError(
+      description,
+      outcome.txHash,
+      outcome.blockNumber
+    );
   }
   if (outcome.kind === "broadcastUnconfirmed") {
     throw new TransferBroadcastUnconfirmedError(
@@ -398,29 +459,450 @@ export async function evmSendWithSigner(
   };
 }
 
+async function callManagerViewAtBlock(
+  signer: EthereumSigner,
+  manager: EvmAddress,
+  functionName: string,
+  functionArguments: readonly unknown[],
+  blockNumber: bigint
+): Promise<EthereumCallResult> {
+  return signer.callAtBlock(
+    {
+      to: manager,
+      data: inboundManagerInterface.encodeFunctionData(
+        functionName,
+        functionArguments
+      ),
+      value: 0n,
+    },
+    blockNumber
+  );
+}
+
+async function readManagerViewAtBlock(
+  signer: EthereumSigner,
+  manager: EvmAddress,
+  functionName: string,
+  functionArguments: readonly unknown[],
+  blockNumber: bigint
+) {
+  const result = await callManagerViewAtBlock(
+    signer,
+    manager,
+    functionName,
+    functionArguments,
+    blockNumber
+  );
+  if (result.kind === "reverted")
+    throw new Error(
+      `NttManager ${manager} ${functionName} reverted (${result.revertData})`
+    );
+  return inboundManagerInterface.decodeFunctionResult(
+    functionName,
+    result.returnData
+  );
+}
+
+/** All reads at one block. */
+export async function readEvmInboundViews(
+  signer: EthereumSigner,
+  manager: EvmAddress,
+  digest: ManagerMessageDigestHex32,
+  blockNumber: bigint
+): Promise<EvmInboundViews> {
+  const digestArgument = `0x${digest}`;
+  const [attestationCount] = await readManagerViewAtBlock(
+    signer,
+    manager,
+    "messageAttestations",
+    [digestArgument],
+    blockNumber
+  );
+  const [approved] = await readManagerViewAtBlock(
+    signer,
+    manager,
+    "isMessageApproved",
+    [digestArgument],
+    blockNumber
+  );
+  const [executed] = await readManagerViewAtBlock(
+    signer,
+    manager,
+    "isMessageExecuted",
+    [digestArgument],
+    blockNumber
+  );
+  const queueResult = await callManagerViewAtBlock(
+    signer,
+    manager,
+    "getInboundQueuedTransfer",
+    [digestArgument],
+    blockNumber
+  );
+  let queue: EvmInboundQueue;
+  if (queueResult.kind === "reverted") {
+    if (queueResult.revertData.toLowerCase() !== NOT_IMPLEMENTED_REVERT_DATA)
+      throw new Error(
+        `NttManager ${manager} getInboundQueuedTransfer reverted (${queueResult.revertData})`
+      );
+    queue = { kind: "NoQueue" };
+  } else {
+    const [queuedTransfer] = inboundManagerInterface.decodeFunctionResult(
+      "getInboundQueuedTransfer",
+      queueResult.returnData
+    );
+    const txTimestampSeconds = BigInt(queuedTransfer.txTimestamp);
+    if (txTimestampSeconds === 0n) {
+      queue = { kind: "Empty" };
+    } else {
+      const [rateLimitDurationSeconds] = await readManagerViewAtBlock(
+        signer,
+        manager,
+        "rateLimitDuration",
+        [],
+        blockNumber
+      );
+      queue = {
+        kind: "Queued",
+        txTimestampSeconds,
+        rateLimitDurationSeconds: BigInt(rateLimitDurationSeconds),
+      };
+    }
+  }
+  return {
+    attestationCount: Number(attestationCount),
+    approved: Boolean(approved),
+    executed: Boolean(executed),
+    queue,
+  };
+}
+
+async function readEvmInboundTransferStateAtBlock(
+  signer: EthereumSigner,
+  manager: EvmAddress,
+  digest: ManagerMessageDigestHex32,
+  blockTag: bigint | "latest"
+): Promise<InboundTransferState> {
+  const block = await signer.readBlock(blockTag);
+  if (blockTag !== "latest" && block.number !== blockTag)
+    throw new Error(
+      `block read for ${blockTag} returned block ${block.number}`
+    );
+  return classifyEvmInboundViews(
+    await readEvmInboundViews(signer, manager, digest, block.number),
+    block.timestampSeconds
+  );
+}
+
+export interface EvmStateReadBounds {
+  attempts: number;
+  intervalMs: number;
+  sleep: (durationMs: number) => Promise<void>;
+}
+
+export const DEFAULT_EVM_STATE_READ_BOUNDS: EvmStateReadBounds = {
+  attempts: 10,
+  intervalMs: 3_000,
+  sleep: (durationMs) =>
+    new Promise((resolve) => setTimeout(resolve, durationMs)),
+};
+
+/** Latest block once the backend reaches minimumBlockNumber; a lagging backend cannot hide the submit. */
+async function readEvmInboundTransferStateAtOrAfterBlock(
+  signer: EthereumSigner,
+  manager: EvmAddress,
+  digest: ManagerMessageDigestHex32,
+  minimumBlockNumber: bigint,
+  bounds: EvmStateReadBounds
+): Promise<InboundTransferState> {
+  for (
+    let attemptNumber = 1;
+    attemptNumber <= bounds.attempts;
+    attemptNumber++
+  ) {
+    const latestBlock = await signer.readBlock("latest");
+    if (latestBlock.number >= minimumBlockNumber)
+      return readEvmInboundTransferStateAtBlock(
+        signer,
+        manager,
+        digest,
+        latestBlock.number
+      );
+    if (attemptNumber < bounds.attempts) await bounds.sleep(bounds.intervalMs);
+  }
+  throw new Error(
+    `the Ethereum RPC stayed below block ${minimumBlockNumber} in ${bounds.attempts} reads`
+  );
+}
+
+/** Tracks the block that a state read after a submit must reach. */
+interface EvmSubmitRecord {
+  blockNumberBeforeSubmit: bigint | undefined;
+  receipt: EthereumReceiptSummary | undefined;
+  revertBlockNumber: bigint | undefined;
+}
+
+async function readEvmInboundTransferStateBeforeSubmit(
+  signer: EthereumSigner,
+  manager: EvmAddress,
+  digest: ManagerMessageDigestHex32,
+  submitRecord: EvmSubmitRecord
+): Promise<InboundTransferState> {
+  const latestBlock = await signer.readBlock("latest");
+  submitRecord.blockNumberBeforeSubmit = latestBlock.number;
+  return readEvmInboundTransferStateAtBlock(
+    signer,
+    manager,
+    digest,
+    latestBlock.number
+  );
+}
+
+async function broadcastAndRecord(
+  signer: EthereumSigner,
+  request: EthereumTransactionRequest,
+  description: string,
+  submitRecord: EvmSubmitRecord
+) {
+  try {
+    submitRecord.receipt = await broadcastConfirmedOrThrow(
+      signer,
+      request,
+      description
+    );
+    return { transactionId: submitRecord.receipt.hash };
+  } catch (err) {
+    if (err instanceof TransactionRevertedError)
+      submitRecord.revertBlockNumber = err.blockNumber;
+    throw err;
+  }
+}
+
+/**
+ * Confirmed: state at the receipt block, checked against the manager logs of the receipt.
+ * Reverted or unconfirmed: state at or after the revert block, else the block read before submit.
+ */
+async function readEvmInboundTransferStateAfterSubmit(
+  signer: EthereumSigner,
+  manager: EvmAddress,
+  digest: ManagerMessageDigestHex32,
+  submitRecord: EvmSubmitRecord,
+  options: { requireRedeemedLogForReleasedState: boolean },
+  bounds: EvmStateReadBounds
+): Promise<InboundTransferState> {
+  const { receipt } = submitRecord;
+  if (receipt === undefined) {
+    const minimumBlockNumber =
+      submitRecord.revertBlockNumber ?? submitRecord.blockNumberBeforeSubmit;
+    if (minimumBlockNumber === undefined)
+      throw new Error("no block recorded before the submit");
+    return readEvmInboundTransferStateAtOrAfterBlock(
+      signer,
+      manager,
+      digest,
+      minimumBlockNumber,
+      bounds
+    );
+  }
+  const state = await readEvmInboundTransferStateAtBlock(
+    signer,
+    manager,
+    digest,
+    receipt.blockNumber
+  );
+  checkEvmReceiptLogsAgreeWithState(
+    receipt.logs,
+    manager,
+    digest,
+    state,
+    options
+  );
+  return state;
+}
+
+export interface EvmInboundParameters {
+  network: NetworkName;
+  manager: EvmAddress;
+  transceiver: EvmAddress;
+  parsedVaa: ParsedTransferVaa;
+}
+
+/** receiveMessage on the transceiver; the state comes from the manager views. */
 export async function evmRedeemWithSigner(
   signer: EthereumSigner,
-  network: NetworkName,
-  transceiver: EvmAddress,
-  vaaBytes: Uint8Array,
-  options: { dryRun: boolean }
-): Promise<{ txHash: string } | undefined> {
-  await checkEthereumChainId(signer, network);
+  parameters: EvmInboundParameters,
+  options: { dryRun: boolean },
+  stateReadBounds: EvmStateReadBounds = DEFAULT_EVM_STATE_READ_BOUNDS
+): Promise<InboundFlowResult> {
+  await checkEthereumChainId(signer, parameters.network);
+  const digest = parameters.parsedVaa.managerMessageDigest;
   const request: EthereumTransactionRequest = {
-    to: transceiver,
+    to: parameters.transceiver,
     data: transceiverInterface.encodeFunctionData("receiveMessage", [
-      `0x${bytesToHex(vaaBytes)}`,
+      `0x${bytesToHex(parameters.parsedVaa.bytes)}`,
     ]),
     value: 0n,
   };
-  if (options.dryRun) {
-    await simulate(signer, request, "receiveMessage");
-    return undefined;
-  }
-  const receipt = await broadcastConfirmedOrThrow(
-    signer,
-    request,
-    "receiveMessage"
+  const submitRecord: EvmSubmitRecord = {
+    blockNumberBeforeSubmit: undefined,
+    receipt: undefined,
+    revertBlockNumber: undefined,
+  };
+  return runInboundRedeem(
+    {
+      readStateBeforeSubmit: () =>
+        readEvmInboundTransferStateBeforeSubmit(
+          signer,
+          parameters.manager,
+          digest,
+          submitRecord
+        ),
+      async submitRedeem(dryRun) {
+        if (dryRun) {
+          await simulate(signer, request, "receiveMessage");
+          return undefined;
+        }
+        return broadcastAndRecord(
+          signer,
+          request,
+          "receiveMessage",
+          submitRecord
+        );
+      },
+      readStateAfterSubmit: () =>
+        readEvmInboundTransferStateAfterSubmit(
+          signer,
+          parameters.manager,
+          digest,
+          submitRecord,
+          { requireRedeemedLogForReleasedState: false },
+          stateReadBounds
+        ),
+    },
+    options
   );
-  return { txHash: receipt.hash };
+}
+
+/** Another caller can execute the message between the state read and the send. */
+async function checkEvmMessageNotExecutedBeforeSend(
+  signer: EthereumSigner,
+  manager: EvmAddress,
+  digest: ManagerMessageDigestHex32
+): Promise<void> {
+  const latestBlock = await signer.readBlock("latest");
+  const [executed] = await readManagerViewAtBlock(
+    signer,
+    manager,
+    "isMessageExecuted",
+    [`0x${digest}`],
+    latestBlock.number
+  );
+  if (executed)
+    throw new Error(
+      `message 0x${digest} already executed at block ${latestBlock.number}; nothing submitted`
+    );
+}
+
+function buildEvmReleaseRequest(
+  manager: EvmAddress,
+  parsedVaa: ParsedTransferVaa,
+  releaseAction: InboundReleaseAction
+): { request: EthereumTransactionRequest; description: string } {
+  if (releaseAction.kind === "ReleaseQueuedTransfer")
+    return {
+      description: "completeInboundQueuedTransfer",
+      request: {
+        to: manager,
+        data: inboundManagerInterface.encodeFunctionData(
+          "completeInboundQueuedTransfer",
+          [`0x${parsedVaa.managerMessageDigest}`]
+        ),
+        value: 0n,
+      },
+    };
+  return {
+    description: "executeMsg",
+    request: {
+      to: manager,
+      data: inboundManagerInterface.encodeFunctionData("executeMsg", [
+        parsedVaa.emitterChainId,
+        `0x${parsedVaa.sourceManager}`,
+        [
+          `0x${parsedVaa.managerMessage.id}`,
+          `0x${parsedVaa.managerMessage.sender}`,
+          parsedVaa.managerMessage.payload,
+        ],
+      ]),
+      value: 0n,
+    },
+  };
+}
+
+/**
+ * completeInboundQueuedTransfer for a queued transfer, executeMsg for an approved message that is
+ * not executed. A released result needs the TransferRedeemed log in the receipt.
+ */
+export async function evmReleaseWithSigner(
+  signer: EthereumSigner,
+  parameters: Omit<EvmInboundParameters, "transceiver">,
+  options: { dryRun: boolean },
+  stateReadBounds: EvmStateReadBounds = DEFAULT_EVM_STATE_READ_BOUNDS
+): Promise<InboundFlowResult> {
+  await checkEthereumChainId(signer, parameters.network);
+  const digest = parameters.parsedVaa.managerMessageDigest;
+  const submitRecord: EvmSubmitRecord = {
+    blockNumberBeforeSubmit: undefined,
+    receipt: undefined,
+    revertBlockNumber: undefined,
+  };
+  return runInboundRelease(
+    {
+      readStateBeforeSubmit: () =>
+        readEvmInboundTransferStateBeforeSubmit(
+          signer,
+          parameters.manager,
+          digest,
+          submitRecord
+        ),
+      async readManagerIsPaused() {
+        const block = await signer.readBlock("latest");
+        const [paused] = await readManagerViewAtBlock(
+          signer,
+          parameters.manager,
+          "isPaused",
+          [],
+          block.number
+        );
+        return Boolean(paused);
+      },
+      async submitRelease(dryRun, releaseAction) {
+        const { request, description } = buildEvmReleaseRequest(
+          parameters.manager,
+          parameters.parsedVaa,
+          releaseAction
+        );
+        if (dryRun) {
+          await simulate(signer, request, description);
+          return undefined;
+        }
+        if (releaseAction.kind === "ExecuteApprovedMessage")
+          await checkEvmMessageNotExecutedBeforeSend(
+            signer,
+            parameters.manager,
+            digest
+          );
+        return broadcastAndRecord(signer, request, description, submitRecord);
+      },
+      readStateAfterSubmit: () =>
+        readEvmInboundTransferStateAfterSubmit(
+          signer,
+          parameters.manager,
+          digest,
+          submitRecord,
+          { requireRedeemedLogForReleasedState: true },
+          stateReadBounds
+        ),
+    },
+    options
+  );
 }

@@ -5,6 +5,7 @@ The `ntt private` commands move NTT transfers between Canton, Ethereum, and Sola
 - `ntt private list` shows the deployments in the registry.
 - `ntt private send <amount> --deployment <name> --from <chain> --to <chain>` sends a transfer.
 - `ntt private redeem --deployment <name> --vaa <hex>` redeems a guardian-signed VAA.
+- `ntt private release --deployment <name> --vaa <hex>` releases a transfer that the inbound rate limit queued.
 
 ## Registry
 
@@ -125,6 +126,34 @@ builds the one `Transfer`, `Release` or `Mint` command, and its local-party sign
 - A Canton send refuses, before anything is built: a paused manager, a core message fee above zero,
   a destination chain that is not a peer of the manager, an amount with dust that the peer cannot
   represent, and registry decimals that differ from the manager's `tokenDecimals`.
+
+## Inbound transfer state
+
+On Ethereum and on Solana, a confirmed redeem transaction does not always pay the recipient.
+The inbound rate limit can queue the transfer. Thus the CLI reads the transfer state before it submits and after each outcome.
+
+| State            | Solana inbox item                | Ethereum manager views                                                    |
+| ---------------- | -------------------------------- | ------------------------------------------------------------------------- |
+| not received     | No account                       | `messageAttestations` is 0                                                |
+| not approved     | `NotApproved`                    | 1 or more attestations, below the threshold                               |
+| queued until `t` | `ReleaseAfter(t)`, `t` later     | Executed, queue `txTimestamp` is not 0                                    |
+| releasable now   | `ReleaseAfter(t)`, `t` not later | Executed, queued, block time at or past `t`; or approved and not executed |
+| released         | `Released`                       | Executed, empty queue                                                     |
+
+- On Ethereum, `t` is `txTimestamp + rateLimitDuration()`. A manager without rate limits reverts with `NotImplemented` on the queue view. The CLI reads this revert as an empty queue.
+- On Ethereum, an approved message that is not executed occurs after the threshold decreases. `release` then calls `executeMsg`.
+- Before `executeMsg`, the CLI reads `isMessageExecuted` again. When another caller executed the message first, the CLI submits nothing and shows the state.
+- When another caller wins the race after the send, `executeMsg` emits `MessageAlreadyExecuted` and does not revert. The CLI then shows the state from the views.
+- The inbound rate limit can queue a transfer that `executeMsg` executes. The CLI then shows the queued state and the next `release` command.
+- On Ethereum, after a reverted or unconfirmed transaction, the CLI reads the state at a block at or after the revert block. When it has no revert block, it uses the block that it read before the submit.
+- On Ethereum, the CLI also checks the receipt logs of the manager against the views. The digest of each log must equal the digest of the VAA message. A difference stops the command.
+- A redeem submits nothing when the state shows a queued, releasable or released transfer.
+- On Solana, the state read after a transaction waits for the slot of that transaction.
+- When a redeem transaction fails, and the state shows the transfer as executed, the CLI shows the state. Another relayer possibly redeemed it first.
+- A queued state shows the `release` command. Run it after the release time.
+- `release` submits only for a releasable transfer on a manager that is not paused. On Solana, the release instruction reverts before the release time.
+- After the release, the state must show a released transfer. On Ethereum, the receipt must also hold the `TransferRedeemed` log. Otherwise the command stops with an error.
+- Canton has no inbound queue. The Canton redeem pays the recipient. Thus `release` refuses a Canton transfer.
 
 ## Trust in the disclosure service
 

@@ -32,7 +32,11 @@ export function parseSolanaKeypairFileText(fileText: string): Uint8Array {
 }
 
 export class SolanaTransactionExpiredError extends Error {
-  constructor(signature: string, lastValidBlockHeight: number) {
+  constructor(
+    signature: string,
+    lastValidBlockHeight: number,
+    readonly highestObservedSlot: number | undefined
+  ) {
     super(
       `${signature} expired: the finalized block height passed ${lastValidBlockHeight} before it confirmed; it cannot land, safe to retry`
     );
@@ -41,7 +45,12 @@ export class SolanaTransactionExpiredError extends Error {
 }
 
 export class SolanaConfirmationUnknownError extends Error {
-  constructor(signature: string, waitedMs: number, detailText?: string) {
+  constructor(
+    signature: string,
+    waitedMs: number,
+    detailText: string | undefined,
+    readonly highestObservedSlot: number | undefined
+  ) {
     super(
       `${signature}: result unknown after ${waitedMs} ms${detailText ? ` (${detailText})` : ""}; ` +
         `do not re-run; check the signature on an explorer or with solana confirm -v ${signature}`
@@ -50,11 +59,36 @@ export class SolanaConfirmationUnknownError extends Error {
   }
 }
 
+export class SolanaTransactionFailedError extends Error {
+  constructor(
+    signature: string,
+    readonly highestObservedSlot: number
+  ) {
+    super(`${signature} failed on chain`);
+    this.name = "SolanaTransactionFailedError";
+  }
+}
+
+/** The slot to read state at after a wait outcome: at or past every status read of the wait. */
+export function highestObservedSlotOfSolanaOutcomeError(
+  error: Error
+): number | undefined {
+  if (
+    error instanceof SolanaTransactionExpiredError ||
+    error instanceof SolanaConfirmationUnknownError ||
+    error instanceof SolanaTransactionFailedError
+  )
+    return error.highestObservedSlot;
+  return undefined;
+}
+
 export type SolanaCommitment = "processed" | "confirmed" | "finalized";
 
 export interface SolanaSignatureStatus {
   commitment: SolanaCommitment;
   failed: boolean;
+  /** Slot of the block that holds the transaction. */
+  slot: number;
 }
 
 export interface SolanaSignatureStatusRead {
@@ -80,7 +114,11 @@ export interface SolanaStatusConnection {
     config: { searchTransactionHistory: boolean }
   ): Promise<{
     context: { slot: number };
-    value: { confirmationStatus?: string | null; err: unknown } | null;
+    value: {
+      slot: number;
+      confirmationStatus?: string | null;
+      err: unknown;
+    } | null;
   }>;
   getEpochInfo(
     commitment: "finalized"
@@ -117,6 +155,7 @@ export function buildSolanaStatusRpc(
           ? {
               commitment: parseSolanaCommitment(status.confirmationStatus),
               failed: status.err !== null && status.err !== undefined,
+              slot: status.slot,
             }
           : undefined,
       };
@@ -160,6 +199,8 @@ interface SolanaSignatureObservation {
   /** An observed signature can still land: never report it as expired. */
   signatureWasObserved: boolean;
   lastObservedStatus: SolanaSignatureStatus | undefined;
+  /** Highest context slot or transaction slot of any status read. */
+  highestObservedSlot: number | undefined;
 }
 
 async function readSignatureStatusAndRecordObservation(
@@ -168,6 +209,11 @@ async function readSignatureStatusAndRecordObservation(
   observation: SolanaSignatureObservation
 ): Promise<SolanaSignatureStatusRead> {
   const statusRead = await rpc.readSignatureStatus(signature);
+  observation.highestObservedSlot = Math.max(
+    observation.highestObservedSlot ?? 0,
+    statusRead.contextSlot,
+    statusRead.status?.slot ?? 0
+  );
   if (statusRead.status) {
     observation.signatureWasObserved = true;
     observation.lastObservedStatus = statusRead.status;
@@ -220,7 +266,7 @@ export async function waitForSolanaConfirmation(
   signature: string,
   lastValidBlockHeight: number,
   bounds: SolanaConfirmationBounds = DEFAULT_SOLANA_CONFIRMATION_BOUNDS
-): Promise<void> {
+): Promise<{ slot: number }> {
   if (!Number.isSafeInteger(lastValidBlockHeight))
     throw new Error(
       `lastValidBlockHeight ${lastValidBlockHeight} is not an integer`
@@ -237,6 +283,7 @@ export async function waitForSolanaConfirmation(
   const observation: SolanaSignatureObservation = {
     signatureWasObserved: false,
     lastObservedStatus: undefined,
+    highestObservedSlot: undefined,
   };
   for (let pollNumber = 1; pollNumber <= maxPolls; pollNumber++) {
     let outcome: SolanaPollOutcome;
@@ -251,14 +298,25 @@ export async function waitForSolanaConfirmation(
       lastReadErrorText = (err as Error).message;
       outcome = "pending";
     }
-    if (outcome === "confirmed") return;
-    if (outcome === "failedOnChain")
-      throw new Error(`${signature} failed on chain`);
+    if (outcome === "confirmed" || outcome === "failedOnChain") {
+      const confirmedStatus = observation.lastObservedStatus;
+      if (confirmedStatus === undefined)
+        throw new Error(`${signature}: a final outcome without a status read`);
+      if (outcome === "confirmed") return { slot: confirmedStatus.slot };
+      throw new SolanaTransactionFailedError(
+        signature,
+        observation.highestObservedSlot ?? confirmedStatus.slot
+      );
+    }
     consecutiveAbsentPollsPastLimit =
       outcome === "absentPastLimit" ? consecutiveAbsentPollsPastLimit + 1 : 0;
     if (consecutiveAbsentPollsPastLimit >= ABSENT_POLLS_PAST_LIMIT_FOR_EXPIRY) {
       if (observation.signatureWasObserved) break;
-      throw new SolanaTransactionExpiredError(signature, lastValidBlockHeight);
+      throw new SolanaTransactionExpiredError(
+        signature,
+        lastValidBlockHeight,
+        observation.highestObservedSlot
+      );
     }
     if (Date.now() - startedMs >= bounds.wallClockCapMs) break;
     await bounds.sleep(bounds.pollIntervalMs);
@@ -273,7 +331,8 @@ export async function waitForSolanaConfirmation(
   throw new SolanaConfirmationUnknownError(
     signature,
     Date.now() - startedMs,
-    detailTexts.length === 0 ? undefined : detailTexts.join("; ")
+    detailTexts.length === 0 ? undefined : detailTexts.join("; "),
+    observation.highestObservedSlot
   );
 }
 
@@ -284,17 +343,23 @@ export async function sendSignedSolanaTransaction(
   lastValidBlockHeight: number,
   send: () => Promise<unknown>,
   bounds: SolanaConfirmationBounds = DEFAULT_SOLANA_CONFIRMATION_BOUNDS
-): Promise<void> {
+): Promise<{ slot: number }> {
   try {
     await send();
   } catch (err) {
     throw new SolanaConfirmationUnknownError(
       signature,
       0,
-      `send error: ${(err as Error).message}`
+      `send error: ${(err as Error).message}`,
+      undefined
     );
   }
-  await waitForSolanaConfirmation(rpc, signature, lastValidBlockHeight, bounds);
+  return waitForSolanaConfirmation(
+    rpc,
+    signature,
+    lastValidBlockHeight,
+    bounds
+  );
 }
 
 const KEY_FILE_GROUP_AND_OTHER_BITS = 0o077;
@@ -331,16 +396,16 @@ export function checkSolanaPeerIsRegistryManager(
   }
 }
 
-export interface SolanaRedeemSteps {
+export interface SolanaRedeemSteps<Submission> {
   checkRecipientTokenAccount(): Promise<void>;
-  driveRedeem(dryRun: boolean): Promise<string | undefined>;
+  driveRedeem(dryRun: boolean): Promise<Submission | undefined>;
 }
 
 /** The recipient token account check is a read, so it runs in a dry run too. */
-export async function runSolanaRedeemSteps(
-  steps: SolanaRedeemSteps,
+export async function runSolanaRedeemSteps<Submission>(
+  steps: SolanaRedeemSteps<Submission>,
   options: { dryRun: boolean }
-) {
+): Promise<Submission | undefined> {
   await steps.checkRecipientTokenAccount();
   return steps.driveRedeem(options.dryRun);
 }

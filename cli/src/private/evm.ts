@@ -1,8 +1,18 @@
 // ethers adapter for EthereumSigner. RPC through the labs proxy with the required Origin header.
-import { FetchRequest, JsonRpcProvider, Transaction, Wallet } from "ethers";
+import {
+  FetchRequest,
+  JsonRpcProvider,
+  Transaction,
+  Wallet,
+  isError,
+} from "ethers";
 
 import type { NetworkName } from "./config.js";
-import type { EthereumReceiptSummary, EthereumSigner } from "./evm-send.js";
+import type {
+  EthereumCallResult,
+  EthereumReceiptSummary,
+  EthereumSigner,
+} from "./evm-send.js";
 
 const DEFAULT_ETHEREUM_RPC_BY_NETWORK: Record<NetworkName, string> = {
   Mainnet: "https://rpc.labsapis.com/mainnet/ethereum",
@@ -38,6 +48,29 @@ export function buildEthersSigner(network: NetworkName): EthereumSigner {
     getAddress: () => wallet.getAddress(),
     getChainId: async () => (await provider.getNetwork()).chainId,
     call: (request) => wallet.call(request),
+    async callAtBlock(request, blockNumber): Promise<EthereumCallResult> {
+      try {
+        return {
+          kind: "returned",
+          returnData: await provider.call({
+            ...request,
+            blockTag: blockNumber,
+          }),
+        };
+      } catch (err) {
+        if (isError(err, "CALL_EXCEPTION") && typeof err.data === "string")
+          return { kind: "reverted", revertData: err.data };
+        throw err;
+      }
+    },
+    async readBlock(blockTag) {
+      const block = await provider.getBlock(blockTag);
+      if (!block) throw new Error(`Ethereum block ${blockTag} not found`);
+      return {
+        number: BigInt(block.number),
+        timestampSeconds: BigInt(block.timestamp),
+      };
+    },
     estimateGas: (request) => wallet.estimateGas(request),
     async signTransaction(request) {
       const populated = await wallet.populateTransaction(request);
@@ -62,6 +95,7 @@ export function buildEthersSigner(network: NetworkName): EthereumSigner {
       if (!receipt) return null;
       return {
         hash: receipt.hash,
+        blockNumber: BigInt(receipt.blockNumber),
         status: receipt.status ?? 0,
         logs: receipt.logs.map((log) => ({
           address: log.address,

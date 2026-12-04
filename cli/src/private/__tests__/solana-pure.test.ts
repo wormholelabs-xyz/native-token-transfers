@@ -3,7 +3,9 @@ import { describe, expect, test } from "bun:test";
 import {
   SolanaConfirmationUnknownError,
   SolanaTransactionExpiredError,
+  SolanaTransactionFailedError,
   buildSolanaStatusRpc,
+  highestObservedSlotOfSolanaOutcomeError,
   checkSolanaKeyFileMode,
   checkSolanaPeerIsRegistryManager,
   checkRegistryDecimalsMatchChain,
@@ -49,6 +51,7 @@ describe("parseSolanaKeypairFileText", () => {
 const FINALIZED_SLOT = 500;
 const CURRENT_CONTEXT_SLOT = 600;
 const STALE_CONTEXT_SLOT = 400;
+const TRANSACTION_SLOT = 550;
 
 type ScriptedStatusRead =
   | "absent"
@@ -79,7 +82,10 @@ function fakeStatusRpc(script: {
       return { contextSlot: CURRENT_CONTEXT_SLOT, status: undefined };
     if (scripted === "absentFromStaleNode")
       return { contextSlot: STALE_CONTEXT_SLOT, status: undefined };
-    return { contextSlot: CURRENT_CONTEXT_SLOT, status: scripted };
+    return {
+      contextSlot: CURRENT_CONTEXT_SLOT,
+      status: { ...scripted, slot: TRANSACTION_SLOT },
+    };
   }
   function nextFinalizedPosition(): SolanaFinalizedPosition {
     const blockHeight =
@@ -450,6 +456,7 @@ describe("sendSignedSolanaTransaction", () => {
 describe("buildSolanaStatusRpc", () => {
   function fakeStatusConnection(script: {
     signatureStatus: {
+      slot?: number;
       confirmationStatus?: string | null;
       err: unknown;
     } | null;
@@ -506,26 +513,43 @@ describe("buildSolanaStatusRpc", () => {
     ["absent", null, { contextSlot: 77, status: undefined }],
     [
       "null commitment with an error reads as processed and failed",
-      { confirmationStatus: null, err: { InstructionError: [0, "Custom"] } },
-      { contextSlot: 77, status: { commitment: "processed", failed: true } },
+      {
+        slot: 70,
+        confirmationStatus: null,
+        err: { InstructionError: [0, "Custom"] },
+      },
+      {
+        contextSlot: 77,
+        status: { commitment: "processed", failed: true, slot: 70 },
+      },
     ],
     [
       "missing commitment reads as processed",
-      { err: null },
-      { contextSlot: 77, status: { commitment: "processed", failed: false } },
+      { slot: 70, err: null },
+      {
+        contextSlot: 77,
+        status: { commitment: "processed", failed: false, slot: 70 },
+      },
     ],
     [
       "confirmed with an error",
       {
+        slot: 70,
         confirmationStatus: "confirmed",
         err: { InstructionError: [0, "Custom"] },
       },
-      { contextSlot: 77, status: { commitment: "confirmed", failed: true } },
+      {
+        contextSlot: 77,
+        status: { commitment: "confirmed", failed: true, slot: 70 },
+      },
     ],
     [
       "finalized without an error",
-      { confirmationStatus: "finalized", err: null },
-      { contextSlot: 77, status: { commitment: "finalized", failed: false } },
+      { slot: 70, confirmationStatus: "finalized", err: null },
+      {
+        contextSlot: 77,
+        status: { commitment: "finalized", failed: false, slot: 70 },
+      },
     ],
   ] as const)(
     "status read: %s",
@@ -552,7 +576,7 @@ describe("buildSolanaStatusRpc", () => {
 
   test("an unknown commitment text throws", async () => {
     const { connection } = fakeStatusConnection({
-      signatureStatus: { confirmationStatus: "rooted", err: null },
+      signatureStatus: { slot: 70, confirmationStatus: "rooted", err: null },
       contextSlot: 77,
       epochInfo: { absoluteSlot: 1, blockHeight: 1 },
     });
@@ -618,5 +642,70 @@ describe("runSolanaRedeemSteps", () => {
       )
     ).rejects.toThrow(/token account/);
     expect(driveCount).toBe(0);
+  });
+});
+
+describe("waitForSolanaConfirmation slots for the state read after the outcome", () => {
+  test("confirmed: resolves with the transaction slot", async () => {
+    const { rpc } = fakeStatusRpc({
+      statuses: [confirmedSucceeded],
+      finalizedBlockHeights: [BELOW_LIMIT],
+    });
+    expect(
+      await waitForSolanaConfirmation(rpc, "sig", LAST_VALID_BLOCK_HEIGHT, {
+        pollIntervalMs: 1,
+        wallClockCapMs: 10_000,
+        sleep: noSleep,
+      })
+    ).toEqual({ slot: TRANSACTION_SLOT });
+  });
+
+  test.each([
+    [
+      "finalized failure: failed error with the transaction slot",
+      { statuses: [finalizedFailed], finalizedBlockHeights: [BELOW_LIMIT] },
+      10_000,
+      SolanaTransactionFailedError,
+      CURRENT_CONTEXT_SLOT,
+    ],
+    [
+      "expired: the context slot of the absent reads",
+      { statuses: ["absent"], finalizedBlockHeights: [PAST_LIMIT] },
+      10_000,
+      SolanaTransactionExpiredError,
+      CURRENT_CONTEXT_SLOT,
+    ],
+    [
+      "unknown after a processed status",
+      { statuses: [processedFailed], finalizedBlockHeights: [BELOW_LIMIT] },
+      20,
+      SolanaConfirmationUnknownError,
+      CURRENT_CONTEXT_SLOT,
+    ],
+    [
+      "unknown with every read failed: no slot",
+      { statuses: ["throw"], finalizedBlockHeights: [BELOW_LIMIT] },
+      20,
+      SolanaConfirmationUnknownError,
+      undefined,
+    ],
+  ] as const)(
+    "%s",
+    async (_caseName, script, wallClockCapMs, errorClass, expectedSlot) => {
+      const { rpc } = fakeStatusRpc(script);
+      const result = await pollOutcome(rpc, "sig-slot", wallClockCapMs);
+      expect(result.outcome).toBe("error");
+      if (result.outcome !== "error") return;
+      expect(result.error).toBeInstanceOf(errorClass);
+      expect(highestObservedSlotOfSolanaOutcomeError(result.error)).toBe(
+        expectedSlot
+      );
+    }
+  );
+
+  test("a plain error has no slot", () => {
+    expect(highestObservedSlotOfSolanaOutcomeError(new Error("x"))).toBe(
+      undefined
+    );
   });
 });
