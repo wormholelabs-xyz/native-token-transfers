@@ -76,6 +76,9 @@ fill the cap.
   | `register`     | `admin`, `instrument-admin`, `instrument-id`, `gg` (optional), `by-vaa` (bool, optional), `vaa-digest` (with `by-vaa=true`) |
   | `consolidate`  | `manager`                                                                                                                   |
 
+`accept-admin` gives 409 when the admin of the manager is `gg`, or when the
+`pendingAdmin` of the manager is not `gg`.
+
 `manager` is the manager address and `digest` is the VAA hash. Each is a hex
 string of 64 characters. `recipient`, `gg`, `admin` and `instrument-admin` are
 party ids with the format
@@ -92,9 +95,9 @@ names count without encoding.
 
 On the Ledger API, the `ntt` and core packages encode each byte value as a
 variant: `{"tag": "<type>", "value": "<lowercase hex>"}`. The service reads
-the `NttManagerAddress` of `NttManager`, `LockedLedger` and
-`AdminTransferProposal`, and the `DigestNibblePrefix` of `ReplayNode`, from
-these variants. A value with another tag, another width or uppercase hex
+these variants: the `NttManagerAddress` of `NttManager`, the
+`NttManagerAddress` of `LockedLedger`, and the `DigestNibblePrefix` of
+`ReplayNode`. A value with another tag, another width or uppercase hex
 gives 500. `/v1/managers` also reads the `NttManagerAddress` and the
 `EmitterAddress` of each `NttManager` peer.
 
@@ -113,8 +116,8 @@ A flow response has a `disclosures` array and a `missing` array. Each
 ```
 
 All entries have the same synchronizer. The `missing` array names the set
-members that no reader party can see, for example a proposal or a
-preapproval. The client supplies them.
+members that no reader party can see, for example a preapproval. The client
+supplies them.
 
 `createArgument` is the create argument of the contract. It is the
 `createArgument` of the created event that the participant JSON Ledger API
@@ -407,7 +410,7 @@ The routes are public. The owner accepts this exposure by design:
   limits, and the pause state.
 - Each `ReplayNode` of a namespace gives the consumed VAA digests.
 - The custody pot of a deployment gives the locked amount.
-- A pending `AdminTransferProposal` to `gg` is visible.
+- The `pendingAdmin` of each `NttManager` is visible.
 
 ## Reader parties
 
@@ -415,7 +418,7 @@ The service reads each template as one role only:
 
 | Role flag                     | Party                       | Templates                                                                                                                                                                                                         |
 | ----------------------------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--guardian-governance-party` | `gg` (`guardianGovernance`) | `NttManager`, `LockedLedger`, `CoreState`, `Emitter`, `ReplayNode`, `NttGovernance`, `EmitterRegistry`, `ReplayRootRegistry`, `CoinFactory`, `DepositPreapproval`, `AdminTransferProposal`, `TransferPreapproval` |
+| `--guardian-governance-party` | `gg` (`guardianGovernance`) | `NttManager`, `LockedLedger`, `CoreState`, `Emitter`, `ReplayNode`, `NttGovernance`, `EmitterRegistry`, `ReplayRootRegistry`, `CoinFactory`, `DepositPreapproval`, `TransferPreapproval` |
 | `--ntt-custody-party`         | `nttCustody`                | The custody pots, and `TransferPreapproval`                                                                                                                                                                       |
 
 The registry API reads `NttManager`, `CoinFactory`, `Coin` and
