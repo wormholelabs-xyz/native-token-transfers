@@ -503,7 +503,8 @@ The `LockedLedger` tracks its own custody holdings (at most 8). `Release`,
 `TopUpCustody` lets any donor transfer its own holdings to the custodian
 inside the choice. `AdoptCustodyHoldings` is `controller admin` and refuses a
 gg-adminned deployment. A lock and a top-up merge with the tracked holdings, and
-every merge rejects sender change. A tracked holding that is archived outside
+every merge rejects sender change. At a balance of 0, the received holdings
+replace the tracked list. A tracked holding that is archived outside
 the bridge (F4) is repaired by `ReplaceCustodyHoldings` (custodial admin) or
 `ReplaceCustodyByDonation` (any donor delivers at least the balance). Each lock
 and donation checks that the sender owns its inputs. No path takes a governance VAA: a choice cannot read a

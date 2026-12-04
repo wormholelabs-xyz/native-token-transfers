@@ -1234,6 +1234,9 @@ this deployment received (`custodyHoldingCids`, at most 8):
   ones.
 - `AdoptCustodyHoldings` (custodial admin only, refused while `gg` is admin)
   adds holdings that the custodian already owns.
+- At a ledger balance of 0, a lock or a top-up does not merge. The received
+  holdings replace the tracked list. The holdings tracked before stay with the
+  custodian, untracked.
 
 Every merge self-transfer must leave no sender change. Each lock and donation
 first checks that the sender owns its input holdings.
