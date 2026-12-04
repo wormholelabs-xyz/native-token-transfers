@@ -42,7 +42,7 @@ func TestParseFlags_AllowListFlagRemoved(t *testing.T) {
 }
 
 func TestFlowTemplateByTailIsPackageQualified(t *testing.T) {
-	require.Len(t, flowTemplateByTail, 13)
+	require.Len(t, flowTemplateByTail, 12)
 	for tail, qualifiedTemplate := range flowTemplateByTail {
 		assert.Equal(t, tail, templateTail(qualifiedTemplate))
 		assert.Regexp(t, `^#[a-z0-9-]+:[A-Za-z0-9.]+:[A-Za-z0-9]+$`, qualifiedTemplate)

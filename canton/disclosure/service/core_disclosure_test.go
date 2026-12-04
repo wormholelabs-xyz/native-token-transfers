@@ -235,6 +235,8 @@ type coreServiceFlowCase struct {
 func coreServiceFlowCases() []coreServiceFlowCase {
 	lockUnlock := newBaseFixtures(tokenConfigLockUnlock)
 	burnMint := newBaseFixtures(tokenConfigBurnMint)
+	burnMintPendingToGuardianGovernance := burnMint
+	burnMintPendingToGuardianGovernance.pendingAdmin = burnMint.gg
 	digestQuery := func(b baseFixtures) string { return "manager=" + b.managerAddr + "&digest=" + b.digest }
 	nodeCoveringC := acsContractJSONWithArg(testCoreTemplateID(tailReplayNode), testContractID("node-c"), "bm9kZQ==", "sync1", replayNodeArg(lockUnlock.gg, lockUnlock.namespace, "c"))
 	nodeCoveringD := acsContractJSONWithArg(testCoreTemplateID(tailReplayNode), testContractID("node-d"), "bm9kZQ==", "sync1", replayNodeArg(lockUnlock.gg, lockUnlock.namespace, "d"))
@@ -282,7 +284,7 @@ func coreServiceFlowCases() []coreServiceFlowCase {
 		{
 			name: "accept-admin",
 			fixtures: flowFixtures{
-				tailNttManager: jsonArray(burnMint.managerJSON()),
+				tailNttManager: jsonArray(burnMintPendingToGuardianGovernance.managerJSON()),
 				tailCoreState:  jsonArray(burnMint.coreStateJSON()),
 				tailReplayNode: jsonArray(burnMint.replayNodeJSON("")),
 			},
