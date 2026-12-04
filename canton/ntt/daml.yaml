@@ -13,13 +13,14 @@
 # an interface implementer.
 sdk-version: 3.7.3
 name: ntt
-version: 0.10.0
+version: 0.11.0
 source: daml
 # 0.9.x is not upgrade-compatible: it builds against wormhole-core 0.12.6, which
 # is not upgrade-compatible with 0.12.4, and the RegisterManager and
 # RegisterManagerByVaa fee allocation arguments are required.
 # 0.9.1 replaces 0.9.0 (SyncTransfer carries guardianGovernance; gg is never a transfer sender).
 # 0.10.0 builds against wormhole-core 0.13.0; NttGovernance records registration digests in its governance replay trie.
+# 0.11.0 replaces AdminTransferProposal with NttManager.pendingAdmin, adds SetPausedByVaa and ProposeAdminTransferByVaa, and takes the outbound rawAmount as a whole-number Decimal.
 dependencies:
   - daml-prim
   - daml-stdlib
