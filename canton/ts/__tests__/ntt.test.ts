@@ -53,6 +53,20 @@ function holdingsLedger(holdings: unknown) {
   });
 }
 
+type FlowBody = { disclosures: Array<Record<string, unknown>> };
+
+/** The recorded executed set-peer flow with the release flow's ReplayNode, of the lock/unlock namespace */
+function replayNodeOfAnotherTrie(): { flowUrl: string; flow: unknown } {
+  const releaseNode = (SANDBOX.release.flow as FlowBody).disclosures.find(
+    (entry) => entry["role"] === "covering ReplayNode"
+  )!;
+  const flow = copy(SANDBOX.executed.after.flow) as FlowBody;
+  flow.disclosures = flow.disclosures.map((entry) =>
+    entry["role"] === "covering ReplayNode" ? releaseNode : entry
+  );
+  return { flowUrl: SANDBOX.executed.after.flowUrl, flow };
+}
+
 function attestation(vaaHex: string): Ntt.Attestation {
   return deserialize(
     "Ntt:WormholeTransfer",
@@ -813,12 +827,17 @@ describe("redeem", () => {
     [
       "the served ReplayNode does not record the digest",
       [SANDBOX.executed.before],
-      /HTTP 404: no recorded flow; nothing has been submitted; the flow service's ReplayNode does not record the digest, so the VAA stays redeemable \(a burning-mode recipient needs a DepositPreapproval\)$/,
+      /HTTP 404: no recorded flow; nothing has been submitted; the flow service reports the digest not consumed \(unverified; the ledger decides on submit\) \(a burning-mode recipient needs a DepositPreapproval\)$/,
     ],
     [
       "the served ReplayNode records the digest",
       [SANDBOX.executed.after],
-      /; nothing has been submitted; the flow service's ReplayNode records the digest, so the VAA is already redeemed$/,
+      /; nothing has been submitted; the flow service reports the digest consumed \(unverified; the ledger decides on submit\)$/,
+    ],
+    [
+      "the served ReplayNode fails the anchor check",
+      [replayNodeOfAnotherTrie()],
+      /; nothing has been submitted; the flow service returned a node that fails the anchor check \(the ReplayNode .* has namespace .*, not the NttManager's .*\)$/,
     ],
     [
       "the ReplayNode read fails",
@@ -828,7 +847,7 @@ describe("redeem", () => {
   ] as const)(
     "a mint flow 404 reports what the served ReplayNode says of the digest: %s",
     async (_caseName, flows, expected) => {
-      const mintNotFound = flowSourceOf(flows, SANDBOX.managers);
+      const setPeerFlows = flowSourceOf(flows, SANDBOX.managers);
       const source: NttFlowSource = {
         flow: (flow, parameters) => {
           if (flow === "mint")
@@ -836,9 +855,9 @@ describe("redeem", () => {
               flows: [],
               managers: MANAGERS,
             }).flow(flow, parameters);
-          return mintNotFound.flow(flow, parameters);
+          return setPeerFlows.flow(flow, parameters);
         },
-        managers: () => mintNotFound.managers(),
+        managers: () => setPeerFlows.managers(),
       };
       const refusal = await collect(
         nttOf("burning", { flowSource: source }).redeem(
@@ -1005,7 +1024,7 @@ describe("release coverage", () => {
         )
       )
     ).rejects.toThrow(
-      /the LockedLedger tracks no custody holding; the VAA stays redeemable; nothing has been submitted/
+      /the LockedLedger tracks no custody holding; the flow service reports the digest not consumed \(unverified; the ledger decides on submit\); nothing has been submitted$/
     );
     expect(served()).toBe(2);
   });

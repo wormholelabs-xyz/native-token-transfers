@@ -42,3 +42,8 @@ corpus/
 .deployments
 .ignore
 *.tsbuildinfo
+
+# tsc output when sdk/route is type-checked with tsconfig.test.json
+sdk/route/src/**/*.js
+sdk/route/src/**/*.d.ts
+sdk/route/src/**/*.map

@@ -132,8 +132,14 @@ export interface CantonNttSettings {
   mode?: Ntt.Mode;
 }
 
-/** Ntt.Contracts for Canton: `manager` and `transceiver.wormhole` are 64-hex addresses, `token` is the instrument "<admin>/<id>", `peers` hold peer managers by chain */
-export type CantonNttContracts = Ntt.Contracts & { canton?: CantonNttSettings };
+/**
+ * Ntt.Contracts for Canton: `manager` and `transceiver.wormhole` are 64-hex addresses, `token` is the instrument
+ * "<admin>/<id>", `tokenDecimals` is the NttManager's, `peers` hold peer managers by chain
+ */
+export type CantonNttContracts = Ntt.Contracts & {
+  tokenDecimals: number;
+  canton?: CantonNttSettings;
+};
 
 /** Settings of a CantonNtt that are objects, not config values */
 export interface CantonNttOptions {
@@ -249,6 +255,35 @@ function checkConfiguredTokenDecimals(
         `(the NttManager's tokenDecimals), got ${tokenDecimals}`
     );
   return tokenDecimals;
+}
+
+/** What the flow service's ReplayNode says of a VAA digest; unverified, the ledger decides on submit */
+type ServedDigestReport =
+  | { kind: "consumed" }
+  | { kind: "notConsumed" }
+  | { kind: "nodeFailsAnchorCheck"; anchorError: NttAnchorError }
+  | { kind: "noAnswer" };
+
+function servedDigestReportOf(
+  servedNodeRecordsDigest: boolean
+): ServedDigestReport {
+  return servedNodeRecordsDigest
+    ? { kind: "consumed" }
+    : { kind: "notConsumed" };
+}
+
+/** The clause of a redeem refusal before submission on what the flow service reports of the digest */
+function servedDigestReportClause(report: ServedDigestReport): string {
+  switch (report.kind) {
+    case "consumed":
+      return "the flow service reports the digest consumed (unverified; the ledger decides on submit)";
+    case "notConsumed":
+      return "the flow service reports the digest not consumed (unverified; the ledger decides on submit)";
+    case "nodeFailsAnchorCheck":
+      return `the flow service returned a node that fails the anchor check (${report.anchorError.message})`;
+    case "noAnswer":
+      return "the flow service did not answer whether the digest is consumed";
+  }
 }
 
 function checkPeerDecimals(decimals: number): void {
@@ -878,7 +913,13 @@ export class CantonNtt<N extends Network, C extends CantonChains>
    */
   async getIsExecuted(attestation: Ntt.Attestation): Promise<boolean> {
     this.checkInboundVaa(attestation);
-    const digest = vaaDigest(attestation.hash);
+    return this.servedReplayNodeRecordsDigest(vaaDigest(attestation.hash));
+  }
+
+  /** Whether the covering ReplayNode of the set-peer flow records `digest`; the flow service's word */
+  private async servedReplayNodeRecordsDigest(
+    digest: string
+  ): Promise<boolean> {
     const flow = await this.verifiedFlow(
       "set-peer",
       { digest },
@@ -1557,7 +1598,6 @@ export class CantonNtt<N extends Network, C extends CantonChains>
    * whose manager is not options.recipientManager (the ledger checks it again). The command id derives
    * from transfer and nonce, so a same-nonce retry is deduplicated. Read the message id with
    * messageIdFromTransaction or getMessageId.
-   * WARNING: with neither, nothing checks the caller's scale.
    */
   async *transfer(
     sender: AccountAddress<C>,
@@ -1584,10 +1624,12 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     const callerDecimals = options.tokenDecimals;
     if (
       callerDecimals !== undefined &&
-      (!Number.isInteger(callerDecimals) || callerDecimals < 0)
+      (!Number.isInteger(callerDecimals) ||
+        callerDecimals < MANAGER_TOKEN_DECIMALS_MIN ||
+        callerDecimals > MANAGER_TOKEN_DECIMALS_MAX)
     )
       throw new Error(
-        `The transfer tokenDecimals must be a non-negative integer, got ${callerDecimals}`
+        `The transfer tokenDecimals must be an integer from ${MANAGER_TOKEN_DECIMALS_MIN} to ${MANAGER_TOKEN_DECIMALS_MAX}, got ${callerDecimals}`
       );
     if (!(options.recipientManager instanceof UniversalAddress))
       throw new Error(
@@ -1757,14 +1799,27 @@ export class CantonNtt<N extends Network, C extends CantonChains>
         { recipient }
       );
     } catch (err) {
-      if (err instanceof NttFlowServiceError && err.notFound)
-        throw new Error(
-          `${err.message}; nothing has been submitted, the VAA stays redeemable` +
-            (flowName === "mint"
-              ? " (a burning-mode recipient needs a DepositPreapproval)"
-              : "")
+      if (!(err instanceof NttFlowServiceError && err.notFound)) throw err;
+      let report: ServedDigestReport;
+      try {
+        report = servedDigestReportOf(
+          await this.servedReplayNodeRecordsDigest(digest)
         );
-      throw err;
+      } catch (readError) {
+        report =
+          readError instanceof NttAnchorError
+            ? { kind: "nodeFailsAnchorCheck", anchorError: readError }
+            : { kind: "noAnswer" };
+      }
+      throw new Error(
+        `${err.message}; nothing has been submitted; ${servedDigestReportClause(report)}` +
+          (flowName === "mint" && report.kind === "notConsumed"
+            ? " (a burning-mode recipient needs a DepositPreapproval)"
+            : ""),
+        report.kind === "nodeFailsAnchorCheck"
+          ? { cause: report.anchorError }
+          : undefined
+      );
     }
     const { manager } = flow;
     if (manager.tokenConfig !== mode)
@@ -1802,7 +1857,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
           (ledger.custodyHoldingCids.length === 0
             ? "the LockedLedger tracks no custody holding"
             : `the LockedLedger balance ${ledger.balance} does not cover the release of ${release} (units of 10^-10)`) +
-            "; the VAA stays redeemable"
+            `; ${servedDigestReportClause(servedDigestReportOf(digestRecorded))}`
         );
       }
       // Release spends every tracked holding, so each must be disclosed.

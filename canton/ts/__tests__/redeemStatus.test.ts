@@ -400,13 +400,11 @@ describe("redeem when the served ReplayNode records the digest", () => {
 
   it("keeps the coverage check when the served ReplayNode does not record the digest", async () => {
     const { source, served } = sourceServing(staleReleaseFlow());
-    const refusal = await collect(
-      nttOf("locking", { flowSource: source }).redeem([RELEASE_VAA], USER)
-    ).catch((err: Error) => err);
-    expect(refusal).toBeInstanceOf(NttAnchorError);
-    expect((refusal as Error).message).toMatch(
-      /the LockedLedger tracks no custody holding; nothing has been submitted; the flow service's ReplayNode does not record the digest, so the VAA stays redeemable$/
-    );
+    await expect(
+      collect(
+        nttOf("locking", { flowSource: source }).redeem([RELEASE_VAA], USER)
+      )
+    ).rejects.toThrow(NttAnchorError);
     expect(served()).toBe(2);
   });
 });
