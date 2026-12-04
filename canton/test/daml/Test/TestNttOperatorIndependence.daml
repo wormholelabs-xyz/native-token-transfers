@@ -24,7 +24,7 @@ import Wormhole.Ntt.Ledger
 import Wormhole.Ntt.Manager
 import Wormhole.Ntt.Payload (NttGovernanceAction (..), RegistrationInitialAdmin (..))
 import Test.TestCore (claimedRootsNodeCovering, payOnboardingFeeThrough, registrationFeeAllocationsOf)
-import Test.TestNtt (bytes32FromTail, burnMintInstrumentOf, cantonChainId, claimedRootsNodeForRegistration, coreRegistries, resolveEmitter, testNttGovernanceRootIdentity)
+import Test.TestNtt (bytes32FromTail, burnMintInstrumentOf, cantonChainId, claimedRootsNodeForRegistration, coreRegistries, nttGovernanceNodeCovering, resolveEmitter, testNttGovernanceRootIdentity)
 import Test.TestRedTeam
 import Test.TestReplay (coveringNode)
 
@@ -53,6 +53,7 @@ registerManagerByVaaAttempt env admin vaaSequence = do
     tokenDecimals = 8
     initialAdmin = RegisteringAdminIsInitialAdmin
   (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg governanceCid (burnMintInstrumentOf env.gg admin 0) admin
+  (governanceReplayNodeCid, _) <- nttGovernanceNodeCovering env.gg testNttGovernanceRootIdentity (parseVAA vaaBytes).hash
   registrationFees <- registrationFeeAllocationsOf env.gg env.coreStateCid admin
   fmap (\(_, managerCid, _, _, _) -> managerCid) <$> trySubmit (withReads env [admin] []) do
     exerciseCmd governanceCid RegisterManagerByVaa with
@@ -68,6 +69,7 @@ registerManagerByVaaAttempt env admin vaaSequence = do
       claimFeeAllocation = registrationFees.claimFeeAllocation
       feeAllocation = None
       vaaBytes
+      governanceReplayNodeCid
       extraArgs = emptyExtraArgs
 
 registerManagerByVaaAs : RedTeamEnv -> Party -> Int -> Script (ContractId NttManager)
@@ -128,8 +130,6 @@ testNttTemplateSignatories = do
       (sort stakeholderCase.actualObservers == sort stakeholderCase.expectedObservers)
   governance.guardianGovernance === gg
   governance.nextId === 0
-  governance.consumedGovernance === Map.empty
-  governance.evictedGovernanceMaxTimestampSeconds === None
   transceiverEmitter.owner === gg
   transceiverEmitter.guardianGovernance === gg
   replayRoot.consumer === gg
@@ -215,7 +215,7 @@ testFormerOperatorHasNoNttPower = do
       cases =
         [ FormerOperatorCase "create NttGovernance naming the real gg" $ discardResult $ trySubmit asFormerOperator do
             createCmd NttGovernance with
-              guardianGovernance = env.gg, nttCustody = env.nttCustody, nextId = 0, rootIdentity = testNttGovernanceRootIdentity, consumedGovernance = Map.empty, evictedGovernanceMaxTimestampSeconds = None
+              guardianGovernance = env.gg, nttCustody = env.nttCustody, nextId = 0, rootIdentity = testNttGovernanceRootIdentity
         , FormerOperatorCase "create NttManager naming the real gg" $ discardResult $
             trySubmit (asFormerOperator <> actAs admin) do
               createCmd lockManager with managerId = 99, peers = Map.empty

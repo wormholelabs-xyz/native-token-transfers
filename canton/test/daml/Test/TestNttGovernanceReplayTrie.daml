@@ -1,0 +1,135 @@
+-- | 'RegisterManagerByVaa' replay protection: the governance replay trie of the
+-- 'NttGovernance' root keeps each consumed registration digest.
+module Test.TestNttGovernanceReplayTrie where
+
+import Daml.Script hiding (AnyContractId)
+import DA.Foldable (forA_)
+import DA.Text qualified as T
+
+import Splice.Api.Token.BurnMintV1 (BurnMintFactory)
+import Token.CIP0056.CoinFactory (CoinFactory (..))
+import Wormhole.Core.Bytes
+import Wormhole.Core.Fees (emptyExtraArgs)
+import Wormhole.Core.Replay (ConsumeDigest (..), ReplayNode (..), checkReplayNodeRecordsDigest, replayNodeSplitThreshold)
+import Wormhole.Core.Setup (defaultGovernanceContract, solanaGovernanceChainId)
+import Wormhole.Core.VAA (parseVAA)
+import Wormhole.Ntt.Governance
+import Wormhole.Ntt.Manager
+import Wormhole.Ntt.Payload
+import Test.TestCore (registrationFeeAllocationsOf)
+import Test.TestNtt
+  ( burnMintInstrumentOf, cantonChainId, claimedRootsNodeForRegistration, coreRegistries, nttGovernanceNodeCovering
+  , testNttGovernanceRootIdentity )
+import Test.TestRedTeam (RedTeamEnv (..), VaaSpec (..), redTeamSetupWithPartyHintPrefix, rejectionText, signVaaAt)
+import Test.TestReplay (spreadDigestsUnder)
+
+registrationVaaAt : RedTeamEnv -> Int -> Int -> Party -> Int -> Script EncodedVaa
+registrationVaaAt env timestampSeconds sequence admin instrumentNonce =
+  signVaaAt env.guardianKey timestampSeconds VaaSpec with
+    guardianSetIndex = 0
+    emitterChain = solanaGovernanceChainId
+    emitterAddress = defaultGovernanceContract
+    sequence
+    payload = encodeNttGovernance RegisterBurnMintManager with
+      chain = cantonChainId
+      registrationBinding = nttRegistrationBindingFor testNttGovernanceRootIdentity env.gg admin instrumentNonce
+      tokenDecimals = 8
+      initialAdmin = RegisteringAdminIsInitialAdmin
+
+nttGovernanceNamespace : Text
+nttGovernanceNamespace = nttGovernanceReplayNamespaceFor testNttGovernanceRootIdentity
+
+-- | 'RegisterManagerByVaa' with the node of the NTT governance trie that covers the VAA digest.
+registerByVaaAttempt : RedTeamEnv -> Party -> Int -> EncodedVaa -> Script (Either SubmitError (ContractId NttGovernance))
+registerByVaaAttempt env admin instrumentNonce vaaBytes = do
+  [(rootCid, _)] <- query @NttGovernance env.gg
+  (emitterRegistryCid, _, replayRootRegistryCid, _) <- coreRegistries env.gg
+  [(coinFactoryCid, _)] <- query @CoinFactory env.gg
+  (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg rootCid (burnMintInstrumentOf env.gg admin instrumentNonce) admin
+  (governanceReplayNodeCid, _) <- nttGovernanceNodeCovering env.gg testNttGovernanceRootIdentity (parseVAA vaaBytes).hash
+  registrationFees <- registrationFeeAllocationsOf env.gg env.coreStateCid admin
+  fmap (\(successorCid, _, _, _, _) -> successorCid) <$> trySubmit (actAs admin <> readAs env.gg) do
+    exerciseCmd rootCid RegisterManagerByVaa with
+      admin
+      emitterRegistryCid
+      replayRootRegistryCid
+      claimedRootsNodeCid
+      instrumentNonce
+      factory = BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory coinFactoryCid)
+      coreStateCid = env.coreStateCid
+      consistencyLevel = 0
+      emitterFeeAllocation = registrationFees.emitterFeeAllocation
+      claimFeeAllocation = registrationFees.claimFeeAllocation
+      feeAllocation = None
+      vaaBytes
+      governanceReplayNodeCid
+      extraArgs = emptyExtraArgs
+
+-- | A red-team environment with a gg 'CoinFactory', and an NTT governance trie that holds more
+-- digests than the old 32-entry capacity and has split once. The script supplies gg authority,
+-- as 'RegisterManagerByVaa' does.
+replayTrieSetup : Text -> Script RedTeamEnv
+replayTrieSetup partyHintPrefix = do
+  env <- redTeamSetupWithPartyHintPrefix partyHintPrefix
+  _ <- submit env.gg do createCmd CoinFactory with admin = env.gg
+  forA_ (spreadDigestsUnder "" (replayNodeSplitThreshold + 1)) \digest -> do
+    (coveringNodeCid, _) <- nttGovernanceNodeCovering env.gg testNttGovernanceRootIdentity digest
+    submit env.gg do exerciseCmd coveringNodeCid ConsumeDigest with digest
+  trieNodes <- filter (\(_, node) -> node.namespace == nttGovernanceNamespace) <$> query @ReplayNode env.gg
+  assertMsg "the NTT governance trie split" (length trieNodes > 1)
+  pure env
+
+checkRejectedWith : Text -> Text -> Either SubmitError a -> Script ()
+checkRejectedWith caseName expectedText = \case
+  Right _ -> abort (caseName <> ": accepted")
+  Left submitError ->
+    assertMsg (caseName <> ": expected " <> expectedText <> ", got: " <> rejectionText submitError)
+      (expectedText `T.isInfixOf` rejectionText submitError)
+
+checkNttGovernanceTrieRecords : RedTeamEnv -> EncodedVaa -> Script ()
+checkNttGovernanceTrieRecords env vaaBytes = do
+  let digest = (parseVAA vaaBytes).hash
+  (coveringNodeCid, _) <- nttGovernanceNodeCovering env.gg testNttGovernanceRootIdentity digest
+  Some coveringNode <- queryContractId env.gg coveringNodeCid
+  assertMsg ("NTT governance trie does not record " <> hexTextOf digest) (checkReplayNodeRecordsDigest coveringNode digest)
+
+-- | After a history beyond the old capacity and a split, a registration applies, stays
+-- recorded, and its replay fails on the trie.
+testNttRegistrationStaysRecordedAfterManyDigests : Script ()
+testNttRegistrationStaysRecordedAfterManyDigests = do
+  env <- replayTrieSetup "Recorded"
+  admin <- allocateParty "RecordedAdmin"
+  registrationVaa <- registrationVaaAt env 100 1 admin 0
+  _ <- registerByVaaAttempt env admin 0 registrationVaa
+    >>= either (\submitError -> abort ("registration: " <> rejectionText submitError)) pure
+  checkNttGovernanceTrieRecords env registrationVaa
+  registerByVaaAttempt env admin 0 registrationVaa >>= checkRejectedWith "replay" "digest already consumed"
+
+-- | A registration VAA with an older timestamp than an applied one applies once: the trie
+-- has no timestamp order.
+testNttRegistrationAppliesInAnyTimestampOrder : Script ()
+testNttRegistrationAppliesInAnyTimestampOrder = do
+  env <- replayTrieSetup "Order"
+  newerAdmin <- allocateParty "OrderNewerAdmin"
+  olderAdmin <- allocateParty "OrderOlderAdmin"
+  newerVaa <- registrationVaaAt env 500 1 newerAdmin 0
+  olderVaa <- registrationVaaAt env 5 2 olderAdmin 0
+  forA_ [("newer", newerAdmin, newerVaa), ("older", olderAdmin, olderVaa)] \(caseName, admin, vaaBytes) -> do
+    _ <- registerByVaaAttempt env admin 0 vaaBytes
+      >>= either (\submitError -> abort (caseName <> ": " <> rejectionText submitError)) pure
+    checkNttGovernanceTrieRecords env vaaBytes
+  registerByVaaAttempt env olderAdmin 0 olderVaa >>= checkRejectedWith "replay of the older VAA" "digest already consumed"
+
+-- | A registration that fails after the consume (wrong binding) consumes nothing: the whole
+-- transaction rolls back, so the correct VAA of the same admin still applies.
+testFailedNttRegistrationConsumesNothing : Script ()
+testFailedNttRegistrationConsumesNothing = do
+  env <- replayTrieSetup "Failed"
+  admin <- allocateParty "FailedAdmin"
+  otherAdmin <- allocateParty "FailedOtherAdmin"
+  foreignBindingVaa <- registrationVaaAt env 100 1 otherAdmin 0
+  registerByVaaAttempt env admin 0 foreignBindingVaa >>= checkRejectedWith "binding of another admin" "registration binding does not match"
+  let digest = (parseVAA foreignBindingVaa).hash
+  (coveringNodeCid, _) <- nttGovernanceNodeCovering env.gg testNttGovernanceRootIdentity digest
+  Some coveringNode <- queryContractId env.gg coveringNodeCid
+  assertMsg "the failed registration consumed its digest" (not (checkReplayNodeRecordsDigest coveringNode digest))

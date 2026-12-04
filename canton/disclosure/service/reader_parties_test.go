@@ -32,7 +32,8 @@ func TestReaderPartiesPerTemplate(t *testing.T) {
 		tailCoinFactory:        jsonArray(burnMint.factoryJSON()),
 		tailDepositPreapproval: jsonArray(acsContractJSONWithArg("pkg:"+tailDepositPreapproval, "dep-1", "ZGVw", "sync1", preapprovalArg(testRecipient, burnMint.instrumentAdmin, burnMint.instrumentID))),
 	}
-	registerFixtures := registerFlowFixtures(testGuardianGovernanceParty, testRegisterNextID, claimedRootsTreeRootJSON(testGuardianGovernanceParty))
+	registerFixtures := registerFlowFixtures(testGuardianGovernanceParty, testRegisterNextID, claimedRootsTreeRootJSON(testGuardianGovernanceParty),
+		nttGovernanceTrieRootJSON(testGuardianGovernanceParty))
 	registerFixtures[tailCoinFactory] = jsonArray(acsContractJSONWithArg("pkg:"+tailCoinFactory, "canon-1", "ZmFjdA==", "sync1", coinFactoryArg(testGuardianGovernanceParty)))
 	flowRuns := []struct {
 		fixtures    flowFixtures
@@ -44,7 +45,7 @@ func TestReaderPartiesPerTemplate(t *testing.T) {
 		{lockUnlockFixtures, "set-peer", "manager=" + lockUnlock.managerAddr + "&digest=" + lockUnlock.digest},
 		{lockUnlockFixtures, "consolidate", "manager=" + lockUnlock.managerAddr},
 		{burnMintFixtures, "mint", "manager=" + burnMint.managerAddr + "&digest=" + burnMint.digest + "&recipient=" + testRecipient},
-		{registerFixtures, "register", testRegisterClaimQuery() + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true"},
+		{registerFixtures, "register", testRegisterClaimQuery() + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true&vaa-digest=" + testRegistrationVAADigestHex},
 	}
 
 	readersByTail := map[string]map[partyID]bool{}

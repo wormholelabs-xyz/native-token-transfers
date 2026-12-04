@@ -51,11 +51,11 @@ import Splice.Api.Token.TransferInstructionV1 qualified as TIV1
 import Wormhole.Core.Bytes
 import Wormhole.Core.Fees (feeToDecimal, emptyExtraArgs)
 import Wormhole.Core.GuardianSet (GuardianSet(..))
-import Wormhole.Core.Replay (ConsumeDigest (..), ReplayNode (..), checkReplayNodeRecordsDigest, claimedRootDigest, claimedRootsNamespace, replayNodeSplitThreshold)
+import Wormhole.Core.Replay (ConsumeDigest (..), ReplayNode (..), checkReplayNamespaceIsOutsideTheCore, checkReplayNodeRecordsDigest, claimedRootDigest, claimedRootsNamespace, coreGovernanceReplayNamespace, replayNodeSplitThreshold)
 import Wormhole.Core.Setup (RegistryParties (..), mkInitialClaimedRootsNode, mkInitialCoreState, mkInitialEmitterRegistry, mkInitialReplayRootRegistry, solanaGovernanceChainId, defaultGovernanceContract)
 import Wormhole.Core.State
   ( ClaimReplayRoot(..), Emitter(..), CoreState, EmitterRegistry, ReplayRootRegistry (..)
-  , WormholeMessage, emitterAddressTag, minimumClaimFee, minimumRegistrationFee, SubmitGovernanceVAA(..), VerifyAndConsumeVAA(..) )
+  , WormholeMessage, emitterAddressTag, minimumClaimFee, minimumRegistrationFee, VerifyAndConsumeVAA(..) )
 import Wormhole.Core.VAA (parseVAA)
 import Token.CIP0056.Coin (Coin(..))
 import Token.CIP0056.CoinFactory
@@ -71,7 +71,7 @@ import Test.TestReplay (coveringDisclosure, digestSuffixAtDepth)
 import Test.TestCore
   ( RegistrationFeeAllocations (..), claimedRootsNodeCovering, payOnboardingFeeThrough
   , registrationFeeAllocationsOf, setup, setupWithInstrument
-  , govSetFeeVAA, devnetGenesisGuardianSet, devnetGuardianMember )
+  , govSetFeeVAA, devnetGenesisGuardianSet, devnetGuardianMember, governanceTrieNodeCovering, submitGovernanceAs )
 
 ----------------------------------------------------------------------
 -- CIP-56 mocks: local implementations of the vendored Holding /
@@ -409,7 +409,7 @@ createNttGovernanceRoot : Party -> Script ()
 createNttGovernanceRoot gg = do
   nttCustody <- allocateParty "NttCustody"
   _ <- submit (actAs gg <> actAs nttCustody) do
-    createCmd NttGovernance with guardianGovernance = gg, nttCustody, nextId = 0, rootIdentity = testNttGovernanceRootIdentity, consumedGovernance = Map.empty, evictedGovernanceMaxTimestampSeconds = None
+    createCmd NttGovernance with guardianGovernance = gg, nttCustody, nextId = 0, rootIdentity = testNttGovernanceRootIdentity
   pure ()
 
 -- | The custody party of @gg@'s 'NttGovernance' root.
@@ -494,9 +494,12 @@ claimedRootsNodeForRegistration gg govCid instrumentId admin = do
   claimedRootsNodeCovering gg gg (nttNamespaceFor instrumentId admin root.nextId)
 
 -- | The replay nodes of @gg@'s deployments, without the claimed-roots tree.
+-- | The replay nodes of @gg@'s NTT deployments: neither core trie nor an NTT governance trie.
 deploymentReplayNodesOf : Party -> Script [(ContractId ReplayNode, ReplayNode)]
 deploymentReplayNodesOf gg =
-  filter (\(_, node) -> node.namespace /= claimedRootsNamespace) <$> query @ReplayNode gg
+  filter (\(_, node) -> checkReplayNamespaceIsOutsideTheCore node.namespace
+                          && not (nttGovernanceReplayNamespacePrefix `T.isPrefixOf` node.namespace))
+    <$> query @ReplayNode gg
 
 -- | The bound burn/mint instrument of a 'RegisterManagerByVaa' registration.
 burnMintInstrumentOf : Party -> Party -> Int -> InstrumentId
@@ -861,18 +864,18 @@ testRegistrationClaimsTheDeploymentPairOnce = do
   secondRootCid <- submit (actAs gg <> actAs nttCustody) do
     createCmd NttGovernance with
       guardianGovernance = gg, nttCustody, nextId = 0, rootIdentity = testNttGovernanceRootIdentity
-      consumedGovernance = Map.empty, evictedGovernanceMaxTimestampSeconds = None
-  _ <- submit rogueGuardianGovernance do createCmd (mkInitialClaimedRootsNode rogueGuardianGovernance)
+  _ <- submit rogueGuardianGovernance do createCmd (mkInitialClaimedRootsNode rogueGuardianGovernance [])
   _ <- submit (actAs gg <> actAs rogueGuardianGovernance) do
-    createCmd (mkInitialClaimedRootsNode gg) with guardianGovernance = rogueGuardianGovernance
+    createCmd (mkInitialClaimedRootsNode gg []) with guardianGovernance = rogueGuardianGovernance
   _ <- submit (actAs secondAdmin <> actAs gg) do
-    createCmd (mkInitialClaimedRootsNode gg) with consumer = secondAdmin
+    createCmd (mkInitialClaimedRootsNode gg []) with consumer = secondAdmin
   fc <- submit (actAs gg <> actAs nttCustody) do
     createCmd MockTransferFactory with admin = gg, pending = False, skim = 0.0, preapprovedReceivers = [nttCustody]
   csDisc <- fromSome <$> queryDisclosure gg csId
   let instrumentId = bridgedInstrument gg
       factory = TransferFactoryCid (toInterfaceContractId @TransferFactory fc)
-  forA_ [1 .. replayNodeSplitThreshold] \fillIndex -> do
+  -- The genesis claimed-roots root already records the core governance pair.
+  forA_ [1 .. replayNodeSplitThreshold - 1] \fillIndex -> do
     let fillNamespace = "split-fill:" <> show fillIndex
     (rootNodeCid, _) <- claimedRootsNodeCovering gg gg fillNamespace
     submit gg do exerciseCmd rootNodeCid ConsumeDigest with digest = claimedRootDigest gg fillNamespace
@@ -1186,10 +1189,7 @@ testSetPeerFeeRequired = do
   d <- deploy gg admin LockUnlock csId
 
   -- Governance raises the message fee to 1000 (1e-7 tokens).
-  csId <- submit gg do
-    exerciseCmd csId SubmitGovernanceVAA with
-      submitter = gg
-      encodedVAA = govSetFeeVAA
+  csId <- submitGovernanceAs gg gg csId govSetFeeVAA
   csDisc <- fromSome <$> queryDisclosure gg csId
   emitterDisc <- fromSome <$> queryDisclosure gg d.emitterCid
   let doSetPeer feeAlloc = exerciseCmd d.managerCid SetPeer with
@@ -2413,10 +2413,7 @@ testNttSend = do
   let d' = d with managerCid, emitterCid
 
   -- Governance raises the message fee to 1000 (1e-7 tokens).
-  csId <- submit gg do
-    exerciseCmd csId SubmitGovernanceVAA with
-      submitter = gg
-      encodedVAA = govSetFeeVAA
+  csId <- submitGovernanceAs gg gg csId govSetFeeVAA
   csDisc <- fromSome <$> queryDisclosure gg csId
   emitterDisc <- fromSome <$> queryDisclosure gg d'.emitterCid
   factoryDisc <- discloseTransferFactory gg
@@ -2511,10 +2508,7 @@ testNttTransferByDifferentUser = do
       extraArgs = emptyExtraArgs
   let d' = d with managerCid, ledgerCid = ledgerCid', emitterCid
 
-  csId <- submit gg do
-    exerciseCmd csId SubmitGovernanceVAA with
-      submitter = gg
-      encodedVAA = govSetFeeVAA
+  csId <- submitGovernanceAs gg gg csId govSetFeeVAA
 
   balanceBeforeFee <- mockBalance mockAdmin feeRecipient inst
   feePay <- mintAndAllocate mockAdmin bob feeRecipient inst (feeToDecimal 1000)
@@ -3618,10 +3612,7 @@ testSetPeerByVaaFeeExecutorSelfFunds = do
 
   -- Governance raises the message fee to 1000 (1e-7 tokens) AFTER the
   -- fixture's own (fee-0) chain-2 SetPeer, mirroring 'testNttSend'.
-  csId <- submit gg do
-    exerciseCmd csId SubmitGovernanceVAA with
-      submitter = gg
-      encodedVAA = govSetFeeVAA
+  csId <- submitGovernanceAs gg gg csId govSetFeeVAA
   (nodeCid, discs) <- setPeerByVaaDiscs gg csId fx (parseVAA setPeerHappyVAA).hash
   balanceBeforeFee <- mockBalance mockAdmin feeRecipient inst
   feePay <- mintAndAllocate mockAdmin relayer feeRecipient inst (feeToDecimal 1000)
@@ -3844,6 +3835,7 @@ testAcceptAdminByVaaRejectsRegisterAndRotateActions = do
 -- 'CoreState' (VAA verification is mandatory regardless of fees).
 data RegisterByVaaFixture = RegisterByVaaFixture with
     govCid              : ContractId NttGovernance
+    governanceReplayNodeCid : ContractId ReplayNode  -- the NTT governance trie root; covers each digest
     emReg               : ContractId EmitterRegistry
     rrReg               : ContractId ReplayRootRegistry
     claimedRootsNodeCid : ContractId ReplayNode  -- covers the claim digest of @admin@'s nonce-0 registration
@@ -3852,15 +3844,21 @@ data RegisterByVaaFixture = RegisterByVaaFixture with
 
 registerByVaaFixture : Party -> Party -> ContractId CoreState -> Script RegisterByVaaFixture
 registerByVaaFixture gg admin csId = do
-  [(govCid, _)] <- query @NttGovernance gg
+  [(govCid, root)] <- query @NttGovernance gg
   govDisc <- fromSome <$> queryDisclosure gg govCid
   (emReg, emRegDisc, rrReg, rrRegDisc) <- coreRegistries gg
   csDisc <- fromSome <$> queryDisclosure gg csId
   (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid (burnMintInstrumentOf gg admin 0) admin
+  (governanceReplayNodeCid, governanceReplayNodeDisc) <- nttGovernanceNodeCovering gg root.rootIdentity (parseVAA registerHappyVAA).hash
   registrationFees <- registrationFeeAllocationsOf gg csId admin
   pure RegisterByVaaFixture with
-    govCid, emReg, rrReg, claimedRootsNodeCid, registrationFees
-    discs = [govDisc, emRegDisc, rrRegDisc, csDisc, claimedRootsNodeDisc]
+    govCid, governanceReplayNodeCid, emReg, rrReg, claimedRootsNodeCid, registrationFees
+    discs = [govDisc, emRegDisc, rrRegDisc, csDisc, claimedRootsNodeDisc, governanceReplayNodeDisc]
+
+-- | Disclosure-service simulation: the node of the NTT governance trie of the root with
+-- @rootIdentity@ that covers @digest@.
+nttGovernanceNodeCovering : Party -> NttGovernanceRootIdentity -> VaaDigest -> Script (ContractId ReplayNode, Disclosure)
+nttGovernanceNodeCovering gg rootIdentity = governanceTrieNodeCovering gg (nttGovernanceReplayNamespaceFor rootIdentity)
 
 registerManagerByVaaCmd
   : Party -> RegisterByVaaFixture -> ContractId CoreState -> Int -> NttFactory -> EncodedVaa
@@ -3879,6 +3877,7 @@ registerManagerByVaaCmd admin fx csId nonce factory vaaBytes =
     claimFeeAllocation = fx.registrationFees.claimFeeAllocation
     feeAllocation = None
     vaaBytes
+    governanceReplayNodeCid = fx.governanceReplayNodeCid
     extraArgs = emptyExtraArgs
 
 -- | Wrong emitter chain / address, the governance-hardening checks mirroring
@@ -3937,42 +3936,42 @@ testRegisterManagerByVaaRejectsWrongModuleAndAction = do
     registerManagerByVaaCmd admin fx csId 0 dummyFactory govSetFeeVAA
   expectAbort "not the Ntt module" res
 
--- | Replay: direct-create a fresh 'NttGovernance' root with the digest
--- pre-seeded into @consumedGovernance@ — reachable because the replay check
--- precedes the binding check, which no static VAA could ever pass anyway.
+-- | Replay: the digest is in the NTT governance trie of the root, so 'VerifyAndConsumeVAA'
+-- rejects the VAA. The script consumes it with gg authority, as 'RegisterManagerByVaa' does.
+-- The binding check comes later, and no static VAA could pass it.
 testRegisterManagerByVaaReplayRejected : Script ()
 testRegisterManagerByVaaReplayRejected = do
   (gg, csId) <- nttSetup
   admin <- allocateParty "RegisterReplayAdmin"
-  nttCustody <- nttCustodyOf gg
-  govCid <- submit (actAs gg <> actAs nttCustody) do
-    createCmd NttGovernance with
-      guardianGovernance = gg, nttCustody, nextId = 0, rootIdentity = testNttGovernanceRootIdentity
-      consumedGovernance = Map.fromList [((parseVAA registerHappyVAA).hash, (parseVAA registerHappyVAA).timestamp)]
-      evictedGovernanceMaxTimestampSeconds = None
-  govDisc <- fromSome <$> queryDisclosure gg govCid
-  (emReg, emRegDisc, rrReg, rrRegDisc) <- coreRegistries gg
-  csDisc <- fromSome <$> queryDisclosure gg csId
-  (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid (burnMintInstrumentOf gg admin 0) admin
-  let discs = [govDisc, emRegDisc, rrRegDisc, csDisc, claimedRootsNodeDisc]
-      dummyFactory = BurnMintFactoryCid (coerceContractId emReg)   -- unused; fails first
-  registrationFees <- registrationFeeAllocationsOf gg csId admin
-  res <- trySubmitWithDiscs admin discs do
-    exerciseCmd govCid RegisterManagerByVaa with
-      admin
-      emitterRegistryCid = emReg
-      replayRootRegistryCid = rrReg
-      claimedRootsNodeCid
-      instrumentNonce = 0
-      factory = dummyFactory
-      coreStateCid = csId
-      consistencyLevel = 0
-      emitterFeeAllocation = registrationFees.emitterFeeAllocation
-      claimFeeAllocation = registrationFees.claimFeeAllocation
-      feeAllocation = None
-      vaaBytes = registerHappyVAA
-      extraArgs = emptyExtraArgs
-  expectAbort "registration VAA already consumed" res
+  fx <- registerByVaaFixture gg admin csId
+  let dummyFactory = BurnMintFactoryCid (coerceContractId fx.emReg)   -- unused; fails first
+      digest = (parseVAA registerHappyVAA).hash
+  recordingNodeCid <- submit gg do exerciseCmd fx.governanceReplayNodeCid ConsumeDigest with digest
+  recordingNodeDisc <- fromSome <$> queryDisclosure gg recordingNodeCid
+  res <- trySubmitWithDiscs admin (recordingNodeDisc :: fx.discs) do
+    registerManagerByVaaCmd admin fx with governanceReplayNodeCid = recordingNodeCid
+      csId 0 dummyFactory registerHappyVAA
+  expectAbort "digest already consumed" res
+
+-- | 'RegisterManagerByVaa' takes only a node of this root's NTT governance trie: the core
+-- governance node and a manager trie node fail on the namespace binding of 'VerifyAndConsumeVAA'.
+testRegisterManagerByVaaRequiresTheNttGovernanceTrie : Script ()
+testRegisterManagerByVaaRequiresTheNttGovernanceTrie = do
+  (gg, csId) <- nttSetup
+  admin <- allocateParty "RegisterWrongTrieAdmin"
+  fx <- registerByVaaFixture gg admin csId
+  let dummyFactory = BurnMintFactoryCid (coerceContractId fx.emReg)   -- unused; fails first
+      digest = (parseVAA registerHappyVAA).hash
+  (coreGovernanceNodeCid, coreGovernanceNodeDisc) <- governanceTrieNodeCovering gg coreGovernanceReplayNamespace digest
+  (otherTrieNodeCid, otherTrieNodeDisc) <- governanceTrieNodeCovering gg "ntt:another-deployment" digest
+  forA_ [("core governance node", coreGovernanceNodeCid, coreGovernanceNodeDisc), ("manager trie node", otherTrieNodeCid, otherTrieNodeDisc)]
+    \(caseName, wrongNodeCid, wrongNodeDisc) -> do
+      res <- trySubmitWithDiscs admin (wrongNodeDisc :: fx.discs) do
+        registerManagerByVaaCmd admin fx with governanceReplayNodeCid = wrongNodeCid
+          csId 0 dummyFactory registerHappyVAA
+      case res of
+        Left err | "replay node namespace mismatch" `T.isInfixOf` show err -> pure ()
+        _ -> abort (caseName <> ": expected a namespace mismatch, got " <> show res)
 
 -- | Chain 0 (core's all-chains wildcard) and out-of-range decimals are
 -- rejected, both reachable ahead of the binding check.
@@ -4254,6 +4253,9 @@ integrationRegisterByVaa input = do
       actors = actAs input.admin <> readAs input.gg
       instrumentId = burnMintInstrumentOf input.gg input.admin input.nonce
   (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration input.gg input.govCid instrumentId input.admin
+  Some root <- queryContractId input.gg input.govCid
+  let vaaDigest = (parseVAA (parseHexTextOrAbort input.vaaBytes)).hash
+  (governanceReplayNodeCid, _) <- nttGovernanceNodeCovering input.gg root.rootIdentity vaaDigest
   registrationFees <- registrationFeeAllocationsOf input.gg input.coreStateCid input.admin
   (govCid', managerCid, _emitterCid, ledgerCid, _msg) <- submit actors do
     exerciseCmd input.govCid RegisterManagerByVaa with
@@ -4269,6 +4271,7 @@ integrationRegisterByVaa input = do
       claimFeeAllocation = registrationFees.claimFeeAllocation
       feeAllocation = None
       vaaBytes = parseHexTextOrAbort input.vaaBytes
+      governanceReplayNodeCid
       extraArgs = emptyExtraArgs
 
   Some mgr <- queryContractId input.gg managerCid
@@ -4285,6 +4288,7 @@ integrationRegisterByVaa input = do
   -- Replay: the identical VAA relayed against the recreated root is
   -- rejected purely on digest membership.
   (replayClaimedRootsNodeCid, _) <- claimedRootsNodeForRegistration input.gg govCid' instrumentId input.admin
+  (replayGovernanceReplayNodeCid, _) <- nttGovernanceNodeCovering input.gg root.rootIdentity vaaDigest
   res <- trySubmit actors do
     exerciseCmd govCid' RegisterManagerByVaa with
       admin = input.admin
@@ -4299,8 +4303,9 @@ integrationRegisterByVaa input = do
       claimFeeAllocation = registrationFees.claimFeeAllocation
       feeAllocation = None
       vaaBytes = parseHexTextOrAbort input.vaaBytes
+      governanceReplayNodeCid = replayGovernanceReplayNodeCid
       extraArgs = emptyExtraArgs
-  expectAbort "registration VAA already consumed" res
+  expectAbort "digest already consumed" res
 
   pure RegisterByVaaResult with
     managerCid

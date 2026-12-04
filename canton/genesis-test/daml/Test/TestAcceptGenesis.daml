@@ -23,10 +23,10 @@ import Wormhole.Core.Bytes
 import Wormhole.Core.Fees (emptyExtraArgs, feeToDecimal)
 import Wormhole.Core.Governance (coreModule)
 import Wormhole.Core.GuardianSet (GuardianSetMember (..), guardianAddressFromPublicKey)
-import Wormhole.Core.Replay (ReplayNode (..), checkReplayNodeRecordsDigest, claimedRootDigest, claimedRootsNamespace)
+import Wormhole.Core.Replay (ConsumeDigest (..), ReplayNode (..), checkReplayNodeRecordsDigest, claimedRootDigest, claimedRootsNamespace, coreGovernanceReplayNamespace)
 import Wormhole.Core.Setup
-  ( GenesisGuardian (..), GenesisGuardianSet (..), defaultGovernanceContract, mkInitialClaimedRootsNode, mkInitialCoreState
-  , solanaGovernanceChainId )
+  ( GenesisGuardian (..), GenesisGuardianSet (..), defaultGovernanceContract, mkInitialClaimedRootsNode
+  , mkInitialCoreGovernanceReplayNode, mkInitialCoreState, mkInitialGovernanceReplayNode, solanaGovernanceChainId )
 import Wormhole.Core.State
 import Wormhole.Core.VAA (parseVAA, spkiPrefixSecp256k1)
 import Wormhole.Genesis
@@ -144,12 +144,6 @@ allocateGenesisParties label = do
 bytes32Of : HexEncodedBytes a => Text -> a
 bytes32Of label = parseHexBytesAsOrAbort (keccak256Bytes (utf8Bytes label))
 
-emptyReplayRecord : GovernanceReplayRecord
-emptyReplayRecord = GovernanceReplayRecord with consumedGovernance = Map.empty, evictedGovernanceMaxTimestampSeconds = None
-
-replayRecordOf : Map.Map VaaDigest Int -> Optional Int -> GovernanceReplayRecord
-replayRecordOf consumedGovernance evictedGovernanceMaxTimestampSeconds = GovernanceReplayRecord with ..
-
 parametersFor : GenesisParties -> [GenesisGuardian] -> GenesisParameters
 parametersFor parties guardians = GenesisParameters with
   guardianGovernance = parties.guardianGovernance
@@ -165,9 +159,7 @@ parametersFor parties guardians = GenesisParameters with
   replayRootClaimFee = minimumClaimFee
   firstEmitterId = 0
   firstNttManagerId = 0
-  coreGovernanceReplayRecord = emptyReplayRecord
   messageFeeGovernanceTimestampSeconds = None
-  nttGovernanceReplayRecord = emptyReplayRecord
   genesisKind = FirstGenesis
 
 offerGenesis : GenesisParties -> GenesisParameters -> Script (ContractId WormholeGenesisOffer)
@@ -289,15 +281,26 @@ testAcceptGenesisCreatesEveryRoot = do
   nttGovernance.nttCustody === parties.nttCustody
   nttGovernance.nextId === 0
   nttGovernance.rootIdentity === nttGovernanceRootIdentityFor gg genesisTime
-  nttGovernance.consumedGovernance === Map.empty
-  nttGovernance.evictedGovernanceMaxTimestampSeconds === None
   coinFactory.admin === gg
-  claimedRootsNode === mkInitialClaimedRootsNode gg
+  let nttGovernanceNamespace = nttGovernanceReplayNamespaceFor nttGovernance.rootIdentity
+  claimedRootsNode === mkInitialClaimedRootsNode gg [nttGovernanceNamespace]
   claimedRootsNode.consumer === gg
   claimedRootsNode.guardianGovernance === gg
   claimedRootsNode.namespace === claimedRootsNamespace
   hexTextOf claimedRootsNode.prefix === ""
-  claimedRootsNode.consumed === Set.empty
+  Set.size claimedRootsNode.consumed === 2
+  forA_ [coreGovernanceReplayNamespace, nttGovernanceNamespace] \governanceNamespace ->
+    assertMsg ("claimed-roots root records " <> governanceNamespace)
+      (checkReplayNodeRecordsDigest claimedRootsNode (claimedRootDigest gg governanceNamespace))
+  Some coreGovernanceReplayNode <- queryContractId gg (fromSome roots.coreGovernanceReplayNodeCid)
+  coreGovernanceReplayNode === mkInitialCoreGovernanceReplayNode gg
+  Some nttGovernanceReplayNode <- queryContractId gg (fromSome roots.nttGovernanceReplayNodeCid)
+  nttGovernanceReplayNode === mkInitialGovernanceReplayNode gg nttGovernanceNamespace
+  forA_ [("core governance ReplayNode", coreGovernanceReplayNode), ("NTT governance ReplayNode", nttGovernanceReplayNode)]
+    \(nodeName, governanceNode) -> do
+      assertMsg (nodeName <> ": signatories") (sort (dedup (signatory governanceNode)) == [gg])
+      assertMsg (nodeName <> ": observers") (null (observer governanceNode))
+  coreState.genesisGuardianSetIndex === parameters.genesisGuardianSet.guardianSetIndex
   operatorReplayNodes <- query @ReplayNode parties.operator
   operatorReplayNodes === []
 
@@ -379,12 +382,6 @@ placeholderEarlierRootsFrom unrelatedCid = EarlierGenesisRoots with
   nttGovernanceCid = coerceContractId unrelatedCid
   coinFactoryCid = coerceContractId unrelatedCid
 
--- | Thirty-three digests with timestamps 1 to 33: one above the core capacity.
-unboundedReplayRecord : GovernanceReplayRecord
-unboundedReplayRecord = replayRecordOf
-  (Map.fromList [ (bytes32Of ("digest " <> show position), position) | position <- [1 .. maxRetainedGovernanceDigests + 1] ])
-  None
-
 testAcceptGenesisRejects : Script ()
 testAcceptGenesisRejects = do
   keyA <- generateGuardianKey
@@ -407,10 +404,6 @@ testAcceptGenesisRejects = do
         , ("first emitter id", \parameters -> parameters with firstEmitterId = 1)
         , ("first NTT manager id", \parameters -> parameters with firstNttManagerId = 1)
         , ("message fee governance timestamp", \parameters -> parameters with messageFeeGovernanceTimestampSeconds = Some 1)
-        , ("core governance replay record", \parameters -> parameters with
-            coreGovernanceReplayRecord = replayRecordOf (Map.fromList [(bytes32Of "core", 1)]) None)
-        , ("NTT governance replay record", \parameters -> parameters with
-            nttGovernanceReplayRecord = replayRecordOf Map.empty (Some 1))
         ]
       mismatchCases =
         [ GenesisRejectionCase ("mismatched " <> fieldName) (RejectedWithMessage "genesis: agreed parameters differ from the offer") True
@@ -470,25 +463,6 @@ testAcceptGenesisRejects = do
             parameters with firstEmitterId = 3
         , rejectedOffer "first genesis with a first NTT manager id" (RejectedWithMessage "genesis: a first genesis starts at NTT manager id 0") \parameters ->
             parameters with firstNttManagerId = 2
-        , rejectedOffer "first genesis with a consumed core governance digest"
-            (RejectedWithMessage "genesis: a first genesis has no consumed core governance digest") \parameters ->
-              parameters with coreGovernanceReplayRecord = replayRecordOf (Map.fromList [(bytes32Of "core", 1)]) None
-        , rejectedOffer "first genesis with an evicted core governance floor"
-            (RejectedWithMessage "genesis: a first genesis has no evicted core governance timestamp floor") \parameters ->
-              parameters with coreGovernanceReplayRecord = replayRecordOf Map.empty (Some 1)
-        , rejectedOffer "first genesis with a consumed NTT governance digest"
-            (RejectedWithMessage "genesis: a first genesis has no consumed NTT governance digest") \parameters ->
-              parameters with nttGovernanceReplayRecord = replayRecordOf (Map.fromList [(bytes32Of "ntt", 1)]) None
-        , rejectedOffer "first genesis with an evicted NTT governance floor"
-            (RejectedWithMessage "genesis: a first genesis has no evicted NTT governance timestamp floor") \parameters ->
-              parameters with nttGovernanceReplayRecord = replayRecordOf Map.empty (Some 1)
-        , GenesisRejectionCase "core replay record above the capacity" (preconditionOf "WormholeGenesisOffer") True \parties offered _ ->
-            discardResult $ tryOfferGenesis parties offered with coreGovernanceReplayRecord = unboundedReplayRecord
-        , GenesisRejectionCase "NTT replay record above the capacity" (preconditionOf "WormholeGenesisOffer") True \parties offered _ ->
-            discardResult $ tryOfferGenesis parties offered with nttGovernanceReplayRecord = unboundedReplayRecord
-        , GenesisRejectionCase "NTT replay record with a digest at the floor" (preconditionOf "WormholeGenesisOffer") True \parties offered _ ->
-            discardResult $ tryOfferGenesis parties offered with
-              nttGovernanceReplayRecord = replayRecordOf (Map.fromList [(bytes32Of "ntt", 5)]) (Some 5)
         , GenesisRejectionCase "mismatched genesis kind" (RejectedWithMessage "genesis: agreed parameters differ from the offer") True \_ offered offerCid ->
             discardResult (acceptAsGuardians offered offerCid (offered with genesisKind = ReGenesisReplacing (placeholderEarlierRootsFrom offerCid)))
         , GenesisRejectionCase "accept by a stranger" RejectedForMissingAuthorization True \parties offered offerCid -> do
@@ -537,10 +511,32 @@ fromSomeDisclosure reader offerCid = queryDisclosure reader offerCid >>= \case
 -- Governance VAAs on the genesis roots
 ----------------------------------------------------------------------
 
+-- | The one node of a governance trie of @gg@ that covers @digest@; @isTrieNamespace@ selects the trie.
+governanceTrieNodeCovering : Party -> (Text -> Bool) -> VaaDigest -> Script (ContractId ReplayNode)
+governanceTrieNodeCovering gg isTrieNamespace digest = do
+  nodes <- filter (\(_, node) -> node.consumer == gg && node.guardianGovernance == gg && isTrieNamespace node.namespace
+                     && hexTextOf node.prefix `T.isPrefixOf` hexTextOf digest)
+    <$> query @ReplayNode gg
+  case nodes of
+    [(nodeCid, _)] -> pure nodeCid
+    found -> abort ("expected one covering governance trie node, found " <> show (length found))
+
 relayCoreGovernance : Party -> ContractId CoreState -> Party -> EncodedVaa -> Script (Either SubmitError (ContractId CoreState))
-relayCoreGovernance reader coreStateCid relayer encodedVAA =
-  trySubmit (actAs relayer <> readAs reader) do
-    exerciseCmd coreStateCid SubmitGovernanceVAA with submitter = relayer, encodedVAA
+relayCoreGovernance reader coreStateCid relayer encodedVAA = do
+  governanceReplayNodeCid <- governanceTrieNodeCovering reader (== coreGovernanceReplayNamespace) (parseVAA encodedVAA).hash
+  fmap (.coreStateCid) <$> trySubmit (actAs relayer <> readAs reader) do
+    exerciseCmd coreStateCid SubmitGovernanceVAA with submitter = relayer, encodedVAA, governanceReplayNodeCid
+
+-- | The node of the NTT governance trie for a registration on @roots@: the trie root of a first
+-- genesis while it is active, else the one covering node of an NTT governance trie of @gg@.
+nttGovernanceNodeForRegistration : Party -> GenesisRoots -> EncodedVaa -> Script (ContractId ReplayNode)
+nttGovernanceNodeForRegistration gg roots vaaBytes = do
+  activeGenesisRootNode <- case roots.nttGovernanceReplayNodeCid of
+    Some nodeCid -> fmap (const nodeCid) <$> queryContractId gg nodeCid
+    None -> pure None
+  case activeGenesisRootNode of
+    Some nodeCid -> pure nodeCid
+    None -> governanceTrieNodeCovering gg (nttGovernanceReplayNamespacePrefix `T.isPrefixOf`) (parseVAA vaaBytes).hash
 
 -- | The claimed-roots nodes of @gg@: consumer and guardianGovernance @gg@, in
 -- 'claimedRootsNamespace'.
@@ -640,6 +636,13 @@ registerManagerByVaaAttempt gg roots admin instrumentNonce vaaBytes = do
 registerManagerByVaaWithClaimedRootsNodeAttempt
   : Party -> GenesisRoots -> Party -> Int -> ContractId ReplayNode -> EncodedVaa -> Script (Either SubmitError (ContractId NttManager))
 registerManagerByVaaWithClaimedRootsNodeAttempt gg roots admin instrumentNonce claimedRootsNodeCid vaaBytes = do
+  governanceReplayNodeCid <- nttGovernanceNodeForRegistration gg roots vaaBytes
+  registerManagerByVaaWithNodesAttempt gg roots admin instrumentNonce claimedRootsNodeCid governanceReplayNodeCid vaaBytes
+
+registerManagerByVaaWithNodesAttempt
+  : Party -> GenesisRoots -> Party -> Int -> ContractId ReplayNode -> ContractId ReplayNode -> EncodedVaa
+  -> Script (Either SubmitError (ContractId NttManager))
+registerManagerByVaaWithNodesAttempt gg roots admin instrumentNonce claimedRootsNodeCid governanceReplayNodeCid vaaBytes = do
   emitterFeeAllocation <- onboardingFeeAllocationOf gg roots.coreStateCid admin minimumRegistrationFee
   claimFeeAllocation <- onboardingFeeAllocationOf gg roots.coreStateCid admin minimumClaimFee
   fmap (\(_, managerCid, _, _, _) -> managerCid) <$> trySubmit (actAs admin <> readAs gg) do
@@ -656,6 +659,7 @@ registerManagerByVaaWithClaimedRootsNodeAttempt gg roots admin instrumentNonce c
       claimFeeAllocation
       feeAllocation = None
       vaaBytes
+      governanceReplayNodeCid
       extraArgs = emptyExtraArgs
 
 registerPayloadFor : NttGovernanceRootIdentity -> Party -> Party -> Int -> MessagePayload
@@ -871,11 +875,7 @@ reGenesisParametersWithGuardians parties earlierRoots genesisGuardianSet = do
     genesisGuardianSet
     firstEmitterId = earlierEmitterRegistry.nextId
     firstNttManagerId = earlierNttGovernance.nextId
-    coreGovernanceReplayRecord = replayRecordOf
-      earlierCoreState.consumedGovernance earlierCoreState.evictedGovernanceMaxTimestampSeconds
     messageFeeGovernanceTimestampSeconds = earlierCoreState.messageFeeGovernanceTimestampSeconds
-    nttGovernanceReplayRecord = replayRecordOf
-      earlierNttGovernance.consumedGovernance earlierNttGovernance.evictedGovernanceMaxTimestampSeconds
     genesisKind = ReGenesisReplacing (earlierGenesisRootsOf earlierRoots)
 
 reGenesisParametersOf : GenesisParties -> GenesisRoots -> Script GenesisParameters
@@ -900,10 +900,10 @@ checkEarlierRootsActivity caseName expectedActive history = do
   assertMsg (caseName <> ": earlier NttGovernance activity") (isSome nttGovernance == expectedActive)
   assertMsg (caseName <> ": earlier CoinFactory is archived") (isSome coinFactory)
 
--- | A re-genesis archives the earlier roots in the accept transaction and
--- seeds their replay records, id floors and root identity. Each earlier VAA is
--- then rejected on the new roots and on the archived ones. A fresh VAA applies
--- once: on the new roots only.
+-- | A re-genesis archives the earlier roots in the accept transaction, keeps the
+-- governance replay tries, and seeds the id floors and root identity. Each earlier
+-- VAA is then rejected on the new roots and on the archived ones. A fresh VAA
+-- applies once: on the new roots only.
 testReGenesisReplacesEarlierRoots : Script ()
 testReGenesisReplacesEarlierRoots = do
   history <- genesisWithHistory "Replace"
@@ -914,13 +914,15 @@ testReGenesisReplacesEarlierRoots = do
   reGenesisParameters <- reGenesisParametersFor history
   reGenesisParameters.firstEmitterId === 1
   reGenesisParameters.firstNttManagerId === 1
-  sort (Map.toList reGenesisParameters.coreGovernanceReplayRecord.consumedGovernance)
-    === sort [((parseVAA history.setFeeVaa).hash, 2), ((parseVAA history.transferFeesVaa).hash, 3)]
-  reGenesisParameters.nttGovernanceReplayRecord === replayRecordOf (Map.fromList [((parseVAA history.registerVaa).hash, 1)]) None
   claimedRootsNodesBefore <- claimedRootsNodesOf gg
+  replayNodesBefore <- query @ReplayNode gg
   newRoots <- offerGenesis history.parties reGenesisParameters >>= acceptGenesisRoots reGenesisParameters
   checkEarlierRootsActivity "after the re-genesis" False history
   newRoots.claimedRootsNodeCid === None
+  newRoots.coreGovernanceReplayNodeCid === None
+  newRoots.nttGovernanceReplayNodeCid === None
+  replayNodesAfter <- query @ReplayNode gg
+  sort (map fst replayNodesAfter) === sort (map fst replayNodesBefore)
   claimedRootsNodesAfter <- claimedRootsNodesOf gg
   claimedRootsNodesAfter === claimedRootsNodesBefore
   length claimedRootsNodesAfter === 1
@@ -938,11 +940,12 @@ testReGenesisReplacesEarlierRoots = do
   freshRegisterVaa <- registerVaaFor key gg admin history.rootIdentity 4
   freshTransferFeesVaa <- signGovernanceVaa key 5 (transferFeesPayload 7 (bytes32Of "fresh fee recipient"))
   checkGovernanceCasesRejected
-    [ GovernanceRejectionCase "earlier SetMessageFee on the new CoreState" (RejectedWithMessage "governance: action already consumed") $
+    [ GovernanceRejectionCase "earlier SetMessageFee on the new CoreState"
+        (RejectedWithMessage "setMessageFee: VAA timestamp is not after the last applied message fee change") $
         discardResult (relayCoreGovernance gg newRoots.coreStateCid relayer history.setFeeVaa)
     , GovernanceRejectionCase "earlier TransferFees on the new CoreState" (RejectedWithMessage "governance: action already consumed") $
         discardResult (relayCoreGovernance gg newRoots.coreStateCid relayer history.transferFeesVaa)
-    , GovernanceRejectionCase "earlier RegisterBurnMintManager on the new root" (RejectedWithMessage "ntt governance: registration VAA already consumed") $
+    , GovernanceRejectionCase "earlier RegisterBurnMintManager on the new root" (RejectedWithMessage "digest already consumed") $
         discardResult (registerManagerByVaaAttempt gg newRoots admin 0 history.registerVaa)
     , GovernanceRejectionCase "fresh RegisterBurnMintManager on the archived root" RejectedForUnknownContract $
         discardResult (registerManagerByVaaAttempt gg history.earlierRoots admin 0 freshRegisterVaa)
@@ -1016,59 +1019,26 @@ testReGenesisWithoutAFeeChangeCarriesNoMessageFeeGovernanceTimestamp = do
   Some newCoreState <- queryContractId gg newRoots.coreStateCid
   newCoreState.messageFeeGovernanceTimestampSeconds === None
 
--- | Replaces the earlier 'CoreState' and 'NttGovernance' of @roots@ with
--- copies whose replay records hold an eviction floor at @floorSeconds@ and one
--- digest above it, as after 32 or more governance VAAs.
-withEvictedGovernanceHistory : GenesisParties -> GenesisRoots -> Int -> Script GenesisRoots
-withEvictedGovernanceHistory parties roots floorSeconds = do
-  let gg = parties.guardianGovernance
-      retainedRecord = Map.fromList [(bytes32Of "retained governance digest", floorSeconds + 50)]
-  Some coreState <- queryContractId gg roots.coreStateCid
-  Some nttGovernance <- queryContractId gg roots.nttGovernanceCid
-  coreStateCid <- submit (actAs gg <> actAs parties.feeCustody) do
-    archiveCmd roots.coreStateCid *> createCmd coreState with
-        consumedGovernance = retainedRecord
-        evictedGovernanceMaxTimestampSeconds = Some floorSeconds
-  nttGovernanceCid <- submit (actAs gg <> actAs parties.nttCustody) do
-    archiveCmd roots.nttGovernanceCid *> createCmd nttGovernance with
-        consumedGovernance = retainedRecord
-        evictedGovernanceMaxTimestampSeconds = Some floorSeconds
-  pure roots with coreStateCid, nttGovernanceCid
-
--- | A re-genesis keeps the core and NTT eviction floors: a VAA at or below
--- the floor that no root recorded is rejected on the new roots.
-testReGenesisKeepsTheEvictedGovernanceFloor : Script ()
-testReGenesisKeepsTheEvictedGovernanceFloor = do
+-- | A first genesis records the claim pair of each governance trie, so no claim creates a
+-- second root: the core namespace fails on the core reservation, the NTT namespace as claimed.
+testFirstGenesisRecordsTheGovernanceClaimPairs : Script ()
+testFirstGenesisRecordsTheGovernanceClaimPairs = do
   key <- generateGuardianKey
-  parties <- allocateGenesisParties "Floor"
-  relayer <- allocateParty "FloorRelayer"
-  admin <- allocateParty "FloorAdmin"
+  parties <- allocateGenesisParties "ClaimPairs"
   let gg = parties.guardianGovernance
-      floorSeconds = 100
       parameters = parametersFor parties [guardianOf key]
-  firstRoots <- offerGenesis parties parameters >>= acceptGenesisRoots parameters
-  rootIdentity <- rootIdentityOf gg firstRoots
-  earlierRoots <- withEvictedGovernanceHistory parties firstRoots floorSeconds
-  reGenesisParameters <- reGenesisParametersOf parties earlierRoots
-  reGenesisParameters.coreGovernanceReplayRecord.evictedGovernanceMaxTimestampSeconds === Some floorSeconds
-  reGenesisParameters.nttGovernanceReplayRecord.evictedGovernanceMaxTimestampSeconds === Some floorSeconds
-  newRoots <- offerGenesis parties reGenesisParameters >>= acceptGenesisRoots reGenesisParameters
-  let registerPayload = registerPayloadFor rootIdentity gg admin 0
-  coreVaaAtFloor <- signGovernanceVaaWith (standardGovernanceSigning key floorSeconds) 1 (setMessageFeePayload 7)
-  nttVaaAtFloor <- signGovernanceVaaWith (standardGovernanceSigning key floorSeconds) 2 registerPayload
-  coreVaaAboveFloor <- signGovernanceVaaWith (standardGovernanceSigning key (floorSeconds + 1)) 3 (setMessageFeePayload 7)
-  nttVaaAboveFloor <- signGovernanceVaaWith (standardGovernanceSigning key (floorSeconds + 1)) 4 registerPayload
-  checkGovernanceCasesRejected
-    [ GovernanceRejectionCase "core VAA at the earlier floor"
-        (RejectedWithMessage "governance: VAA timestamp at or below the evicted governance timestamp floor") $
-          discardResult (relayCoreGovernance gg newRoots.coreStateCid relayer coreVaaAtFloor)
-    , GovernanceRejectionCase "NTT registration VAA at the earlier floor"
-        (RejectedWithMessage "ntt governance: VAA timestamp at or below the evicted governance timestamp floor") $
-          discardResult (registerManagerByVaaAttempt gg newRoots admin 0 nttVaaAtFloor)
-    ]
-  _ <- registerManagerByVaaAttempt gg newRoots admin 0 nttVaaAboveFloor >>= expectSuccess "NTT VAA above the floor"
-  _ <- relayCoreGovernance gg newRoots.coreStateCid relayer coreVaaAboveFloor >>= expectSuccess "core VAA above the floor"
-  pure ()
+  roots <- offerGenesis parties parameters >>= acceptGenesisRoots parameters
+  rootIdentity <- rootIdentityOf gg roots
+  let nttGovernanceNamespace = nttGovernanceReplayNamespaceFor rootIdentity
+  claimedRootsNodeCid <- claimedRootsNodeOfFirstGenesis roots
+  forA_ [coreGovernanceReplayNamespace, nttGovernanceNamespace] \governanceNamespace -> do
+    directConsume <- discardResult $ trySubmit gg do
+      exerciseCmd claimedRootsNodeCid ConsumeDigest with digest = claimedRootDigest gg governanceNamespace
+    checkRejection ("direct consume of the " <> governanceNamespace <> " pair") (RejectedWithMessage "digest already consumed") directConsume
+  claimEarlierPairAsGuardianGovernance gg roots nttGovernanceNamespace
+    >>= checkRejection "claim of the NTT governance namespace" (RejectedWithMessage "digest already consumed")
+  claimEarlierPairAsGuardianGovernance gg roots coreGovernanceReplayNamespace
+    >>= checkRejection "claim of the core governance namespace" (RejectedWithMessage "replay namespace is reserved for the core")
 
 -- | A guardian set upgraded on the earlier roots. Set 1 holds @nextKey@,
 -- attached when @attachNextKey@ is true.
@@ -1142,10 +1112,6 @@ withEarlierRoots changeEarlierRoots parameters = case parameters.genesisKind of
   ReGenesisReplacing earlierRoots -> parameters with genesisKind = ReGenesisReplacing (changeEarlierRoots earlierRoots)
   FirstGenesis -> parameters
 
-withCoreReplayRecord : (GovernanceReplayRecord -> GovernanceReplayRecord) -> GenesisParameters -> GenesisParameters
-withCoreReplayRecord changeRecord parameters =
-  parameters with coreGovernanceReplayRecord = changeRecord parameters.coreGovernanceReplayRecord
-
 -- | A re-genesis whose parameters differ from what the earlier roots imply is
 -- rejected, and the earlier roots stay active.
 testReGenesisRejectsParametersThatDifferFromTheEarlierRoots : Script ()
@@ -1162,22 +1128,6 @@ testReGenesisRejectsParametersThatDifferFromTheEarlierRoots = do
         , ReGenesisRejectionCase "first NTT manager id below the earlier nextId"
             (RejectedWithMessage "genesis: first NTT manager id differs from the earlier NttGovernance nextId") $
               acceptReGenesisWith \parameters -> parameters with firstNttManagerId = 0
-        , ReGenesisRejectionCase "core replay record without one earlier digest"
-            (RejectedWithMessage "genesis: core governance replay record differs from the earlier CoreState") $
-              acceptReGenesisWith $ withCoreReplayRecord \replayRecord -> replayRecord with
-                consumedGovernance = Map.fromList (drop 1 (Map.toList replayRecord.consumedGovernance))
-        , ReGenesisRejectionCase "core replay record with an extra digest"
-            (RejectedWithMessage "genesis: core governance replay record differs from the earlier CoreState") $
-              acceptReGenesisWith $ withCoreReplayRecord \replayRecord -> replayRecord with
-                consumedGovernance = Map.insert (bytes32Of "extra") 4 replayRecord.consumedGovernance
-        , ReGenesisRejectionCase "core replay record with another timestamp"
-            (RejectedWithMessage "genesis: core governance replay record differs from the earlier CoreState") $
-              acceptReGenesisWith $ withCoreReplayRecord \replayRecord -> replayRecord with
-                consumedGovernance = fmap (+ 1) replayRecord.consumedGovernance
-        , ReGenesisRejectionCase "core replay record with a floor the earlier CoreState has not"
-            (RejectedWithMessage "genesis: core governance replay record differs from the earlier CoreState") $
-              acceptReGenesisWith $ withCoreReplayRecord \replayRecord -> replayRecord with
-                evictedGovernanceMaxTimestampSeconds = Some 1
         , ReGenesisRejectionCase "message fee governance timestamp absent"
             (RejectedWithMessage "genesis: message fee governance timestamp differs from the earlier CoreState") $
               acceptReGenesisWith \parameters -> parameters with messageFeeGovernanceTimestampSeconds = None
@@ -1189,9 +1139,6 @@ testReGenesisRejectsParametersThatDifferFromTheEarlierRoots = do
             (RejectedWithMessage "genesis: message fee governance timestamp differs from the earlier CoreState") $
               acceptReGenesisWith \parameters -> parameters with
                 messageFeeGovernanceTimestampSeconds = fmap (+ 1) parameters.messageFeeGovernanceTimestampSeconds
-        , ReGenesisRejectionCase "NTT replay record empty"
-            (RejectedWithMessage "genesis: NTT governance replay record differs from the earlier NttGovernance") $
-              acceptReGenesisWith \parameters -> parameters with nttGovernanceReplayRecord = emptyReplayRecord
         , ReGenesisRejectionCase "guardian set index above the earlier index"
             (RejectedWithMessage "genesis: guardian set index differs from the earlier CoreState") $
               acceptReGenesisWith \parameters -> parameters with
@@ -1216,8 +1163,7 @@ testReGenesisRejectsParametersThatDifferFromTheEarlierRoots = do
             freshFeeVaa <- signGovernanceVaa history.key 9 (setMessageFeePayload 2000)
             _ <- relayCoreGovernance history.parties.guardianGovernance history.earlierRoots.coreStateCid history.relayer freshFeeVaa
               >>= expectSuccess "SetMessageFee"
-            acceptReGenesisWith (withCoreReplayRecord \replayRecord -> replayRecord with
-              consumedGovernance = Map.insert (parseVAA freshFeeVaa).hash 9 replayRecord.consumedGovernance) history parameters
+            acceptReGenesisWith identity history parameters
         , ReGenesisRejectionCase "first genesis while the earlier roots are given as absent"
             (RejectedWithMessage "genesis: a first genesis starts at emitter id 0") $
               acceptReGenesisWith \parameters -> parameters with genesisKind = FirstGenesis
@@ -1231,8 +1177,7 @@ testReGenesisRejectsParametersThatDifferFromTheEarlierRoots = do
       else checkEarlierRootsActivity rejectionCase.caseName True history
 
 -- | After a GuardianSetUpgrade, a re-genesis needs the key of each new
--- guardian: the core key precondition binds only on a state without
--- governance history.
+-- guardian: the core key precondition binds only at the genesis guardian set index.
 testReGenesisRejectsAnUpgradedSetWithoutKeys : Script ()
 testReGenesisRejectsAnUpgradedSetWithoutKeys = do
   upgraded <- upgradedGenesis "MissingKey" False

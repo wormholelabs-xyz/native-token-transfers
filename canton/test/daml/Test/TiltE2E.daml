@@ -33,7 +33,7 @@ import Wormhole.Core.Bytes (hexTextOf, parseHexTextOrAbort)
 import Wormhole.Core.Fees (emptyExtraArgs)
 import Wormhole.Core.Setup
   ( RegistryParties (..), mkInitialClaimedRootsNode, mkInitialCoreState, mkInitialEmitterRegistry
-  , mkInitialReplayRootRegistry, solanaGovernanceChainId, defaultGovernanceContract )
+  , mkInitialReplayRootRegistry, mkInitialCoreGovernanceReplayNode, mkInitialGovernanceReplayNode, solanaGovernanceChainId, defaultGovernanceContract )
 import Wormhole.Core.State (Emitter(..), CoreState, minimumClaimFee, minimumRegistrationFee)
 import Wormhole.Core.VAA (parseVAA)
 import Wormhole.Ntt.Deposit
@@ -96,7 +96,9 @@ tiltE2eSetup input = do
                  (InstrumentId with admin = feeInstrumentAdmin, id = "UNUSED") feeCustody)
   _ <- submit gg do createCmd (mkInitialEmitterRegistry registryParties minimumRegistrationFee)
   _ <- submit gg do createCmd (mkInitialReplayRootRegistry registryParties minimumClaimFee)
-  _ <- submit gg do createCmd (mkInitialClaimedRootsNode gg)
+  _ <- submit gg do createCmd (mkInitialClaimedRootsNode gg [nttGovernanceReplayNamespaceFor testNttGovernanceRootIdentity])
+  _ <- submit gg do createCmd (mkInitialCoreGovernanceReplayNode gg)
+  _ <- submit gg do createCmd (mkInitialGovernanceReplayNode gg (nttGovernanceReplayNamespaceFor testNttGovernanceRootIdentity))
 
   -- NTT governance root, as 'Test.TestNtt.createNttGovernanceRoot' builds it.
   govCid <- submit (actAs gg <> actAs nttCustody) do
@@ -105,8 +107,6 @@ tiltE2eSetup input = do
       nttCustody
       nextId = 0
       rootIdentity = testNttGovernanceRootIdentity
-      consumedGovernance = Map.empty
-      evictedGovernanceMaxTimestampSeconds = None
 
   -- RegisterManager (burn/mint, 8 decimals) through the governance root, as
   -- the BurnMint branch of 'Test.TestNtt.deploy' does it, but on Canton's
