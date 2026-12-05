@@ -62,8 +62,14 @@ jobs:
           shopt -s nullglob
           ntt_dars=(ntt/.daml/dist/*.dar)
           genesis_dars=(genesis/.daml/dist/*.dar)
-          test "${#ntt_dars[@]}" -eq 1
-          test "${#genesis_dars[@]}" -eq 1
+          if [[ "${#ntt_dars[@]}" -ne 1 ]]; then
+            echo "error: ntt/.daml/dist holds ${#ntt_dars[@]} DARs, expected 1" >&2
+            exit 1
+          fi
+          if [[ "${#genesis_dars[@]}" -ne 1 ]]; then
+            echo "error: genesis/.daml/dist holds ${#genesis_dars[@]} DARs, expected 1" >&2
+            exit 1
+          fi
           ci/check_dars_never_exercise_consume_digest_test.sh
           ci/check_dars_never_exercise_consume_digest.sh "${ntt_dars[0]}" "${genesis_dars[0]}"
 

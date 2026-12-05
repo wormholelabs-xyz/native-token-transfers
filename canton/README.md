@@ -828,12 +828,13 @@ convert a native address with `toUniversal`:
 | Solana | The NTT program id (base58) | The 32 bytes of the program id |
 | Sui | The object id of the manager `State` object (`0x` and 64 hex) | The 32 bytes of the object id |
 
-The Sui form comes from `ntt_common::outbound_message::new`. It sets
+The Sui form comes from `new` in
+`sui/packages/ntt_common/sources/outbound_message.move`. It sets
 `source_ntt_manager` from `contract_auth::auth_as`, which returns
-`object::id_address` of the manager `State` object. The package id of the
-manager is a different value. Canton rejects a Sui transfer when the peer
-holds the package id (`admin.test.ts`, "stores a Sui manager as the universal address a transfer
-pins").
+`object::id_address` of the manager `State` object. The Sui test
+`sui/packages/ntt/tests/ntt_tests.move:224` asserts this value. The package
+id of the manager is a different value. Canton rejects a Sui transfer when
+the peer holds the package id.
 
 `Transfer` takes these arguments: `user`, `transceiverEmitterCid`,
 `coreStateCid`, `ledgerCid` (lock/unlock only), `recipientChain`,
