@@ -1151,10 +1151,10 @@ A gg-adminned deployment has two more governance actions. Each requires
 
 - `SetPausedByVaa` takes action 5, a 76-byte packet:
   `module(32) ‖ action(1)=5 ‖ chain(2) ‖ managerAddress(32) ‖ configEpoch(8) ‖
-  newPaused(1)`. `newPaused` is 0 (unpause) or 1 (pause). Other values abort.
+newPaused(1)`. `newPaused` is 0 (unpause) or 1 (pause). Other values abort.
 - `ProposeAdminTransferByVaa` takes action 6:
   `module(32) ‖ action(1)=6 ‖ chain(2) ‖ managerAddress(32) ‖ configEpoch(8) ‖
-  partyLength(2) ‖ newAdmin(partyLength)`. `newAdmin` is the UTF-8 party id,
+partyLength(2) ‖ newAdmin(partyLength)`. `newAdmin` is the UTF-8 party id,
   from 1 to 255 bytes. The packet has exactly 77 + `partyLength` bytes. The
   choice sets `pendingAdmin` to `newAdmin`. `newAdmin` is not `gg` and not
   `nttCustody`. No other transfer is pending.

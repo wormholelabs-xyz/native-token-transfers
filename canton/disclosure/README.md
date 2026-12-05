@@ -416,10 +416,10 @@ The routes are public. The owner accepts this exposure by design:
 
 The service reads each template as one role only:
 
-| Role flag                     | Party                       | Templates                                                                                                                                                                                                         |
-| ----------------------------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Role flag                     | Party                       | Templates                                                                                                                                                                                |
+| ----------------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--guardian-governance-party` | `gg` (`guardianGovernance`) | `NttManager`, `LockedLedger`, `CoreState`, `Emitter`, `ReplayNode`, `NttGovernance`, `EmitterRegistry`, `ReplayRootRegistry`, `CoinFactory`, `DepositPreapproval`, `TransferPreapproval` |
-| `--ntt-custody-party`         | `nttCustody`                | The custody pots, and `TransferPreapproval`                                                                                                                                                                       |
+| `--ntt-custody-party`         | `nttCustody`                | The custody pots, and `TransferPreapproval`                                                                                                                                              |
 
 The registry API reads `NttManager`, `CoinFactory`, `Coin` and
 `TransferPreapproval` as `gg` only. `gg` is a stakeholder of each of these templates.
