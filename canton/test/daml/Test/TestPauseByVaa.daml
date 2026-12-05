@@ -1,0 +1,188 @@
+-- | 'SetPausedByVaa': the quorum pauses and unpauses a gg-adminned deployment
+-- with a 'SetPausedByGovernance' VAA (action 5). Each pause change bumps
+-- @configEpoch@, so a standby VAA from an earlier epoch cannot undo a later one.
+module Test.TestPauseByVaa where
+
+import Daml.Script
+import DA.Assert ((===))
+import DA.Foldable (forA_)
+
+import Wormhole.Core.Bytes
+import Wormhole.Ntt.Get (runGet)
+import Wormhole.Ntt.Manager
+import Wormhole.Ntt.Payload
+import Test.TestConfigEpoch
+import Test.TestNtt (cantonChainId)
+import Test.TestRedTeam
+
+setPausedVaa : RedTeamEnv -> Int -> NttManager -> Bool -> Script EncodedVaa
+setPausedVaa env sequence mgr newPaused = governanceVaa env sequence SetPausedByGovernance with
+  chain = cantonChainId, managerAddress = mgr.managerAddress, configEpoch = mgr.configEpoch, newPaused
+
+setPausedByVaaAttempt : RedTeamEnv -> Party -> ContractId NttManager -> EncodedVaa -> Script (Either SubmitError ())
+setPausedByVaaAttempt env relayer managerCid vaaBytes = do
+  mgr <- managerOf env managerCid
+  replayNodeCid <- replayNodeFor env mgr (inboundCallBy env relayer relayer) vaaBytes
+  fmap (const ()) <$> trySubmit (withReads env [relayer] []) do
+    exerciseCmd managerCid SetPausedByVaa with
+      executor = relayer
+      coreStateCid = env.coreStateCid
+      replayNodeCid
+      vaaBytes
+
+-- | A burn/mint or lock/unlock deployment that gg administers.
+data GgAdminnedDeployment = GgAdminnedDeployment with
+    label            : Text
+    deployGgAdminned : RedTeamEnv -> Party -> Party -> Script (ContractId NttManager)
+
+ggAdminnedDeployments : [GgAdminnedDeployment]
+ggAdminnedDeployments =
+  [ GgAdminnedDeployment "burn/mint" \env admin relayer -> do
+      managerCid <- deployBurnMint env admin
+      handToGuardianGovernance env relayer managerCid 100
+  , GgAdminnedDeployment "lock/unlock" \env admin relayer -> do
+      managerCid <- deployLockUnlock env admin
+      acceptQuorumCustody env relayer managerCid 100
+  ]
+
+-- | Pause then unpause by VAA; each step moves @configEpoch@ by exactly 1, and
+-- the paused deployment refuses a transfer.
+testPauseThenUnpauseByVaaOnAGgAdminnedDeployment : Script ()
+testPauseThenUnpauseByVaaOnAGgAdminnedDeployment =
+  forA_ ggAdminnedDeployments \deployment -> do
+    env <- redTeamSetup
+    admin <- allocateParty "PauseVaaAdmin"
+    relayer <- allocateParty "PauseVaaRelayer"
+    alice <- allocateParty "PauseVaaAlice"
+    managerCid <- deployment.deployGgAdminned env admin relayer
+    live <- managerOf env managerCid
+    live.paused === False
+    setPausedVaa env 1 live True >>= setPausedByVaaAttempt env relayer managerCid
+      >>= expectAccepted (deployment.label <> ": pause")
+    pausedCid <- managerCidAt env live.managerAddress
+    paused <- managerOf env pausedCid
+    paused.paused === True
+    paused.configEpoch === live.configEpoch + 1
+    checkAttacksRejected
+      [ AttackCase (deployment.label <> ": transfer while paused") "deployment is paused" $ do
+          coinCid <- mintIssuerCoin env alice 1.0
+          transferAttempt env alice pausedCid (outboundTransferOf 100000000 [coinCid]) ]
+    setPausedVaa env 2 paused False >>= setPausedByVaaAttempt env relayer pausedCid
+      >>= expectAccepted (deployment.label <> ": unpause")
+    unpaused <- managerCidAt env live.managerAddress >>= managerOf env
+    unpaused.paused === False
+    unpaused.configEpoch === paused.configEpoch + 1
+
+-- | A standby unpause VAA signed while paused cannot undo a later pause: the
+-- pause in between moves the epoch.
+testStandbyUnpauseVaaCannotUndoALaterPause : Script ()
+testStandbyUnpauseVaaCannotUndoALaterPause = do
+  env <- redTeamSetup
+  admin <- allocateParty "PauseStandbyAdmin"
+  relayer <- allocateParty "PauseStandbyRelayer"
+  managerCid <- deployBurnMint env admin
+  managerCid <- handToGuardianGovernance env relayer managerCid 1
+  live <- managerOf env managerCid
+  setPausedVaa env 2 live True >>= setPausedByVaaAttempt env relayer managerCid >>= expectAccepted "first pause"
+  paused <- managerCidAt env live.managerAddress >>= managerOf env
+  firstUnpause <- setPausedVaa env 3 paused False
+  standbyUnpause <- setPausedVaa env 4 paused False
+  pausedCid <- managerCidAt env live.managerAddress
+  setPausedByVaaAttempt env relayer pausedCid firstUnpause >>= expectAccepted "first unpause"
+  unpausedCid <- managerCidAt env live.managerAddress
+  unpaused <- managerOf env unpausedCid
+  secondPause <- setPausedVaa env 5 unpaused True
+  setPausedByVaaAttempt env relayer unpausedCid secondPause >>= expectAccepted "second pause"
+  repausedCid <- managerCidAt env live.managerAddress
+  checkAttacksRejected
+    [ AttackCase "standby unpause from an earlier epoch" "wrong config epoch" $
+        setPausedByVaaAttempt env relayer repausedCid standbyUnpause ]
+  (.paused) <$> managerOf env repausedCid >>= (=== True)
+
+-- | Negative cases: a non-gg deployment, a stale epoch, actions that share the
+-- leading layout, and a replay.
+testSetPausedByVaaRejections : Script ()
+testSetPausedByVaaRejections = do
+  env <- redTeamSetup
+  admin <- allocateParty "PauseRejectAdmin"
+  strangerAdmin <- allocateParty "PauseRejectStrangerAdmin"
+  relayer <- allocateParty "PauseRejectRelayer"
+  strangerCid <- deployLockUnlock env strangerAdmin
+  stranger <- managerOf env strangerCid
+  managerCid <- deployBurnMint env admin
+  managerCid <- handToGuardianGovernance env relayer managerCid 1
+  mgr <- managerOf env managerCid
+  replayedVaa <- setPausedVaa env 2 mgr True
+  setPausedByVaaAttempt env relayer managerCid replayedVaa >>= expectAccepted "pause"
+  paused <- managerCidAt env mgr.managerAddress >>= managerOf env
+  pausedCid <- managerCidAt env mgr.managerAddress
+  checkAttacksRejected
+    [ AttackCase "pause VAA on a deployment gg does not administer" "manager is not governance-adminned" $
+        setPausedVaa env 3 stranger True >>= setPausedByVaaAttempt env relayer strangerCid
+    , AttackCase "unpause VAA at a stale epoch" "wrong config epoch" $
+        setPausedVaa env 4 mgr False >>= setPausedByVaaAttempt env relayer pausedCid
+    , AttackCase "accept-admin VAA for this manager and epoch" "not a set-paused action" $
+        governanceVaa env 5 (AcceptAdminToGovernance with
+          chain = cantonChainId, managerAddress = paused.managerAddress, configEpoch = paused.configEpoch)
+          >>= setPausedByVaaAttempt env relayer pausedCid
+    , AttackCase "rotate VAA for this manager and epoch" "not a set-paused action" $
+        governanceVaa env 6 (RotateToCanonicalFactory with
+          chain = cantonChainId, managerAddress = paused.managerAddress, configEpoch = paused.configEpoch)
+          >>= setPausedByVaaAttempt env relayer pausedCid
+    , AttackCase "pause VAA for another chain" "wrong target chain" $
+        governanceVaa env 7 (SetPausedByGovernance with
+          chain = cantonChainId + 1, managerAddress = paused.managerAddress, configEpoch = paused.configEpoch
+          newPaused = False)
+          >>= setPausedByVaaAttempt env relayer pausedCid
+    , AttackCase "pause VAA for another manager" "wrong manager address" $
+        governanceVaa env 8 (SetPausedByGovernance with
+          chain = cantonChainId, managerAddress = stranger.managerAddress, configEpoch = paused.configEpoch
+          newPaused = False)
+          >>= setPausedByVaaAttempt env relayer pausedCid
+    , AttackCase "replayed pause VAA" "digest already consumed" $
+        setPausedByVaaAttempt env relayer pausedCid replayedVaa
+    ]
+  (.paused) <$> managerOf env pausedCid >>= (=== True)
+  (.paused) <$> managerOf env strangerCid >>= (=== False)
+
+-- | A set-paused VAA relayed to the other governance choices aborts there.
+testSetPausedVaaRejectedByOtherGovernanceChoices : Script ()
+testSetPausedVaaRejectedByOtherGovernanceChoices = do
+  env <- redTeamSetup
+  admin <- allocateParty "PauseCrossAdmin"
+  relayer <- allocateParty "PauseCrossRelayer"
+  managerCid <- deployBurnMint env admin
+  managerCid <- handToGuardianGovernance env relayer managerCid 1
+  mgr <- managerOf env managerCid
+  newFactory <- canonicalCoinFactory env
+  checkAttacksRejected
+    [ AttackCase "set-paused VAA relayed to SetPeerByVaa" "wrong action for SetPeerByVaa" $
+        setPausedVaa env 2 mgr True >>= setPeerByVaaAttempt env relayer managerCid
+    , AttackCase "set-paused VAA relayed to SetFactoryByVaa" "not a rotate-to-canonical-factory action" $
+        setPausedVaa env 3 mgr True >>= setFactoryByVaaRelayedBy env relayer managerCid newFactory
+    ]
+
+-- | The set-paused payload is exactly 76 bytes and its flag is 0 or 1.
+testSetPausedPayloadBounds : Script ()
+testSetPausedPayloadBounds = do
+  let actionWithFlag newPaused = SetPausedByGovernance with
+        chain = cantonChainId
+        managerAddress = parseHexTextOrAbort "00000000000000000000000000000000000000000000000000000000000000aa"
+        configEpoch = 7
+        newPaused
+      action = actionWithFlag True
+      packet = nttGovernancePacketBytes action
+  byteLength packet === 76
+  runGet getNttGovernance packet === Right action
+  forA_ [(0, False), (1, True)] \(flag, expected) ->
+    runGet getNttGovernance (sliceBytes 0 75 packet <> intToHexByte flag) === Right (actionWithFlag expected)
+  forA_ [2, 255] \flag ->
+    case runGet getNttGovernance (sliceBytes 0 75 packet <> intToHexByte flag) of
+      Left _ -> pure ()
+      Right parsed -> abort ("flag " <> show flag <> " parsed as " <> show parsed)
+  case runGet getNttGovernance (packet <> intToHexByte 0) of
+    Left _ -> pure ()
+    Right parsed -> abort ("a trailing byte parsed as " <> show parsed)
+  case runGet getNttGovernance (sliceBytes 0 75 packet) of
+    Left _ -> pure ()
+    Right parsed -> abort ("a short packet parsed as " <> show parsed)

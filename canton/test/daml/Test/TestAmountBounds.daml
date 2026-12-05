@@ -1,0 +1,154 @@
+-- | Amount bounds: 'powerOfTen' range, 'WireAmountUint64' construction, and the
+-- outbound whole-number 'Decimal' raw amount.
+module Test.TestAmountBounds where
+
+import Daml.Script
+import DA.Assert ((===))
+import DA.Exception (GeneralError (..))
+import DA.Foldable (forA_)
+import DA.Text qualified as T
+
+import Wormhole.Ntt.Amount
+import Wormhole.Ntt.Get (WireAmountUint64, parseWireAmountUint64, wireAmountUint64Decimal)
+import Test.TestInboundDecimal (deployTenDecimalLockUnlock, tenDecimalTokenUnitsPerWhole)
+import Test.TestRedTeam
+
+-- | The 'GeneralError' message of forcing @compute@, or None when it returns.
+errorMessageOf : (() -> Int) -> Script (Optional Text)
+errorMessageOf compute =
+  try
+      do
+        let computed = compute ()
+        computed === computed
+        pure None
+    catch
+      GeneralError message -> pure (Some message)
+
+----------------------------------------------------------------------
+-- powerOfTen
+----------------------------------------------------------------------
+
+data PowerOfTenRow = PowerOfTenRow with
+    places         : Int
+    expectedResult : Optional Int  -- None: aborts
+
+-- | 0 and 18 are the bounds: 10^19 is above the 'Int' range.
+powerOfTenRows : [PowerOfTenRow]
+powerOfTenRows =
+  [ PowerOfTenRow (-1) None
+  , PowerOfTenRow 0 (Some 1)
+  , PowerOfTenRow 1 (Some 10)
+  , PowerOfTenRow 10 (Some 10000000000)
+  , PowerOfTenRow 18 (Some 1000000000000000000)
+  , PowerOfTenRow 19 None
+  ]
+
+testPowerOfTenBounds : Script ()
+testPowerOfTenBounds =
+  forA_ powerOfTenRows \row -> do
+    outcome <- errorMessageOf (\() -> powerOfTen row.places)
+    case (row.expectedResult, outcome) of
+      (Some expected, None) -> powerOfTen row.places === expected
+      (Some _, Some message) -> abort ("powerOfTen " <> show row.places <> " aborted: " <> message)
+      (None, Some message) -> assertMsg ("powerOfTen " <> show row.places <> ": " <> message)
+        ("places outside 0..18" `T.isInfixOf` message)
+      (None, None) -> abort ("powerOfTen " <> show row.places <> " returned " <> show (powerOfTen row.places))
+
+----------------------------------------------------------------------
+-- WireAmountUint64
+----------------------------------------------------------------------
+
+data WireAmountRow = WireAmountRow with
+    label             : Text
+    candidate         : Decimal
+    expectedRejection : Optional Text  -- None: accepted
+
+wireAmountRows : [WireAmountRow]
+wireAmountRows =
+  [ WireAmountRow "zero" 0.0 None
+  , WireAmountRow "one" 1.0 None
+  , WireAmountRow "2^63" 9223372036854775808.0 None
+  , WireAmountRow "2^64 - 1" 18446744073709551615.0 None
+  , WireAmountRow "2^64" 18446744073709551616.0 (Some "above 2^64 - 1")
+  , WireAmountRow "negative one" (-1.0) (Some "negative")
+  , WireAmountRow "one half" 0.5 (Some "not a whole number")
+  , WireAmountRow "smallest fraction above 2^64 - 2" 18446744073709551614.0000000001 (Some "not a whole number")
+  ]
+
+testWireAmountUint64Bounds : Script ()
+testWireAmountUint64Bounds =
+  forA_ wireAmountRows \row ->
+    case (parseWireAmountUint64 row.candidate, row.expectedRejection) of
+      (Right wireAmount, None) -> wireAmountUint64Decimal wireAmount === row.candidate
+      (Right wireAmount, Some expected) ->
+        abort (row.label <> ": accepted as " <> show wireAmount <> ", expected rejection " <> expected)
+      (Left message, None) -> abort (row.label <> ": rejected: " <> message)
+      (Left message, Some expected) ->
+        assertMsg (row.label <> ": rejection " <> message <> ", expected " <> expected)
+          (expected `T.isInfixOf` message)
+
+-- | A wire amount round-trips through 'Decimal' unchanged at both ends of the range.
+testWireAmountUint64RoundTripsAtTheBounds : Script ()
+testWireAmountUint64RoundTripsAtTheBounds =
+  forA_ [0.0, 18446744073709551615.0] \candidate -> do
+    let parsed : Either Text WireAmountUint64 = parseWireAmountUint64 candidate
+    fmap wireAmountUint64Decimal parsed === Right candidate
+
+----------------------------------------------------------------------
+-- Outbound whole-number Decimal raw amount
+----------------------------------------------------------------------
+
+-- | 2 * 10^19 units of a 10-decimal token, above the 'Int' range, lock in one transfer.
+testLockAboveTheIntRangeInOneTransfer : Script ()
+testLockAboveTheIntRangeInOneTransfer = do
+  env <- redTeamSetup
+  admin <- allocateParty "AmountAboveIntAdmin"
+  alice <- allocateParty "AmountAboveIntAlice"
+  managerCid <- deployTenDecimalLockUnlock env admin
+  let rawAmount = 20000000000000000000.0
+  coinCid <- mintIssuerCoin env alice (rawAmount / tenDecimalTokenUnitsPerWhole)
+  transferAttempt env alice managerCid ((outboundTransferOf 0 [coinCid]) with rawAmount)
+    >>= expectAccepted "lock above the Int range"
+  manager <- managerOf env managerCid
+  (_, ledger) <- ledgerOf env manager.managerAddress
+  ledger.balance === 2000000000.0
+
+data OutboundRawAmountRow = OutboundRawAmountRow with
+    label             : Text
+    rawAmount         : Decimal  -- units at the deployment's 8 decimals
+    expectedRejection : Text
+
+outboundRawAmountRows : [OutboundRawAmountRow]
+outboundRawAmountRows =
+  [ OutboundRawAmountRow "fractional raw amount" 100000000.5 "rawAmount must be a whole number"
+  , OutboundRawAmountRow "negative raw amount" (-100000000.0) "rawAmount must be positive"
+  , OutboundRawAmountRow "zero raw amount" 0.0 "rawAmount must be positive"
+  , OutboundRawAmountRow "2^64 units on the wire" 18446744073709551616.0 "above 2^64 - 1"
+  ]
+
+testOutboundRawAmountBoundsRejected : Script ()
+testOutboundRawAmountBoundsRejected = do
+  env <- redTeamSetup
+  admin <- allocateParty "AmountBoundsAdmin"
+  alice <- allocateParty "AmountBoundsAlice"
+  managerCid <- deployLockUnlock env admin
+  coinCid <- mintIssuerCoin env alice 184467440738.0
+  checkAttacksRejected
+    [ AttackCase row.label row.expectedRejection $
+        transferAttempt env alice managerCid ((outboundTransferOf 0 [coinCid]) with rawAmount = row.rawAmount)
+    | row <- outboundRawAmountRows ]
+  -- 2^64 - 1 units is the largest wire amount and locks.
+  transferAttempt env alice managerCid ((outboundTransferOf 0 [coinCid]) with rawAmount = 18446744073709551615.0)
+    >>= expectAccepted "2^64 - 1 units"
+
+-- | One unit of a 10-decimal token trims to zero at 8 wire decimals and aborts.
+testOutboundRawAmountThatTrimsToZeroIsRejected : Script ()
+testOutboundRawAmountThatTrimsToZeroIsRejected = do
+  env <- redTeamSetup
+  admin <- allocateParty "AmountTrimZeroAdmin"
+  alice <- allocateParty "AmountTrimZeroAlice"
+  managerCid <- deployTenDecimalLockUnlock env admin
+  coinCid <- mintIssuerCoin env alice 1.0
+  checkAttacksRejected
+    [ AttackCase "10^-10 of a 10-decimal token" "transfer amount is zero after trimming" $
+        transferAttempt env alice managerCid (outboundTransferOf 1 [coinCid]) ]

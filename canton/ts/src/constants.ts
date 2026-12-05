@@ -4,9 +4,9 @@ import type { CorePackageIds } from "@wormhole-foundation/sdk-canton";
 /** Package name of the NTT Daml package */
 export const NTT_PACKAGE_NAME = "ntt";
 
-/** Package id of the pinned ntt package 0.10.0 (on wormhole-core 0.13.0; governance replay tries) */
+/** Package id of the pinned ntt package 0.11.0 (on wormhole-core 0.14.0; NttManager.pendingAdmin) */
 export const NTT_PACKAGE_ID =
-  "561e2eb3f9493a13dc19b3c09688e93fbc2e80f4f0120e41797a9bd9adb2c430";
+  "613e71d04f9db7799e01ed66f7e032b70ce353ec75030c69db39501110896989";
 
 /** The pinned ntt package of a network: the current id, and a retiring one during an upgrade */
 export type NttPackageIds = CorePackageIds;
@@ -58,7 +58,7 @@ export const NTT_WIRE_DECIMALS_MAX = 8;
 /** Command id prefixes, shared with the ntt CLI so a retry across both is deduplicated */
 export const TRANSFER_COMMAND_ID_PREFIX = "ntt-private-send-";
 export const REDEEM_COMMAND_ID_PREFIX = "ntt-private-redeem-";
-/** Command id prefix of an AdminTransferProposal create (setOwner) */
+/** Command id prefix of a ProposeAdminTransfer exercise (setOwner) */
 export const PROPOSE_ADMIN_COMMAND_ID_PREFIX = "ntt-admin-propose-";
 
 /** Reads of the redeem flow for one command: the first, and one more after a stale LockedLedger */

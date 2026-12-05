@@ -1,6 +1,6 @@
 // Command ids of NTT transactions, derived from the intent, not from contract ids, so a rebuilt or retried
 // submission of the same transfer or redeem is deduplicated by the participant. Admin commands that exercise a
-// choice take the base SDK's content-derived id (it includes the manager contract id); the proposal create has
+// choice take the base SDK's content-derived id (it includes the manager contract id); ProposeAdminTransfer has
 // its own below. Formulas match the pre-SDK ntt CLI, so its retries deduplicate.
 import { encoding } from "@wormhole-foundation/sdk-base";
 import { keccak256 } from "@wormhole-foundation/sdk-definitions";
@@ -90,10 +90,9 @@ export function vaaDigest(vaaHash: Uint8Array): string {
 }
 
 /**
- * The command id of an AdminTransferProposal create: "ntt-admin-propose-" ‖ keccak256 of the proposal and the
- * manager contract it is made against. A create names no contract, so a content-only id would deduplicate a
- * second, legitimate proposal of the same pair (after the role went away and came back); the manager contract id
- * changes with every admin change, and a retry of one build keeps it.
+ * The command id of a ProposeAdminTransfer exercise: "ntt-admin-propose-" ‖ keccak256 of admin, newAdmin, manager
+ * address and the manager contract it exercises. The choice consumes that contract, so a retry of one build is
+ * deduplicated and a later proposal of the same pair (after a retract) gets a new id.
  */
 export function proposeAdminCommandId(fields: {
   admin: string;

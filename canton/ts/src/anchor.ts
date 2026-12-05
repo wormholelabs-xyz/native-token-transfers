@@ -33,13 +33,11 @@ import {
 } from "@wormhole-foundation/sdk-canton-core";
 import type { NttFlow, NttFlowName, NttManagerSummary } from "./flowSource.js";
 import type {
-  AdminTransferProposalView,
   LockedLedgerView,
   NttManagerView,
   NttTokenConfig,
 } from "./nttContracts.js";
 import {
-  ADMIN_TRANSFER_PROPOSAL_LAYOUT,
   FLOW_CORE_TEMPLATES,
   FLOW_ROLES,
   LOCKED_LEDGER_LAYOUT,
@@ -47,7 +45,6 @@ import {
   NTT_MANAGER_LAYOUT,
   NTT_TEMPLATES,
   TOKEN_CIP0056_TEMPLATES,
-  decodeAdminTransferProposal,
   decodeLockedLedger,
   decodeNttManager,
   decodeReplayNode,
@@ -657,45 +654,4 @@ export function flowReplayNodeRecordsDigest(
   } catch (err) {
     throw new NttAnchorError((err as Error).message);
   }
-}
-
-/**
- * Checks an AdminTransferProposal read from a participant's own ACS: the template, a pinned ntt
- * package, and its signatories (the proposing admin and guardianGovernance, one party when gg
- * proposes) in the blob envelope. Returns its fields, read from the blob.
- */
-export function checkAdminTransferProposal(
-  contract: DisclosedContract,
-  nttPackageIds: readonly string[]
-): AdminTransferProposalView {
-  requireTemplate(contract, NTT_TEMPLATES.AdminTransferProposal);
-  requirePackage(contract, nttPackageIds);
-  const envelope = envelopeOf(contract);
-  let proposal: AdminTransferProposalView;
-  try {
-    proposal = decodeAdminTransferProposal(
-      createArgumentToJson(
-        envelope.createArgument,
-        ADMIN_TRANSFER_PROPOSAL_LAYOUT
-      )
-    );
-  } catch (err) {
-    throw new NttAnchorError(
-      `AdminTransferProposal ${contract.contractId}: ${(err as Error).message}`
-    );
-  }
-  // One signatory when gg is the proposing admin.
-  const expectedSignatories = [
-    ...new Set([proposal.admin, proposal.guardianGovernance]),
-  ].sort();
-  if (
-    envelope.signatories.length !== expectedSignatories.length ||
-    envelope.signatories.some(
-      (signatory, index) => signatory !== expectedSignatories[index]
-    )
-  )
-    throw new NttAnchorError(
-      `the AdminTransferProposal ${contract.contractId} is not signed by exactly its admin ${proposal.admin} and guardianGovernance ${proposal.guardianGovernance}`
-    );
-  return proposal;
 }

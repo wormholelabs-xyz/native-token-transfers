@@ -25,11 +25,17 @@
 -- > NTT governance action 4 (SetPeerByGovernance): module(32) ‖ action(1)=4
 -- >   ‖ chain(2) ‖ managerAddress(32) ‖ configEpoch(8) ‖ peerChain(2)
 -- >   ‖ peerManagerAddress(32) ‖ peerTransceiverAddress(32) ‖ peerDecimals(1) — 142 bytes.
--- > Actions 1, 3 and 4 pin the manager's configEpoch at the same offset.
+-- > NTT governance action 5 (SetPausedByGovernance): module(32) ‖ action(1)=5 ‖ chain(2) ‖ managerAddress(32)
+-- >   ‖ configEpoch(8) ‖ newPaused(1) — 76 bytes. newPaused: 0 = unpause, 1 = pause; other values abort.
+-- > NTT governance action 6 (ProposeAdminTransferByGovernance): module(32) ‖ action(1)=6 ‖ chain(2)
+-- >   ‖ managerAddress(32) ‖ configEpoch(8) ‖ partyLength(2) ‖ newAdmin(partyLength) — 77 + partyLength bytes.
+-- >   newAdmin: the UTF-8 party id, 1..255 bytes.
+-- > Actions 1, 3, 4, 5 and 6 pin the manager's configEpoch at the same offset.
 --
 -- Decoders 'error' on a bad prefix, a short buffer, or trailing bytes.
 module Wormhole.Ntt.Payload where
 
+import DA.Text qualified as T
 import Splice.Api.Token.HoldingV1 (InstrumentId (..))
 
 import Wormhole.Core.Bytes
@@ -63,7 +69,7 @@ wormholeTransceiverPrefix = parseHexTextOrAbort "9945ff10"
 
 data NativeTokenTransfer = NativeTokenTransfer with
     decimals          : Int      -- trimmed-amount decimals, 0..8
-    amount            : Decimal  -- uint64 trimmed amount, an integer in 0 .. 2^64 - 1
+    amount            : WireAmountUint64
     sourceToken       : UniversalAddress
     recipientAddress  : UniversalAddress
     recipientChain    : Int      -- uint16: Wormhole chain id
@@ -74,15 +80,15 @@ encodeNativeTokenTransfer : NativeTokenTransfer -> HexBytes
 encodeNativeTokenTransfer transfer =
   nativeTokenTransferPrefix
     <> intToHexByte transfer.decimals
-    <> uint64DecimalToBytes transfer.amount
+    <> wireAmountUint64ToBytes transfer.amount
     <> hexBytesOf transfer.sourceToken
     <> hexBytesOf transfer.recipientAddress
     <> intToBytesN transfer.recipientChain 2
     <> (if transfer.additionalPayload == mempty then mempty else encodeLengthPrefixed transfer.additionalPayload)
 
--- | Big-endian 8 bytes of an integer 'Decimal' in @0 .. 2^64 - 1@; 'error' otherwise.
-uint64DecimalToBytes : Decimal -> HexBytes
-uint64DecimalToBytes amount
+-- | Big-endian 8 bytes of a wire amount.
+wireAmountUint64ToBytes : WireAmountUint64 -> HexBytes
+wireAmountUint64ToBytes wireAmount
   | amount < 0.0 || amount > maxUint64 = error ("ntt: wire amount " <> show amount <> " is not a uint64")
   | otherwise =
       -- amount / 2^32 is below the next integer by at least 2^-32, so truncate gives the high half.
@@ -91,6 +97,8 @@ uint64DecimalToBytes amount
       in if low < 0.0 || low >= twoToThe32 || intToDecimal (truncate low) /= low
            then error ("ntt: wire amount " <> show amount <> " is not an integer")
            else intToBytesN high 4 <> intToBytesN (truncate low) 4
+  where
+    amount = wireAmountUint64Decimal wireAmount
 
 -- | 'Either' form of 'decodeNativeTokenTransfer'. Wire decimals above
 -- 'maxTrimmedDecimals' abort: every reference manager trims to at most 8.
@@ -101,7 +109,7 @@ getNativeTokenTransfer = do
   if decimals > maxTrimmedDecimals
     then abort ("wire decimals above 8: " <> show decimals)
     else pure ()
-  amount <- getUint64AsDecimal
+  amount <- getWireAmountUint64
   sourceToken <- getBytes32As
   recipientAddress <- getBytes32As
   recipientChain <- getUint16
@@ -208,6 +216,22 @@ nttGovernanceRotateToCanonicalFactoryAction = 3
 nttGovernanceSetPeerAction : Int
 nttGovernanceSetPeerAction = 4
 
+-- | Quorum pauses or unpauses a gg-adminned manager; see 'Wormhole.Ntt.Manager.SetPausedByVaa'.
+nttGovernanceSetPausedAction : Int
+nttGovernanceSetPausedAction = 5
+
+-- | Quorum hands a gg-adminned manager's admin role to a party; see
+-- 'Wormhole.Ntt.Manager.ProposeAdminTransferByVaa'.
+nttGovernanceProposeAdminTransferAction : Int
+nttGovernanceProposeAdminTransferAction = 6
+
+-- | Byte-length bounds of the party id in a 'ProposeAdminTransferByGovernance' packet.
+minGovernancePartyIdBytes : Int
+minGovernancePartyIdBytes = 1
+
+maxGovernancePartyIdBytes : Int
+maxGovernancePartyIdBytes = 255
+
 -- | Who holds the admin role of a VAA-registered manager at creation. Manager
 -- address, namespace and fees bind to the registering admin either way.
 data RegistrationInitialAdmin
@@ -245,11 +269,23 @@ data NttGovernanceAction
       peerManagerAddress     : NttManagerAddress
       peerTransceiverAddress : EmitterAddress
       peerDecimals           : Int      -- uint8
+  | SetPausedByGovernance with
+      chain          : Int      -- uint16: Wormhole chain id
+      managerAddress : NttManagerAddress
+      configEpoch    : Int      -- uint64: the manager's configEpoch the quorum vetted
+      newPaused      : Bool     -- uint8: 0 or 1
+  | ProposeAdminTransferByGovernance with
+      chain          : Int      -- uint16: Wormhole chain id
+      managerAddress : NttManagerAddress
+      configEpoch    : Int      -- uint64: the manager's configEpoch the quorum vetted
+      newAdmin       : Party    -- uint16 length ‖ UTF-8 party id, 1..255 bytes
   deriving (Eq, Show)
 
 -- | Inverse of 'parseNttGovernance'. Sizes: @AcceptAdminToGovernance@ and
 -- @RotateToCanonicalFactory@ 75 bytes, @RegisterBurnMintManager@ 69,
--- @SetPeerByGovernance@ 142 (layouts in the module header and 'getNttGovernance').
+-- @SetPeerByGovernance@ 142, @SetPausedByGovernance@ 76,
+-- @ProposeAdminTransferByGovernance@ 77 plus the party id (layouts in the module
+-- header and 'getNttGovernance').
 encodeNttGovernance : NttGovernanceAction -> MessagePayload
 encodeNttGovernance action = parseHexBytesAsOrAbort (nttGovernancePacketBytes action)
 
@@ -284,6 +320,25 @@ nttGovernancePacketBytes = \case
       <> hexBytesOf peerManagerAddress
       <> hexBytesOf peerTransceiverAddress
       <> intToHexByte peerDecimals
+  SetPausedByGovernance chain managerAddress configEpoch newPaused ->
+    nttGovernanceModule
+      <> intToHexByte nttGovernanceSetPausedAction
+      <> intToBytesN chain 2
+      <> hexBytesOf managerAddress
+      <> intToBytesN configEpoch 8
+      <> intToHexByte (if newPaused then 1 else 0)
+  ProposeAdminTransferByGovernance chain managerAddress configEpoch newAdmin ->
+    let partyIdBytes = utf8Bytes (partyToText newAdmin)
+        partyIdByteCount = byteLength partyIdBytes
+    in if partyIdByteCount < minGovernancePartyIdBytes || partyIdByteCount > maxGovernancePartyIdBytes
+         then error ("ntt governance: new admin party id length " <> show partyIdByteCount <> " outside 1..255")
+         else nttGovernanceModule
+           <> intToHexByte nttGovernanceProposeAdminTransferAction
+           <> intToBytesN chain 2
+           <> hexBytesOf managerAddress
+           <> intToBytesN configEpoch 8
+           <> intToBytesN partyIdByteCount 2
+           <> partyIdBytes
 
 -- | 'Either' form of 'parseNttGovernance'. Trailing bytes fail 'runGet''s end check.
 getNttGovernance : Get NttGovernanceAction
@@ -322,7 +377,40 @@ getNttGovernance = do
           pure SetPeerByGovernance with
             chain, managerAddress, configEpoch, peerChain
             peerManagerAddress, peerTransceiverAddress, peerDecimals
+        5 -> do
+          managerAddress <- getBytes32As
+          configEpoch <- getUint64
+          newPausedByte <- getUint8
+          newPaused <- case newPausedByte of
+            0 -> pure False
+            1 -> pure True
+            _ -> abort ("unsupported new paused flag " <> show newPausedByte)
+          pure SetPausedByGovernance with chain, managerAddress, configEpoch, newPaused
+        6 -> do
+          managerAddress <- getBytes32As
+          configEpoch <- getUint64
+          partyIdByteCount <- getUint16
+          if partyIdByteCount < minGovernancePartyIdBytes || partyIdByteCount > maxGovernancePartyIdBytes
+            then abort ("new admin party id length " <> show partyIdByteCount <> " outside 1..255")
+            else pure ()
+          partyIdBytes <- getBytes partyIdByteCount
+          newAdmin <- either abort pure (parseAsciiPartyId partyIdBytes)
+          pure ProposeAdminTransferByGovernance with chain, managerAddress, configEpoch, newAdmin
         _ -> abort ("unsupported action " <> show actionId)
+
+-- | The party whose UTF-8 id is @partyIdBytes@. Canton party ids are ASCII, so
+-- each byte is one code point; a byte at or above 0x80 is rejected. The id
+-- must re-encode to exactly @partyIdBytes@.
+parseAsciiPartyId : HexBytes -> Either Text Party
+parseAsciiPartyId partyIdBytes = do
+  let codePoints = map (\offset -> bytesToInt (sliceBytes offset 1 partyIdBytes)) [0 .. byteLength partyIdBytes - 1]
+  if all (< 128) codePoints then pure () else Left "new admin is not a party id: a byte is not ASCII"
+  newAdmin <- case partyFromText (T.fromCodePoints codePoints) of
+    Some party -> Right party
+    None -> Left "new admin is not a party id"
+  if utf8Bytes (partyToText newAdmin) == partyIdBytes
+    then Right newAdmin
+    else Left "new admin is not a party id: it does not re-encode to the packet bytes"
 
 -- | Parse an NTT governance packet; 'error' on wrong module, unknown action or
 -- malformed input. Callers run after signature verification, so a failure is a

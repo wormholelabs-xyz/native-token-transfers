@@ -928,8 +928,13 @@ else
       await signerOf(owned.admin).signAndSend(propose);
       // Proposing changes nothing yet.
       expect((await asOther.getOwner()).toString()).toBe(owned.admin);
+      // One transfer is pending at a time.
+      await expect(
+        collect(asOwner.setOwner(new CantonAddress(setup.user) as never))
+      ).rejects.toThrow(/is pending; retract it first/);
+      await sleep(FLOW_CACHE_MS);
 
-      // Only the named party sees the proposal, and it must name the committed factory.
+      // Only the pendingAdmin accepts, and it must name the committed factory.
       await expect(
         collect(
           asOther.acceptOwnership(
@@ -937,7 +942,7 @@ else
             factory
           )
         )
-      ).rejects.toThrow(/sees no AdminTransferProposal/);
+      ).rejects.toThrow(/pendingAdmin of NttManager .* is .*, not /);
       const wrongFactory = `00${"ab".repeat(32)}`;
       await expect(
         collect(
@@ -955,7 +960,6 @@ else
         )
       );
       named["acceptEnvelope"] = accept[0]!.transaction;
-      named["acceptAcs"] = lastRecorded("/v2/state/active-contracts")?.body;
       named["acceptFlow"] = lastRecorded("/v1/flows/transfer");
       named["acceptManagers"] = lastRecorded("/v1/managers")?.body;
       await signerOf(setup.other).signAndSend(accept);
@@ -966,7 +970,13 @@ else
         /sees no active NttManager/
       );
 
-      // And back: the new admin proposes, the first one accepts.
+      // And back: the new admin proposes, retracts and proposes again; the first one accepts.
+      await signerOf(setup.other).signAndSend(
+        await collect(asOther.setOwner(new CantonAddress(owned.admin) as never))
+      );
+      await signerOf(setup.other).signAndSend(
+        await collect(asOther.retractAdminTransfer())
+      );
       await signerOf(setup.other).signAndSend(
         await collect(asOther.setOwner(new CantonAddress(owned.admin) as never))
       );

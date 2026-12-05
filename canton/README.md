@@ -78,6 +78,36 @@ One version number identifies one build. Do not use a version number again
 for a different build. Participants use the package name and version to put
 the upgrades of a package in order.
 
+### Version 0.11.0 is not upgrade-compatible
+
+Version 0.11.0 builds against core 0.14.0 (`019a56e7...`, SDK 3.7.3) and has
+the package id
+`613e71d04f9db7799e01ed66f7e032b70ce353ec75030c69db39501110896989`.
+`wormhole-genesis` 0.7.0 builds against `ntt` 0.11.0 and core 0.14.0. It has
+the package id
+`cf884c295af367d820d23935e57d5a8472553f170a278ad645f60b608b72d98d`.
+
+Version 0.11.0 changes these values:
+
+- Core 0.14.0 adds `RetireEmitter`. Core 0.14.0 is not upgrade-compatible
+  with core 0.13.0.
+
+- Version 0.11.0 has no `AdminTransferProposal`. `NttManager` has the field
+  `pendingAdmin : Optional Party`. `ProposeAdminTransfer` is consuming and
+  sets it. `AcceptAdminTransfer` (on `NttManager`, controller `newAdmin`),
+  `AcceptAdminTransferByVaa` and `RetractAdminTransfer` clear it. Each change
+  that increases `configEpoch` also clears it. One manager has one pending
+  transfer or none.
+- `SetPaused` increases `configEpoch`. `SetPausedByVaa` pauses or unpauses a
+  gg-adminned deployment with NTT governance action 5.
+- `ProposeAdminTransferByVaa` hands the admin role of a gg-adminned deployment
+  to a party with NTT governance action 6.
+- `Transfer.rawAmount` is a whole-number `Decimal`, not an `Int`.
+- `NativeTokenTransfer.amount` has the type `WireAmountUint64`: a whole number
+  from 0 to 2^64 - 1.
+- A lock or a top-up at a ledger balance of 0 replaces the tracked custody
+  holdings with the received holdings.
+
 ### Version 0.10.0 is not upgrade-compatible
 
 Version 0.10.0 builds against core 0.13.0 (`2b142817...`, SDK 3.7.3) and has
@@ -476,8 +506,8 @@ it accepts a `FirstGenesis`.
 Three parties sign every `NttManager`, and each signature has one job:
 
 - `admin` is the operational role: it maintains the peer table and rotates
-  the committed factory. It is transferable (`TransferAdmin`, usually via the
-  propose-accept `AdminTransferProposal`); handing it to `gg` is the guardian
+  the committed factory. It is transferable (`TransferAdmin`, usually via
+  propose-accept with `pendingAdmin`); handing it to `gg` is the guardian
   quorum's custody opt-in.
 - `guardianGovernance` (`gg`) is the guardians' k-of-n threshold party, the
   same party that anchors the core and receives message fees. It administers
@@ -610,7 +640,7 @@ The same registry cannot do these things:
   `gg`.
 - Mint a `gg`-administered instrument through the canonical `CoinFactory`.
 - Change a manager: `SetPeer`, `SetFactory`, `SetPaused`, and `TransferAdmin`
-  need the admin, which is `gg`.
+  need the admin, which is `gg`. The ByVaa choices need a guardian-signed VAA.
 - Change a `LockedLedger` outside a manager choice. Its choices need `gg`,
   and the `token-cip0056` package does not reference `LockedLedger`.
 - Make `nttCustody` the admin of a deployment.
@@ -900,7 +930,8 @@ peerDecimals(1)`. It runs the same check ladder as
 
 `configEpoch` has the same position as in actions 1 and 3. It must equal the
 current `configEpoch` of the manager. Each `SetPeer`, `SetFactory`,
-`SetFactoryByVaa` and `TransferAdmin` increases it by 1. Thus a withheld or
+`SetFactoryByVaa`, `TransferAdmin`, `SetPaused`, `SetPausedByVaa` and
+`ProposeAdminTransferByVaa` increases it by 1. Thus a withheld or
 superseded VAA never reinstates a peer that a later edit replaced, and a VAA
 from an earlier admin tenure stays invalid.
 
@@ -1041,11 +1072,11 @@ owns the reserve outright. Users trust it as they trust a custodial bridge.
 Wallets must show who the admin is.
 
 `TransferAdmin` hands over the role, normally as propose-accept. The current
-admin exercises `ProposeAdminTransfer`. The manager creates the standing
-`AdminTransferProposal` with its current `configEpoch`, and `gg` signs it from
-the manager. Each peer, factory or admin change increases `configEpoch`. Then
-the proposal is stale. The new admin accepts at its own pace and names the
-committed factory that it vetted. The ledger balance
+admin exercises `ProposeAdminTransfer`, which sets `pendingAdmin` on the
+manager. One transfer is pending at a time. The admin retracts it with
+`RetractAdminTransfer`. Each change that increases `configEpoch` clears it.
+The pending admin observes the manager. It accepts at its own pace with
+`AcceptAdminTransfer` and names the committed factory that it vetted. The ledger balance
 moves from the tracked custody holdings to the new `reserveCustodian`. The
 rest stays with the old custodian. The registry must take exactly the balance
 from the old custodian. It must deliver exactly the balance to the new
@@ -1077,9 +1108,9 @@ plain admin succession between ordinary parties. It also lets `gg` hand the
 role back.
 
 **Governance runs by VAA, not live signature.** The admin handoff above needs
-no live `gg` signature. Any permissionless relayer submits a guardian-signed
-`AcceptAdminToGovernance` VAA against the standing `AdminTransferProposal` of
-the current admin (`NttManager.AcceptAdminTransferByVaa`). The authority of
+no live `gg` signature. The current admin sets `pendingAdmin` to `gg`. Then
+any permissionless relayer submits a guardian-signed `AcceptAdminToGovernance`
+VAA (`NttManager.AcceptAdminTransferByVaa`). The authority of
 `gg` comes from the signatories of the manager. It is not live.
 
 The same pattern covers the two other points where a gg-minted deployment
@@ -1114,6 +1145,37 @@ registering admin.
 
 With 0, the deployment is admin-trust until a handoff. The registering admin
 controls `SetPeer`, whoever authorized the registration.
+
+A gg-adminned deployment has two more governance actions. Each requires
+`admin == guardianGovernance`, the current `configEpoch` and any relayer:
+
+- `SetPausedByVaa` takes action 5, a 76-byte packet:
+  `module(32) ‖ action(1)=5 ‖ chain(2) ‖ managerAddress(32) ‖ configEpoch(8) ‖
+newPaused(1)`. `newPaused` is 0 (unpause) or 1 (pause). Other values abort.
+- `ProposeAdminTransferByVaa` takes action 6:
+  `module(32) ‖ action(1)=6 ‖ chain(2) ‖ managerAddress(32) ‖ configEpoch(8) ‖
+partyLength(2) ‖ newAdmin(partyLength)`. `newAdmin` is the UTF-8 party id,
+  from 1 to 255 bytes. The packet has exactly 77 + `partyLength` bytes. The
+  choice sets `pendingAdmin` to `newAdmin`. `newAdmin` is not `gg` and not
+  `nttCustody`. No other transfer is pending.
+
+**Operator rule: keep the transceiver `Emitter` of a live manager.** Do not
+retire a transceiver Emitter while its NttManager is live. The manager can then
+never publish again, and the disclosure flows fail.
+
+**Operator rule: re-sign a standby pause VAA after each epoch change.** A
+signed pause VAA pins one `configEpoch`. Each change that increases
+`configEpoch` makes it stale. Sign a new standby pause VAA after each change.
+
+**Operator rule: hand a gg-adminned deployment back by VAA.**
+
+1. Read the current `configEpoch` of the manager.
+2. Sign a `ProposeAdminTransferByGovernance` VAA (action 6) that names the new
+   admin and that `configEpoch`.
+3. Relay the VAA with `ProposeAdminTransferByVaa`.
+4. Tell the new admin to exercise `AcceptAdminTransfer`. For lock/unlock, the
+   new admin supplies its `TransferPreapproval` in `extraArgs`. The ledger
+   balance moves from `nttCustody` to the new admin.
 
 **Operator rule: sign a peer VAA after the registration.** The quorum signs a
 `SetPeerByGovernance` VAA that names a `managerAddress` only after the
@@ -1179,6 +1241,9 @@ this deployment received (`custodyHoldingCids`, at most 8):
   ones.
 - `AdoptCustodyHoldings` (custodial admin only, refused while `gg` is admin)
   adds holdings that the custodian already owns.
+- At a ledger balance of 0, a lock or a top-up does not merge. The received
+  holdings replace the tracked list. The holdings tracked before stay with the
+  custodian, untracked.
 
 Every merge self-transfer must leave no sender change. Each lock and donation
 first checks that the sender owns its input holdings.

@@ -61,6 +61,7 @@ import Token.CIP0056.Coin (Coin(..))
 import Token.CIP0056.CoinFactory
 import Wormhole.Ntt.Amount
 import Wormhole.Ntt.Bytes
+import Wormhole.Ntt.Get (wireAmountUint64Decimal, wireAmountUint64FromDecimal)
 import Wormhole.Ntt.Payload
 import Wormhole.Ntt.Deposit
 import Wormhole.Ntt.Ledger
@@ -299,7 +300,7 @@ testNttCodec : Script ()
 testNttCodec = do
   let ntt = NativeTokenTransfer with
         decimals = 8
-        amount = 1000000.0
+        amount = wireAmountUint64FromDecimal 1000000.0
         sourceToken = bytes32FromTail "dd"
         recipientAddress = bytes32FromTail "ee"
         recipientChain = 72
@@ -319,15 +320,15 @@ testNttCodec = do
         transceiverPayload = mempty
   decodeWormholeTransceiverMessage (encodeWormholeTransceiverMessage transceiverMessage) === transceiverMessage
 
-  let trimmedAmount = trimToWireDecimals 1234567890123456789 18
+  let trimmedAmount = trimToWireDecimals 1234567890123456789.0 18
   trimmedAmount.decimals === 8
-  trimmedAmount.amount === 123456789
-  untrimToDecimals trimmedAmount 18 === 1234567890000000000
+  wireAmountUint64Decimal trimmedAmount.amount === 123456789.0
+  untrimToDecimals trimmedAmount 18 === 1234567890000000000.0
 
   -- Inbound conversion: exact at matching decimals, truncating below them.
-  untrimToDecimal 1000000.0 8 8 === 0.01
-  untrimToDecimal 123.0 8 6 === 0.000001
-  untrimToDecimal 99.0 8 6 === 0.0
+  untrimToDecimal (wireAmountUint64FromDecimal 1000000.0) 8 8 === 0.01
+  untrimToDecimal (wireAmountUint64FromDecimal 123.0) 8 6 === 0.000001
+  untrimToDecimal (wireAmountUint64FromDecimal 99.0) 8 6 === 0.0
   pure ()
 
 -- | Pins the party-address formula against fixed text; the CLI's
@@ -607,7 +608,7 @@ testTransceiverIsDeploymentBound = do
       ledgerCid = dA.ledgerCid
       recipientChain = 2
       recipientAddress = bytes32FromTail "ee"
-      rawAmount = 1000000
+      rawAmount = 1000000.0
       nonce = 0
       consistencyLevel = 0
       inputHoldingCids = [holdingCid]
@@ -1441,7 +1442,7 @@ outboundTransferCommand user d csId holdings =
     ledgerCid = d.ledgerCid
     recipientChain = 2
     recipientAddress = bytes32FromTail "ee"
-    rawAmount = 1000000
+    rawAmount = 1000000.0
     nonce = 0
     consistencyLevel = 0
     inputHoldingCids = holdings
@@ -1491,7 +1492,7 @@ testTransferLockAccounting = do
       ledgerCid = Some ledgerCid
       recipientChain = 2
       recipientAddress = bytes32FromTail "ee"
-      rawAmount = 500000
+      rawAmount = 500000.0
       nonce = 1
       consistencyLevel = 0
       inputHoldingCids = [holdingCid2]
@@ -1553,13 +1554,13 @@ testTransferTrimsToPeerDecimals = do
 
   -- 0.00158434 at 8 decimals cannot be represented at 3 decimals: rejected.
   dustHolding <- createMockHolding gg alice d.instrumentId 0.00158434
-  res <- trySubmitWithDiscs alice discs' do sendTo 5 158434 dustHolding
+  res <- trySubmitWithDiscs alice discs' do sendTo 5 158434.0 dustHolding
   expectAbort "dust the peer cannot represent" res
 
   -- 0.001 is representable at 3 decimals: locked, and the ledger is credited
   -- by exactly that amount.
   roundHolding <- createMockHolding gg alice d.instrumentId 0.001
-  _ <- submitWithDiscs alice discs' do sendTo 5 100000 roundHolding
+  _ <- submitWithDiscs alice discs' do sendTo 5 100000.0 roundHolding
   [(_, ledger)] <- query @LockedLedger gg
   ledger.balance === 0.001
 
@@ -1688,9 +1689,9 @@ testAdoptCustodyHoldingsAcceptsGenuineHolding = do
   ledger.custodyHoldingCids === [holdingCid]
 
 -- | The forged-holding check on 'Transfer''s lock path: a tracked list at its
--- bound, poisoned with forged holdings (planted via 'SetCustodyHoldings' as gg,
--- standing in for a registry-side reorganization), merges with a fresh deposit
--- through 'sumCustodyHoldings', which refuses the forgeries.
+-- bound, poisoned with forged holdings at a positive balance (planted via
+-- 'Credit' as gg, standing in for a registry-side reorganization), merges with a
+-- fresh deposit through 'sumCustodyHoldings', which refuses the forgeries.
 testTransferLockRejectsForgedCustodyPot : Script ()
 testTransferLockRejectsForgedCustodyPot = do
   (gg, csId) <- nttSetup
@@ -1698,10 +1699,10 @@ testTransferLockRejectsForgedCustodyPot = do
   (d, _) <- sendScaffold gg alice LockUnlock csId
   fakePotCids <- forA [1 .. maxTrackedCustodyHoldings] \_ -> toInterfaceContractId @Holding <$> submit alice do
     createCmd ForgedHolding with owner = alice, instrument = d.instrumentId, amount = 1.0
-  -- 'SetCustodyHoldings' recreates the ledger; re-query every disclosure, since
-  -- the original 'discs' would disclose an archived ledger cid.
+  -- 'Credit' recreates the ledger; re-query every disclosure, since the
+  -- original 'discs' would disclose an archived ledger cid.
   poisonedLedgerCid <- submit (actAs gg) do
-    exerciseCmd (fromSome d.ledgerCid) SetCustodyHoldings with newCustodyHoldingCids = fakePotCids
+    exerciseCmd (fromSome d.ledgerCid) Credit with amount = 1.0, newCustodyHoldingCids = fakePotCids
   csDisc <- fromSome <$> queryDisclosure gg csId
   emitterDisc <- fromSome <$> queryDisclosure gg d.emitterCid
   ledgerDisc <- fromSome <$> queryDisclosure gg poisonedLedgerCid
@@ -1715,7 +1716,7 @@ testTransferLockRejectsForgedCustodyPot = do
       ledgerCid = Some poisonedLedgerCid
       recipientChain = 2
       recipientAddress = bytes32FromTail "ee"
-      rawAmount = 1000000
+      rawAmount = 1000000.0
       nonce = 0
       consistencyLevel = 0
       inputHoldingCids = [depositCid]
@@ -1747,7 +1748,7 @@ testLockPendingSettlementRejected = do
       ledgerCid = d.ledgerCid
       recipientChain = 2
       recipientAddress = bytes32FromTail "ee"
-      rawAmount = 1000000
+      rawAmount = 1000000.0
       nonce = 0
       consistencyLevel = 0
       inputHoldingCids = [holdingCid]
@@ -1886,7 +1887,7 @@ testTransferAdminToGg = do
       ledgerCid = Some ledgerCid
       recipientChain = 2
       recipientAddress = bytes32FromTail "ee"
-      rawAmount = 500000
+      rawAmount = 500000.0
       nonce = 1
       consistencyLevel = 0
       inputHoldingCids = [holdingCid2]
@@ -2160,54 +2161,50 @@ testGgAdminnedOps = do
       feeAllocation = None
   pure ()
 
--- | The propose-accept handoff: the current admin leaves a standing
--- 'AdminTransferProposal'; the new admin accepts it alone, later. A retracted
--- proposal cannot be accepted, and a proposal goes stale if the role changed
--- hands after it was made.
+-- | The propose-accept handoff: the current admin records a pending admin on the
+-- manager; the new admin accepts it alone, later. A retracted transfer cannot be
+-- accepted, and a second proposal is refused while one is pending.
 testTransferAdminProposeAccept : Script ()
 testTransferAdminProposeAccept = do
   (gg, csId) <- nttSetup
   alice <- allocateParty "ProposeAlice"
+  bob <- allocateParty "ProposeBob"
   (d, discs) <- sendScaffold gg alice LockUnlock csId
   holdingCid <- createMockHolding gg alice d.instrumentId 0.01
   _ <- submitWithDiscs alice discs do outboundTransferCommand alice d csId [holdingCid]
   [(lcid, _)] <- query @LockedLedger gg
-  Some mgr <- queryContractId gg d.managerCid
 
-  -- A retracted offer is gone.
-  retracted <- submit alice do exerciseCmd d.managerCid ProposeAdminTransfer with newAdmin = gg
-  submit alice do exerciseCmd retracted RetractAdminTransfer
-  submitMustFail gg do
-    exerciseCmd retracted AcceptAdminTransfer with
-      managerCid = d.managerCid
+  -- A retracted transfer is gone.
+  proposedCid <- submit alice do exerciseCmd d.managerCid ProposeAdminTransfer with newAdmin = gg
+  retractedCid <- submit alice do exerciseCmd proposedCid RetractAdminTransfer
+  Some retracted <- queryContractId gg retractedCid
+  retracted.pendingAdmin === None
+  res <- trySubmit gg do
+    exerciseCmd retractedCid AcceptAdminTransfer with
+      newAdmin = gg
       ledgerCid = Some lcid
       vettedFactory = d.factory
       extraArgs = emptyExtraArgs
+  expectAbort "no pending admin transfer to the accepting party" res
 
-  -- A standing offer, accepted by gg alone: the pot moves to nttCustody. A
-  -- second offer of the same tenure goes stale with the accept.
-  propCid <- submit alice do exerciseCmd d.managerCid ProposeAdminTransfer with newAdmin = gg
-  stale <- submit alice do exerciseCmd d.managerCid ProposeAdminTransfer with newAdmin = gg
+  -- A pending transfer to gg: a second proposal is refused, gg accepts alone, and
+  -- the pot moves to nttCustody.
+  pendingCid <- submit alice do exerciseCmd retractedCid ProposeAdminTransfer with newAdmin = gg
+  res <- trySubmit alice do exerciseCmd pendingCid ProposeAdminTransfer with newAdmin = bob
+  expectAbort "an admin transfer is already pending" res
   (managerCid, _) <- submit gg do
-    exerciseCmd propCid AcceptAdminTransfer with
-      managerCid = d.managerCid
+    exerciseCmd pendingCid AcceptAdminTransfer with
+      newAdmin = gg
       ledgerCid = Some lcid
       vettedFactory = d.factory
       extraArgs = emptyExtraArgs
+  Some accepted <- queryContractId gg managerCid
+  accepted.admin === gg
+  accepted.pendingAdmin === None
   quorumCustody <- nttCustodyOf gg >>= cip56HoldingsOwnedBy gg
   case quorumCustody of
     [(_, h)] -> h.amount === 0.01
     _ -> abort ("expected the pot with nttCustody, got: " <> show quorumCustody)
-
-  -- The stale offer by the old admin no longer applies: alice is not the
-  -- deployment's current admin anymore.
-  res <- trySubmit gg do
-    exerciseCmd stale AcceptAdminTransfer with
-      managerCid = managerCid
-      ledgerCid = None
-      vettedFactory = d.factory
-      extraArgs = emptyExtraArgs
-  expectAbort "not by the deployment's current admin" res
 
 -- | A lock/unlock transfer without the deployment's ledger cid is rejected;
 -- so is a zero amount.
@@ -2230,7 +2227,7 @@ testTransferArgumentChecks = do
       ledgerCid = d.ledgerCid
       recipientChain = 2
       recipientAddress = bytes32FromTail "ee"
-      rawAmount = 0
+      rawAmount = 0.0
       nonce = 0
       consistencyLevel = 0
       inputHoldingCids = [holdingCid]
@@ -2238,7 +2235,7 @@ testTransferArgumentChecks = do
       extraArgs = emptyExtraArgs
       expectedManagerAddress = d.managerAddress
       expectedRecipientManagerAddress = bytes32FromTail "bb"
-  expectAbort "zero after trimming" res
+  expectAbort "rawAmount must be positive" res
 
 -- | 'Transfer' aborts unless @expectedManagerAddress@ is this manager's address.
 -- The caller trusts bob's deployment but is handed alice's manager (a wrong or
@@ -2427,7 +2424,7 @@ testNttSend = do
         ledgerCid = d'.ledgerCid
         recipientChain = 2
         recipientAddress = bytes32FromTail "ee"
-        rawAmount = 1000000
+        rawAmount = 1000000.0
         nonce = 7
         consistencyLevel = 0
         inputHoldingCids = [holdingCid]
@@ -2525,7 +2522,7 @@ testNttTransferByDifferentUser = do
       ledgerCid = d'.ledgerCid
       recipientChain = 2
       recipientAddress = bytes32FromTail "ee"
-      rawAmount = 1000000
+      rawAmount = 1000000.0
       nonce = 1
       consistencyLevel = 0
       inputHoldingCids = [holdingCid]
@@ -2579,7 +2576,7 @@ testNttTransferRequiresUserAuthority = do
         ledgerCid = d.ledgerCid
         recipientChain = 2
         recipientAddress = bytes32FromTail "ee"
-        rawAmount = 1000000
+        rawAmount = 1000000.0
         nonce = 1
         consistencyLevel = 0
         inputHoldingCids = []
@@ -2662,6 +2659,7 @@ setupFixedManagerOn gg admin config chainId csId = do
       factory
       paused = False
       configEpoch = 0
+      pendingAdmin = None
   ledgerCid <- case config of
     LockUnlock -> Some <$> submit (actAs admin <> actAs gg) do
       createCmd LockedLedger with
@@ -2952,8 +2950,8 @@ integrationNttReceiveMatch input = do
 --
 -- gg's opt-in into a manager's admin role runs without any live gg
 -- signature: guardians sign an "accept admin of manager X to gg" VAA
--- off-chain, and any permissionless relayer submits it against the current
--- admin's standing 'AdminTransferProposal'.
+-- off-chain, and any permissionless relayer submits it against the manager's
+-- pending admin transfer to gg.
 --
 -- Fixtures are generated by `go run ./cmd/vaagen`, signed by the devnet
 -- guardian key (set 0), for canton chain 72, managerAddress 0x00..aa
@@ -2968,11 +2966,9 @@ acceptAdminHappyVAA = parseHexTextOrAbort "010000000001009391f78297b7bd3fd25a526
 acceptAdminWrongModuleVAA : EncodedVaa
 acceptAdminWrongModuleVAA = parseHexTextOrAbort "010000000001006502d6d60ebb2c2452a430ac4510f0a5d13ad25a27a30fc54e062f9c9c88efaf3ef37c4db3b82a602cdbbfc95e663b4de642a28e5181c37434497287a3bede56006553f100000000000001000000000000000000000000000000000000000000000000000000000000000400000000000000020000000000000000000000000000000000000000000000000000000000436f726501004800000000000000000000000000000000000000000000000000000000000000aa0000000000000000"
 
--- | Action byte 9: unassigned on both NTT governance lineages (this branch uses
--- 1 AcceptAdminToGovernance and 4 SetPeerByGovernance; the sibling
--- ntt-token-factory/ntt-governance-vaa lineage uses 1, 2 RegisterBurnMintManager
--- and 3 RotateToCanonicalFactory). Any assigned id would let the fixture parse
--- and silently stop testing the unsupported-action path.
+-- | Action byte 9: unassigned (ids 1 to 6 are assigned in 'Wormhole.Ntt.Payload').
+-- Any assigned id would let the fixture parse and silently stop testing the
+-- unsupported-action path.
 acceptAdminWrongActionVAA : EncodedVaa
 acceptAdminWrongActionVAA = parseHexTextOrAbort "010000000001004069f5c53af32a7e95f4e40ea9cddf48174b94cb8b3a2bfe58f3d9731544e05d62cfa08777f794fc2a2dd3338af225a9025be44c6da0cfa62cab7e361b90b539016553f100000000000001000000000000000000000000000000000000000000000000000000000000000400000000000000030000000000000000000000000000000000000000000000000000000000004e747409004800000000000000000000000000000000000000000000000000000000000000aa0000000000000000"
 
@@ -3007,41 +3003,37 @@ testNttGovernancePayloadCodec = do
 
 -- | Shared fixture for every accept-admin-by-VAA test below: a
 -- 'setupFixedManager' deployment (fixed 0x00..aa address, matching the VAA
--- fixtures above) plus a standing 'AdminTransferProposal' offering the admin
--- role to gg.
+-- fixtures above) with a pending admin transfer to gg.
 data AcceptAdminFixture = AcceptAdminFixture with
-    managerCid    : ContractId NttManager
-    factory   : NttFactory
-    ledgerCid : Optional (ContractId LockedLedger)
-    propCid   : ContractId AdminTransferProposal
-    namespace : Text
+    managerCid : ContractId NttManager
+    factory    : NttFactory
+    ledgerCid  : Optional (ContractId LockedLedger)
+    namespace  : Text
   deriving (Eq, Show)
 
 acceptAdminFixture : Party -> Party -> NttTokenConfig -> ContractId CoreState -> Script AcceptAdminFixture
 acceptAdminFixture gg admin config csId = do
-  (managerCid, factory, ledgerCid) <- setupFixedManager gg admin config csId
-  Some mgr <- queryContractId gg managerCid
-  propCid <- submit admin do exerciseCmd managerCid ProposeAdminTransfer with newAdmin = gg
-  pure AcceptAdminFixture with managerCid, factory, ledgerCid, propCid, namespace = mgr.namespace
+  (registeredCid, factory, ledgerCid) <- setupFixedManager gg admin config csId
+  Some mgr <- queryContractId gg registeredCid
+  managerCid <- submit admin do exerciseCmd registeredCid ProposeAdminTransfer with newAdmin = gg
+  pure AcceptAdminFixture with managerCid, factory, ledgerCid, namespace = mgr.namespace
 
 -- | Disclosures a stakeholder-less @executor@ needs to relay
--- 'AcceptAdminTransferByVaa': manager, core state, covering replay node, and
--- the standing proposal (queried as @admin@, its signatory), plus the
--- ledger for lock/unlock.
+-- 'AcceptAdminTransferByVaa': manager, core state and covering replay node,
+-- plus the ledger for lock/unlock.
 acceptAdminDiscs
-  : Party -> Party -> ContractId CoreState -> AcceptAdminFixture -> VaaDigest
+  : Party -> ContractId CoreState -> AcceptAdminFixture -> VaaDigest
   -> Script (ContractId ReplayNode, [Disclosure])
-acceptAdminDiscs gg admin csId fx digest = do
+acceptAdminDiscs gg csId fx digest = do
   dMgr <- fromSome <$> queryDisclosure gg fx.managerCid
   dCs <- fromSome <$> queryDisclosure gg csId
   (nodeCid, dNode) <- coveringDisclosure gg gg fx.namespace digest
-  dProp <- fromSome <$> queryDisclosure admin fx.propCid
   ledgerDiscs <- case fx.ledgerCid of
     Some lcid -> do
       d <- fromSome <$> queryDisclosure gg lcid
       pure [d]
     None -> pure []
-  pure (nodeCid, [dMgr, dCs, dNode, dProp] <> ledgerDiscs)
+  pure (nodeCid, [dMgr, dCs, dNode] <> ledgerDiscs)
 
 -- | The 'AcceptAdminTransferByVaa' exercise command against an
 -- 'AcceptAdminFixture'.
@@ -3051,7 +3043,6 @@ acceptAdminByVaaCmd
 acceptAdminByVaaCmd executor fx csId nodeCid vaaBytes =
   exerciseCmd fx.managerCid AcceptAdminTransferByVaa with
     executor
-    proposalCid = fx.propCid
     coreStateCid = csId
     replayNodeCid = nodeCid
     vaaBytes
@@ -3067,16 +3058,15 @@ testAcceptAdminByVaaHappyPath = do
   admin <- allocateParty "AcceptHappyAdmin"
   relayer <- allocateParty "AcceptHappyRelayer"
   fx <- acceptAdminFixture gg admin BurnMint csId
-  (nodeCid, discs) <- acceptAdminDiscs gg admin csId fx (parseVAA acceptAdminHappyVAA).hash
+  (nodeCid, discs) <- acceptAdminDiscs gg csId fx (parseVAA acceptAdminHappyVAA).hash
 
   (managerCid', ledgerCid') <- submitWithDiscs relayer discs do
     acceptAdminByVaaCmd relayer fx csId nodeCid acceptAdminHappyVAA
 
   Some mgr <- queryContractId gg managerCid'
   mgr.admin === gg
+  mgr.pendingAdmin === None
   ledgerCid' === None
-  props <- query @AdminTransferProposal admin
-  props === []
 
 -- | LockUnlock variant: 'TransferAdmin' unconditionally recreates the
 -- 'LockedLedger' under a fresh cid to hand observership to the new admin,
@@ -3088,7 +3078,7 @@ testAcceptAdminByVaaLockUnlock = do
   relayer <- allocateParty "AcceptLockRelayer"
   fx <- acceptAdminFixture gg admin LockUnlock csId
   let lcid = fromSome fx.ledgerCid
-  (nodeCid, discs) <- acceptAdminDiscs gg admin csId fx (parseVAA acceptAdminHappyVAA).hash
+  (nodeCid, discs) <- acceptAdminDiscs gg csId fx (parseVAA acceptAdminHappyVAA).hash
 
   (managerCid', ledgerCid') <- submitWithDiscs relayer discs do
     acceptAdminByVaaCmd relayer fx csId nodeCid acceptAdminHappyVAA
@@ -3102,27 +3092,6 @@ testAcceptAdminByVaaLockUnlock = do
   ledger.admin === gg
   ledger.balance === 0.0
 
--- | Config/admin operations like 'AcceptAdminTransferByVaa' must succeed
--- while paused (only 'Transfer'/'Release'/'Mint' are blocked); the VAA-gated
--- path must not be more restrictive than the plain propose/accept path it
--- wraps.
-testAcceptAdminByVaaWorksWhilePaused : Script ()
-testAcceptAdminByVaaWorksWhilePaused = do
-  (gg, csId) <- nttSetup
-  admin <- allocateParty "AcceptPausedAdmin"
-  relayer <- allocateParty "AcceptPausedRelayer"
-  fx <- acceptAdminFixture gg admin BurnMint csId
-  pausedMgrCid <- submit admin do exerciseCmd fx.managerCid SetPaused with newPaused = True
-  let fxP = fx with managerCid = pausedMgrCid
-  (nodeCid, discs) <- acceptAdminDiscs gg admin csId fxP (parseVAA acceptAdminHappyVAA).hash
-
-  (managerCid', _) <- submitWithDiscs relayer discs do
-    acceptAdminByVaaCmd relayer fxP csId nodeCid acceptAdminHappyVAA
-
-  Some mgr <- queryContractId gg managerCid'
-  mgr.admin === gg
-  mgr.paused === True
-
 -- | Wrong governance payload (module, action, chain, managerAddress) is rejected
 -- at 'parseNttGovernance' or the post-parse field checks, never reaching the
 -- proposal. 'acceptAdminWrongActionVAA' carries unassigned action id 9 and fails
@@ -3135,7 +3104,7 @@ testAcceptAdminByVaaRejectsWrongPayload = do
   relayer <- allocateParty "AcceptWrongPayloadRelayer"
   fx <- acceptAdminFixture gg admin BurnMint csId
   let tryVaa vaaBytes = do
-        (nodeCid, discs) <- acceptAdminDiscs gg admin csId fx (parseVAA vaaBytes).hash
+        (nodeCid, discs) <- acceptAdminDiscs gg csId fx (parseVAA vaaBytes).hash
         trySubmitWithDiscs relayer discs do
           acceptAdminByVaaCmd relayer fx csId nodeCid vaaBytes
 
@@ -3159,7 +3128,7 @@ testAcceptAdminByVaaRejectsSetPeerAction = do
   admin <- allocateParty "AcceptWrongActionKindAdmin"
   relayer <- allocateParty "AcceptWrongActionKindRelayer"
   fx <- acceptAdminFixture gg admin BurnMint csId
-  (nodeCid, discs) <- acceptAdminDiscs gg admin csId fx (parseVAA setPeerHappyVAA).hash
+  (nodeCid, discs) <- acceptAdminDiscs gg csId fx (parseVAA setPeerHappyVAA).hash
   res <- trySubmitWithDiscs relayer discs do
     acceptAdminByVaaCmd relayer fx csId nodeCid setPeerHappyVAA
   expectAbort "wrong action for AcceptAdminTransferByVaa" res
@@ -3173,12 +3142,12 @@ testAcceptAdminByVaaRejectsWrongEmitter = do
   relayer <- allocateParty "AcceptWrongEmitterRelayer"
   fx <- acceptAdminFixture gg admin BurnMint csId
 
-  (nodeCid1, discs1) <- acceptAdminDiscs gg admin csId fx (parseVAA acceptAdminWrongEmitterChainVAA).hash
+  (nodeCid1, discs1) <- acceptAdminDiscs gg csId fx (parseVAA acceptAdminWrongEmitterChainVAA).hash
   res <- trySubmitWithDiscs relayer discs1 do
     acceptAdminByVaaCmd relayer fx csId nodeCid1 acceptAdminWrongEmitterChainVAA
   expectAbort "wrong emitter chain" res
 
-  (nodeCid2, discs2) <- acceptAdminDiscs gg admin csId fx (parseVAA acceptAdminWrongEmitterAddressVAA).hash
+  (nodeCid2, discs2) <- acceptAdminDiscs gg csId fx (parseVAA acceptAdminWrongEmitterAddressVAA).hash
   res <- trySubmitWithDiscs relayer discs2 do
     acceptAdminByVaaCmd relayer fx csId nodeCid2 acceptAdminWrongEmitterAddressVAA
   expectAbort "wrong emitter address" res
@@ -3208,7 +3177,7 @@ testAcceptAdminByVaaRequiresCurrentGuardianSet = do
         , (1, GuardianSet with members = [devnetGuardianMember], expirationTime = None)
         ]
 
-  (nodeCid, discs) <- acceptAdminDiscs gg admin staleCsId fx (parseVAA acceptAdminHappyVAA).hash
+  (nodeCid, discs) <- acceptAdminDiscs gg staleCsId fx (parseVAA acceptAdminHappyVAA).hash
   res <- trySubmitWithDiscs relayer discs do
     acceptAdminByVaaCmd relayer fx staleCsId nodeCid acceptAdminHappyVAA
   expectAbort "not signed by current guardian set" res
@@ -3229,18 +3198,18 @@ testAcceptAdminByVaaEpochBindsFactory = do
   managerCid <- submit (actAs admin <> actAs gg) do
     exerciseCmd fx.managerCid SetFactory with
       newFactory = BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory freshFc)
-  -- The rotation stales the standing proposal too; re-propose so the VAA's epoch is the failing check.
-  propCid <- submit admin do exerciseCmd managerCid ProposeAdminTransfer with newAdmin = gg
-  let fx' = fx with managerCid, propCid
+  -- The rotation clears the pending transfer too; re-propose so the VAA's epoch is the failing check.
+  managerCid <- submit admin do exerciseCmd managerCid ProposeAdminTransfer with newAdmin = gg
+  let fx' = fx with managerCid
 
-  (nodeCid, discs) <- acceptAdminDiscs gg admin csId fx' (parseVAA acceptAdminHappyVAA).hash
+  (nodeCid, discs) <- acceptAdminDiscs gg csId fx' (parseVAA acceptAdminHappyVAA).hash
   res <- trySubmitWithDiscs relayer discs do
     acceptAdminByVaaCmd relayer fx' csId nodeCid acceptAdminHappyVAA
   expectAbort "wrong config epoch" res
 
 -- | Replay: after a successful accept, admin reverts, a fresh proposal is
--- made, and the same VAA is relayed again — rejected on digest membership
--- alone, since every other check would otherwise pass again unchanged.
+-- made, and the same VAA is relayed again: rejected on digest membership,
+-- which the choice checks before the epoch.
 testAcceptAdminByVaaReplayRejected : Script ()
 testAcceptAdminByVaaReplayRejected = do
   (gg, csId) <- nttSetup
@@ -3248,7 +3217,7 @@ testAcceptAdminByVaaReplayRejected = do
   relayer <- allocateParty "AcceptReplayRelayer"
   fx <- acceptAdminFixture gg admin BurnMint csId
 
-  (nodeCid, discs) <- acceptAdminDiscs gg admin csId fx (parseVAA acceptAdminHappyVAA).hash
+  (nodeCid, discs) <- acceptAdminDiscs gg csId fx (parseVAA acceptAdminHappyVAA).hash
   (managerCid', _) <- submitWithDiscs relayer discs do
     acceptAdminByVaaCmd relayer fx csId nodeCid acceptAdminHappyVAA
   Some mgr <- queryContractId gg managerCid'
@@ -3263,59 +3232,48 @@ testAcceptAdminByVaaReplayRejected = do
   Some mgr2 <- queryContractId gg mgrCid2
   mgr2.admin === admin
 
-  propCid2 <- submit admin do exerciseCmd mgrCid2 ProposeAdminTransfer with newAdmin = gg
-  let fx2 = fx with managerCid = mgrCid2, propCid = propCid2
+  mgrCid2 <- submit admin do exerciseCmd mgrCid2 ProposeAdminTransfer with newAdmin = gg
+  let fx2 = fx with managerCid = mgrCid2
 
-  (freshNode, discs2) <- acceptAdminDiscs gg admin csId fx2 (parseVAA acceptAdminHappyVAA).hash
+  (freshNode, discs2) <- acceptAdminDiscs gg csId fx2 (parseVAA acceptAdminHappyVAA).hash
   res <- trySubmitWithDiscs relayer discs2 do
     acceptAdminByVaaCmd relayer fx2 csId freshNode acceptAdminHappyVAA
   expectAbort "digest already consumed" res
 
--- | Proposal-side checks: wrong @newAdmin@, wrong @managerAddress@, and a
--- stale proposal (role changed hands since it was made) each reject before,
--- or despite, an otherwise-valid VAA.
-testAcceptAdminByVaaProposalChecks : Script ()
-testAcceptAdminByVaaProposalChecks = do
+-- | Pending-admin checks: a pending transfer to another party, and a pending
+-- transfer cleared by a hand-off, each reject an otherwise-valid VAA.
+testAcceptAdminByVaaPendingAdminChecks : Script ()
+testAcceptAdminByVaaPendingAdminChecks = do
   (gg, csId) <- nttSetup
-  admin <- allocateParty "AcceptProposalChecksAdmin"
-  outsider <- allocateParty "AcceptProposalChecksOutsider"
-  relayer <- allocateParty "AcceptProposalChecksRelayer"
+  admin <- allocateParty "AcceptPendingChecksAdmin"
+  outsider <- allocateParty "AcceptPendingChecksOutsider"
+  relayer <- allocateParty "AcceptPendingChecksRelayer"
   (managerCid, factory, ledgerCid) <- setupFixedManager gg admin BurnMint csId
   Some mgr <- queryContractId gg managerCid
 
-  wrongNewAdminProp <- submit admin do exerciseCmd managerCid ProposeAdminTransfer with newAdmin = outsider
-  let fxWrongNewAdmin = AcceptAdminFixture with
-        managerCid, factory, ledgerCid, propCid = wrongNewAdminProp, namespace = mgr.namespace
-  (nodeCid1, discs1) <- acceptAdminDiscs gg admin csId fxWrongNewAdmin (parseVAA acceptAdminHappyVAA).hash
+  toOutsiderCid <- submit admin do exerciseCmd managerCid ProposeAdminTransfer with newAdmin = outsider
+  let fxToOutsider = AcceptAdminFixture with
+        managerCid = toOutsiderCid, factory, ledgerCid, namespace = mgr.namespace
+  (nodeCid1, discs1) <- acceptAdminDiscs gg csId fxToOutsider (parseVAA acceptAdminHappyVAA).hash
   res <- trySubmitWithDiscs relayer discs1 do
-    acceptAdminByVaaCmd relayer fxWrongNewAdmin csId nodeCid1 acceptAdminHappyVAA
-  expectAbort "not the guardian trust anchor" res
+    acceptAdminByVaaCmd relayer fxToOutsider csId nodeCid1 acceptAdminHappyVAA
+  expectAbort "the pending admin transfer is not to guardianGovernance" res
 
-  -- Only a gg co-signed create can name another address.
-  wrongAddrProp <- submit (actAs admin <> actAs gg) do
-    createCmd AdminTransferProposal with
-      admin, guardianGovernance = gg, newAdmin = gg, managerAddress = bytes32FromTail "bb", configEpoch = 0
-  let fxWrongAddr = AcceptAdminFixture with
-        managerCid, factory, ledgerCid, propCid = wrongAddrProp, namespace = mgr.namespace
-  (nodeCid2, discs2) <- acceptAdminDiscs gg admin csId fxWrongAddr (parseVAA acceptAdminHappyVAA).hash
-  res <- trySubmitWithDiscs relayer discs2 do
-    acceptAdminByVaaCmd relayer fxWrongAddr csId nodeCid2 acceptAdminHappyVAA
-  expectAbort "not for this deployment" res
-
-  staleProp <- submit admin do exerciseCmd managerCid ProposeAdminTransfer with newAdmin = gg
-  newAdmin <- allocateParty "AcceptProposalChecksNewAdmin"
-  (managerCid', _) <- submit (actAs admin <> actAs newAdmin) do
-    exerciseCmd managerCid TransferAdmin with
+  retractedCid <- submit admin do exerciseCmd toOutsiderCid RetractAdminTransfer
+  toGgCid <- submit admin do exerciseCmd retractedCid ProposeAdminTransfer with newAdmin = gg
+  newAdmin <- allocateParty "AcceptPendingChecksNewAdmin"
+  (handedOffCid, _) <- submit (actAs admin <> actAs newAdmin) do
+    exerciseCmd toGgCid TransferAdmin with
       newAdmin
       ledgerCid = None
       vettedFactory = factory
       extraArgs = emptyExtraArgs
-  let fxStale = AcceptAdminFixture with
-        managerCid = managerCid', factory, ledgerCid, propCid = staleProp, namespace = mgr.namespace
-  (nodeCid3, discs3) <- acceptAdminDiscs gg admin csId fxStale (parseVAA acceptAdminHappyVAA).hash
-  res <- trySubmitWithDiscs relayer discs3 do
-    acceptAdminByVaaCmd relayer fxStale csId nodeCid3 acceptAdminHappyVAA
-  expectAbort "not by the deployment's current admin" res
+  let fxHandedOff = AcceptAdminFixture with
+        managerCid = handedOffCid, factory, ledgerCid, namespace = mgr.namespace
+  (nodeCid2, discs2) <- acceptAdminDiscs gg csId fxHandedOff (parseVAA acceptAdminHappyVAA).hash
+  res <- trySubmitWithDiscs relayer discs2 do
+    acceptAdminByVaaCmd relayer fxHandedOff csId nodeCid2 acceptAdminHappyVAA
+  expectAbort "the pending admin transfer is not to guardianGovernance" res
 
 -- | The guardian trust root is pinned to the deployment's committed
 -- @guardianGovernance@. A forged 'CoreState' under a throwaway gg party fails
@@ -3334,10 +3292,9 @@ testAcceptAdminByVaaPinsGuardianGovernance = do
                  rogueInst rogueFeeCustody)
   fx <- acceptAdminFixture gg admin BurnMint csId
   (nodeCid, _) <- coveringDisclosure gg gg fx.namespace (parseVAA acceptAdminHappyVAA).hash
-  dProp <- fromSome <$> queryDisclosure admin fx.propCid
 
   relayer <- allocateParty "AcceptPinRelayer"
-  res <- trySubmit (actAs relayer <> readAs gg <> readAs rogueGov <> disclose dProp) do
+  res <- trySubmit (actAs relayer <> readAs gg <> readAs rogueGov) do
     acceptAdminByVaaCmd relayer fx fakeCsId nodeCid acceptAdminHappyVAA
   expectAbort coreStatePinRejection res
 
@@ -3653,7 +3610,6 @@ data AcceptAdminSetup = AcceptAdminSetup with
     gg             : Party
     coreStateCid   : ContractId CoreState
     replayNodeCid  : ContractId ReplayNode
-    proposalCid    : ContractId AdminTransferProposal
     managerAddress : Text  -- hex of the NttManagerAddress
     configEpoch    : Int
   deriving (Eq, Show)
@@ -3664,15 +3620,14 @@ integrationAcceptAdminSetup = do
   admin <- allocateParty "IntegrationAcceptAdminAdmin"
   d <- deploy gg admin BurnMint csId
   Some mgr <- queryContractId gg d.managerCid
-  propCid <- submit admin do exerciseCmd d.managerCid ProposeAdminTransfer with newAdmin = gg
+  proposedCid <- submit admin do exerciseCmd d.managerCid ProposeAdminTransfer with newAdmin = gg
   [(nodeCid, _)] <- deploymentReplayNodesOf gg
   pure AcceptAdminSetup with
-    mgrId = d.managerCid
+    mgrId = proposedCid
     admin
     gg
     coreStateCid = csId
     replayNodeCid = nodeCid
-    proposalCid = propCid
     managerAddress = hexTextOf mgr.managerAddress
     configEpoch = mgr.configEpoch
 
@@ -3682,7 +3637,6 @@ data AcceptAdminInput = AcceptAdminInput with
     gg            : Party
     coreStateCid  : ContractId CoreState
     replayNodeCid : ContractId ReplayNode
-    proposalCid   : ContractId AdminTransferProposal
     vaaBytes      : Text  -- hex of the EncodedVaa
   deriving (Eq, Show)
 
@@ -3694,7 +3648,6 @@ integrationAcceptAdminByVaa input = do
   (managerCid', ledgerCid') <- submit (actAs input.admin <> readAs input.gg) do
     exerciseCmd input.mgrId AcceptAdminTransferByVaa with
       executor = input.admin
-      proposalCid = input.proposalCid
       coreStateCid = input.coreStateCid
       replayNodeCid = input.replayNodeCid
       vaaBytes = parseHexTextOrAbort input.vaaBytes
@@ -3704,12 +3657,11 @@ integrationAcceptAdminByVaa input = do
   mgr.admin === input.gg
   ledgerCid' === None
 
-  -- A second relay fails twice over: the proposal is archived, and the VAA
+  -- A second relay fails twice over: no transfer is pending, and the VAA
   -- digest is consumed.
   res <- trySubmit (actAs input.admin <> readAs input.gg) do
     exerciseCmd managerCid' AcceptAdminTransferByVaa with
       executor = input.admin
-      proposalCid = input.proposalCid
       coreStateCid = input.coreStateCid
       replayNodeCid = input.replayNodeCid
       vaaBytes = parseHexTextOrAbort input.vaaBytes
@@ -3816,12 +3768,12 @@ testAcceptAdminByVaaRejectsRegisterAndRotateActions = do
   relayer <- allocateParty "AcceptCrossActionRelayer"
   fx <- acceptAdminFixture gg admin BurnMint csId
 
-  (nodeCid1, discs1) <- acceptAdminDiscs gg admin csId fx (parseVAA registerHappyVAA).hash
+  (nodeCid1, discs1) <- acceptAdminDiscs gg csId fx (parseVAA registerHappyVAA).hash
   res <- trySubmitWithDiscs relayer discs1 do
     acceptAdminByVaaCmd relayer fx csId nodeCid1 registerHappyVAA
   expectAbort "not an accept-admin action" res
 
-  (nodeCid2, discs2) <- acceptAdminDiscs gg admin csId fx (parseVAA rotateHappyVAA).hash
+  (nodeCid2, discs2) <- acceptAdminDiscs gg csId fx (parseVAA rotateHappyVAA).hash
   res <- trySubmitWithDiscs relayer discs2 do
     acceptAdminByVaaCmd relayer fx csId nodeCid2 rotateHappyVAA
   expectAbort "not an accept-admin action" res

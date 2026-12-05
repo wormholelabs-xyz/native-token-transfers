@@ -3,11 +3,12 @@ import {
   readCreatedEventBlob,
 } from "@wormhole-foundation/sdk-canton";
 import {
-  ADMIN_TRANSFER_PROPOSAL_LAYOUT,
   LOCKED_LEDGER_LAYOUT,
   NTT_MANAGER_LAYOUT,
-  decodeAdminTransferProposal,
+  acceptAdminTransferArgument,
+  encodeWholeNumberDecimal,
   proposeAdminTransferArgument,
+  retractAdminTransferArgument,
   decodeReplayNode,
   replayNodeRecordsDigest,
   setPausedArgument,
@@ -20,6 +21,7 @@ import {
   releaseArgument,
   transferArgument,
 } from "../src/index.js";
+import { withNttManagerPendingAdmin } from "./fixtures/blobRewrite.js";
 import { SANDBOX } from "./fixtures/sandbox.js";
 import { SETUP, copy } from "./helpers.js";
 
@@ -28,7 +30,7 @@ const managerEntries = [
   SANDBOX.lockTransfer.flow,
 ].map((flow) => flow.disclosures.find((entry) => entry.role === "NttManager")!);
 
-describe("NttManager layout (ntt 0.10.0)", () => {
+describe("NttManager layout (ntt 0.11.0)", () => {
   it.each(
     managerEntries.map(
       (entry) => [entry.contractId.slice(0, 12), entry] as const
@@ -38,7 +40,8 @@ describe("NttManager layout (ntt 0.10.0)", () => {
       readCreatedEventBlob(entry.createdEventBlob).createArgument,
       NTT_MANAGER_LAYOUT
     );
-    expect(fromBlob).toEqual(entry.createArgument);
+    // A blob drops a trailing None; the layout reads it back as null.
+    expect(fromBlob).toEqual({ pendingAdmin: null, ...entry.createArgument });
   });
 
   it("decodes the fields, with peers as a Daml Map of [key, value] pairs", () => {
@@ -54,7 +57,54 @@ describe("NttManager layout (ntt 0.10.0)", () => {
       paused: false,
       configEpoch: 2n,
     });
+    expect(manager.pendingAdmin).toBeUndefined();
     expect(manager.peers.get(2)?.decimals).toBe(18);
+  });
+
+  it.each([
+    ["null (None)", null, undefined],
+    ["an absent field (None)", "absent", undefined],
+    ["a party (Some)", SETUP.other, SETUP.other],
+  ] as const)(
+    "decodes pendingAdmin from %s",
+    (_case, pendingAdminJson, expected) => {
+      const { pendingAdmin: _pendingAdmin, ...payload } = copy(
+        managerEntries[0]!.createArgument
+      ) as Record<string, unknown>;
+      const json =
+        pendingAdminJson === "absent"
+          ? payload
+          : { ...payload, pendingAdmin: pendingAdminJson };
+      expect(decodeNttManager(json).pendingAdmin).toBe(expected);
+    }
+  );
+
+  it.each([
+    ["a number", 7],
+    ["an object", { tag: "Some", value: "x" }],
+    ["a string that is not a party id", "not a party"],
+  ])("refuses a pendingAdmin that is %s", (_case, pendingAdminJson) => {
+    expect(() =>
+      decodeNttManager({
+        ...(managerEntries[0]!.createArgument as Record<string, unknown>),
+        pendingAdmin: pendingAdminJson,
+      })
+    ).toThrow(/NttManager.pendingAdmin: /);
+  });
+
+  it("reads pendingAdmin None from a blob without the trailing field, and Some from one with it", () => {
+    const blob = managerEntries[0]!.createdEventBlob;
+    const readPendingAdmin = (managerBlob: string) =>
+      decodeNttManager(
+        createArgumentToJson(
+          readCreatedEventBlob(managerBlob).createArgument,
+          NTT_MANAGER_LAYOUT
+        )
+      ).pendingAdmin;
+    expect(readPendingAdmin(blob)).toBeUndefined();
+    expect(
+      readPendingAdmin(withNttManagerPendingAdmin(blob, SETUP.other))
+    ).toBe(SETUP.other);
   });
 
   it("accepts peers as an object keyed by chain id, and refuses malformed fields", () => {
@@ -97,7 +147,7 @@ describe("NttManager layout (ntt 0.10.0)", () => {
   });
 });
 
-describe("LockedLedger layout (ntt 0.10.0)", () => {
+describe("LockedLedger layout (ntt 0.11.0)", () => {
   const ledgerOf = (flow: { disclosures: readonly { role: string }[] }) =>
     flow.disclosures.find(
       (entry) => entry.role === "LockedLedger"
@@ -460,52 +510,8 @@ describe("ReplayNode layout (wormhole-core 0.13.0)", () => {
   });
 });
 
-describe("AdminTransferProposal layout and the admin choice arguments", () => {
-  it("reads the recorded proposal blob as the JSON the participant served", () => {
-    const active = (
-      SANDBOX.accept.acs as Array<{
-        contractEntry: {
-          JsActiveContract: {
-            createdEvent: { createdEventBlob: string; createArgument: unknown };
-          };
-        };
-      }>
-    )[0]!.contractEntry.JsActiveContract.createdEvent;
-    const fromBlob = createArgumentToJson(
-      readCreatedEventBlob(active.createdEventBlob).createArgument,
-      ADMIN_TRANSFER_PROPOSAL_LAYOUT
-    );
-    expect(fromBlob).toEqual(active.createArgument);
-    expect(decodeAdminTransferProposal(fromBlob)).toEqual({
-      admin: SETUP.owned.admin,
-      guardianGovernance: SETUP.guardianGovernance,
-      newAdmin: SETUP.other,
-      managerAddress: SETUP.owned.managerAddress,
-      configEpoch: 1n,
-    });
-  });
-
-  it("refuses a proposal without a configEpoch or with a negative one", () => {
-    const active = (
-      SANDBOX.accept.acs as Array<{
-        contractEntry: {
-          JsActiveContract: { createdEvent: { createArgument: unknown } };
-        };
-      }>
-    )[0]!.contractEntry.JsActiveContract.createdEvent.createArgument as Record<
-      string,
-      unknown
-    >;
-    const { configEpoch: _configEpoch, ...withoutEpoch } = active;
-    expect(() => decodeAdminTransferProposal(withoutEpoch)).toThrow(
-      /AdminTransferProposal.configEpoch/
-    );
-    expect(() =>
-      decodeAdminTransferProposal({ ...active, configEpoch: "-1" })
-    ).toThrow(/AdminTransferProposal.configEpoch: expected 0 to/);
-  });
-
-  it("builds SetPaused, SetPeer and the proposal as the ledger accepted them", () => {
+describe("the admin choice arguments", () => {
+  it("builds SetPaused, SetPeer and ProposeAdminTransfer as the ledger accepted them", () => {
     const exercised = (envelope: { commands: readonly unknown[] }) =>
       (
         envelope.commands[0] as {
@@ -549,5 +555,86 @@ describe("AdminTransferProposal layout and the admin choice arguments", () => {
     expect(proposeAdminTransferArgument(SETUP.other)).toEqual(
       exercised(SANDBOX.setOwner.envelope)
     );
+  });
+
+  it("builds RetractAdminTransfer with no fields, and AcceptAdminTransfer with newAdmin in place of managerCid", () => {
+    expect(retractAdminTransferArgument()).toEqual({});
+    const ledgerCid = "00" + "cd".repeat(32);
+    const factoryCid = "00" + "ef".repeat(32);
+    expect(
+      acceptAdminTransferArgument({
+        newAdmin: SETUP.other,
+        ledgerCid,
+        vettedFactory: { tag: "TransferFactoryCid", contractId: factoryCid },
+      })
+    ).toEqual({
+      newAdmin: SETUP.other,
+      ledgerCid,
+      vettedFactory: { tag: "TransferFactoryCid", value: factoryCid },
+      extraArgs: extraArgs(),
+    });
+    expect(
+      acceptAdminTransferArgument({
+        newAdmin: SETUP.other,
+        vettedFactory: { tag: "BurnMintFactoryCid", contractId: factoryCid },
+      })
+    ).toMatchObject({ ledgerCid: null });
+    expect(() =>
+      acceptAdminTransferArgument({
+        newAdmin: "not a party",
+        vettedFactory: { tag: "BurnMintFactoryCid", contractId: factoryCid },
+      })
+    ).toThrow(/is not a party id/);
+  });
+});
+
+describe("Transfer.rawAmount as a whole-number Decimal", () => {
+  it.each([
+    [1n, "1"],
+    [15_000_000_000n, "15000000000"],
+    // Above the Daml Int range: a Decimal holds it.
+    [2n ** 63n, "9223372036854775808"],
+    [10n ** 28n - 1n, "9999999999999999999999999999"],
+  ])("encodes %s as the Decimal string %s", (rawAmount, expected) => {
+    expect(encodeWholeNumberDecimal(rawAmount, "rawAmount")).toBe(expected);
+  });
+
+  it.each([
+    [-1n, /rawAmount must not be negative, got -1/],
+    [10n ** 28n, /rawAmount 10{28} does not fit a Daml Decimal/],
+  ])("refuses %s", (rawAmount, expected) => {
+    expect(() => encodeWholeNumberDecimal(rawAmount, "rawAmount")).toThrow(
+      expected
+    );
+  });
+
+  it("puts the Decimal string in Transfer, and refuses a zero or negative amount", () => {
+    const recordedArgument = (
+      SANDBOX.burnTransfer.envelope.commands[0] as {
+        ExerciseCommand: { choiceArgument: Record<string, unknown> };
+      }
+    ).ExerciseCommand.choiceArgument;
+    const input = {
+      user: recordedArgument["user"] as string,
+      transceiverEmitterCid: recordedArgument[
+        "transceiverEmitterCid"
+      ] as string,
+      coreStateCid: recordedArgument["coreStateCid"] as string,
+      recipientChain: 2,
+      recipientAddress: "00".repeat(31) + "aa",
+      rawAmount: 1n,
+      nonce: 7,
+      consistencyLevel: 0,
+      inputHoldingCids: recordedArgument["inputHoldingCids"] as string[],
+      expectedManagerAddress: SETUP.burning.managerAddress,
+      expectedRecipientManagerAddress: "00".repeat(31) + "bb",
+    };
+    expect(transferArgument({ ...input, rawAmount: 2n ** 64n })).toMatchObject({
+      rawAmount: "18446744073709551616",
+    });
+    for (const rawAmount of [0n, -1n])
+      expect(() => transferArgument({ ...input, rawAmount })).toThrow(
+        /rawAmount must be positive/
+      );
   });
 });

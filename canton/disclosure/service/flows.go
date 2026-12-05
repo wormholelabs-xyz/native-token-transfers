@@ -24,20 +24,19 @@ import (
 
 // Template tails this handler fetches. Each is a key of flowTemplateByTail.
 const (
-	tailNttManager            = "Wormhole.Ntt.Manager:NttManager"
-	tailAdminTransferProposal = "Wormhole.Ntt.Manager:AdminTransferProposal"
-	tailLockedLedger          = "Wormhole.Ntt.Ledger:LockedLedger"
-	tailDepositPreapproval    = "Wormhole.Ntt.Deposit:DepositPreapproval"
-	tailNttGovernance         = "Wormhole.Ntt.Governance:NttGovernance"
-	tailCoreState             = "Wormhole.Core.State:CoreState"
-	tailEmitter               = "Wormhole.Core.State:Emitter"
-	tailEmitterRegistry       = "Wormhole.Core.State:EmitterRegistry"
-	tailReplayRootRegistry    = "Wormhole.Core.State:ReplayRootRegistry"
-	tailReplayNode            = "Wormhole.Core.Replay:ReplayNode"
-	tailCoinFactory           = "Token.CIP0056.CoinFactory:CoinFactory"
-	tailCoin                  = "Token.CIP0056.Coin:Coin"
-	tailTransferPreapproval   = "Token.CIP0056.CoinTransfer:TransferPreapproval"
-	tailAmulet                = "Splice.Amulet:Amulet"
+	tailNttManager          = "Wormhole.Ntt.Manager:NttManager"
+	tailLockedLedger        = "Wormhole.Ntt.Ledger:LockedLedger"
+	tailDepositPreapproval  = "Wormhole.Ntt.Deposit:DepositPreapproval"
+	tailNttGovernance       = "Wormhole.Ntt.Governance:NttGovernance"
+	tailCoreState           = "Wormhole.Core.State:CoreState"
+	tailEmitter             = "Wormhole.Core.State:Emitter"
+	tailEmitterRegistry     = "Wormhole.Core.State:EmitterRegistry"
+	tailReplayRootRegistry  = "Wormhole.Core.State:ReplayRootRegistry"
+	tailReplayNode          = "Wormhole.Core.Replay:ReplayNode"
+	tailCoinFactory         = "Token.CIP0056.CoinFactory:CoinFactory"
+	tailCoin                = "Token.CIP0056.Coin:Coin"
+	tailTransferPreapproval = "Token.CIP0056.CoinTransfer:TransferPreapproval"
+	tailAmulet              = "Splice.Amulet:Amulet"
 )
 
 // Role labels: one per set member, served to clients on each disclosure entry.
@@ -52,7 +51,6 @@ const (
 	roleCustodianTransferPreapproval    = "custodian TransferPreapproval"
 	roleNewCustodianTransferPreapproval = "new custodian TransferPreapproval"
 	roleDepositPreapproval              = "DepositPreapproval"
-	roleAdminTransferProposal           = "AdminTransferProposal"
 	roleTransceiverEmitter              = "transceiver Emitter"
 	roleNttGovernance                   = "NttGovernance"
 	roleEmitterRegistry                 = "EmitterRegistry"
@@ -108,6 +106,7 @@ type daNttManager struct {
 	Factory              daNttFactory           `json:"factory"`
 	Paused               bool                   `json:"paused"`
 	ConfigEpoch          json.Number            `json:"configEpoch"`
+	PendingAdmin         *partyID               `json:"pendingAdmin"`
 }
 
 type daLockedLedger struct {
@@ -162,13 +161,6 @@ type daEmitter struct {
 type daPreapproval struct {
 	Owner        partyID        `json:"owner"`
 	InstrumentId daInstrumentId `json:"instrumentId"`
-}
-
-type daAdminTransferProposal struct {
-	Admin          partyID                `json:"admin"`
-	NewAdmin       partyID                `json:"newAdmin"`
-	ManagerAddress nttManagerAddressValue `json:"managerAddress"`
-	ConfigEpoch    json.Number            `json:"configEpoch"`
 }
 
 type daCoinFactory struct {
@@ -545,37 +537,9 @@ func findPreapproval(entries []decodedEntry[daPreapproval], owner partyID, instr
 	}
 }
 
-// findAdminTransferProposal mirrors AcceptAdminTransferByVaa's four proposal asserts: admin,
-// newAdmin == guardianGovernance, managerAddress and configEpoch. Zero matches goes to the
-// "missing" list. Of two or more, the lowest contract id is chosen, so the admin cannot block
-// the flow with a second proposal. An empty or repeated contract id is a 500.
-func findAdminTransferProposal(entries []decodedEntry[daAdminTransferProposal], manager daNttManager) (decodedEntry[daAdminTransferProposal], bool, error) {
-	var lowest decodedEntry[daAdminTransferProposal]
-	matchedContractIDs := make(map[string]struct{}, len(entries))
-	for _, entry := range entries {
-		matchesManager := entry.value.Admin == manager.Admin &&
-			entry.value.NewAdmin == manager.GuardianGovernance &&
-			entry.value.ManagerAddress == manager.ManagerAddress &&
-			entry.value.ConfigEpoch != "" &&
-			entry.value.ConfigEpoch == manager.ConfigEpoch
-		if !matchesManager {
-			continue
-		}
-		if entry.entry.ContractID == "" {
-			return decodedEntry[daAdminTransferProposal]{}, false, newFlowError(http.StatusInternalServerError, "AdminTransferProposal with an empty contract id for managerAddress %s", manager.ManagerAddress)
-		}
-		if _, seen := matchedContractIDs[entry.entry.ContractID]; seen {
-			return decodedEntry[daAdminTransferProposal]{}, false, newFlowError(http.StatusInternalServerError, "AdminTransferProposal %s found twice for managerAddress %s", entry.entry.ContractID, manager.ManagerAddress)
-		}
-		matchedContractIDs[entry.entry.ContractID] = struct{}{}
-		if len(matchedContractIDs) == 1 || entry.entry.ContractID < lowest.entry.ContractID {
-			lowest = entry
-		}
-	}
-	if len(matchedContractIDs) == 0 {
-		return decodedEntry[daAdminTransferProposal]{}, false, nil
-	}
-	return lowest, true, nil
+// pendingAdminIsGuardianGovernance mirrors AcceptAdminTransferByVaa's pendingAdmin assert.
+func pendingAdminIsGuardianGovernance(manager daNttManager) bool {
+	return manager.PendingAdmin != nil && *manager.PendingAdmin == manager.GuardianGovernance
 }
 
 // --- Fetch wrappers: one upstream query plus the matching selector ---
@@ -975,6 +939,9 @@ func (srv *server) assembleAcceptAdmin(ctx context.Context, request acceptAdminR
 	if managerContract.value.Admin == managerContract.value.GuardianGovernance {
 		return nil, newFlowError(http.StatusConflict, "flow accept-admin: the admin is already guardianGovernance")
 	}
+	if !pendingAdminIsGuardianGovernance(managerContract.value) {
+		return nil, newFlowError(http.StatusConflict, "flow accept-admin: the manager's pending admin is not guardianGovernance")
+	}
 	coreState, err := srv.fetchCoreState(ctx, managerContract.value.GuardianGovernance)
 	if err != nil {
 		return nil, err
@@ -990,23 +957,6 @@ func (srv *server) assembleAcceptAdmin(ctx context.Context, request acceptAdminR
 		discloseAs(roleCoveringReplayNode, node.entry),
 	}
 	missing := make([]flowMissingEntry, 0)
-
-	proposals, err := fetchDecoded[daAdminTransferProposal](ctx, srv, tailAdminTransferProposal, offset,
-		partyFieldMatch(managerContract.value.Admin, "admin"),
-		partyFieldMatch(managerContract.value.GuardianGovernance, "newAdmin"),
-		hexFieldMatch(managerContract.value.ManagerAddress.nttManagerAddressHexText, "managerAddress", "value"))
-	if err != nil {
-		return nil, err
-	}
-	proposal, found, err := findAdminTransferProposal(proposals, managerContract.value)
-	if err != nil {
-		return nil, err
-	}
-	if found {
-		disclosures = append(disclosures, discloseAs(roleAdminTransferProposal, proposal.entry))
-	} else {
-		missing = append(missing, missingEntry(roleAdminTransferProposal))
-	}
 
 	switch managerContract.value.TokenConfig {
 	case tokenConfigLockUnlock:
@@ -1035,7 +985,7 @@ func (srv *server) assembleAcceptAdmin(ctx context.Context, request acceptAdminR
 		}
 
 	case tokenConfigBurnMint:
-		// The base disclosures (manager, core state, covering node, proposal) are the whole set.
+		// The base disclosures (manager, core state, covering node) are the whole set.
 
 	default:
 		return nil, newFlowError(http.StatusInternalServerError, "NttManager has unknown tokenConfig %q", managerContract.value.TokenConfig)

@@ -36,6 +36,7 @@ import Wormhole.Core.State (CoreState, Emitter (..), PublishMessage (..), minimu
 import Wormhole.Core.VAA (parseVAA, spkiPrefixSecp256k1)
 import Wormhole.Ntt.Bytes
 import Wormhole.Ntt.Deposit
+import Wormhole.Ntt.Get (wireAmountUint64FromDecimal)
 import Wormhole.Ntt.Governance
 import Wormhole.Ntt.Ledger
 import Wormhole.Ntt.Manager
@@ -303,7 +304,7 @@ wireUnitsPerToken = 100000000.0
 ----------------------------------------------------------------------
 
 data OutboundTransfer = OutboundTransfer with
-    rawAmount              : Int
+    rawAmount              : Decimal
     recipientAddress       : UniversalAddress
     nonce                  : Int
     consistencyLevel       : Int
@@ -311,9 +312,10 @@ data OutboundTransfer = OutboundTransfer with
     expectedManagerAddress : Optional NttManagerAddress  -- None: the manager's own address
     expectedRecipientManagerAddress : Optional NttManagerAddress  -- None: the manager's peer for the recipient chain
 
+-- | An outbound transfer of @rawAmount@ whole units.
 outboundTransferOf : Int -> [ContractId Holding] -> OutboundTransfer
 outboundTransferOf rawAmount inputHoldingCids = OutboundTransfer with
-  rawAmount, inputHoldingCids
+  rawAmount = intToDecimal rawAmount, inputHoldingCids
   recipientAddress = bytes32FromTail "ee"
   nonce = 0
   consistencyLevel = 0
@@ -397,7 +399,7 @@ signInboundTransfer key inbound = signVaa key VaaSpec with
       sender = bytes32FromTail "01"
       payload = encodeNativeTokenTransfer NativeTokenTransfer with
         decimals = inbound.wireDecimals
-        amount = intToDecimal inbound.wireAmount
+        amount = wireAmountUint64FromDecimal (intToDecimal inbound.wireAmount)
         sourceToken = bytes32FromTail "dd"
         recipientAddress = partyAddressFor inbound.recipient
         recipientChain = inbound.recipientChain
@@ -736,14 +738,13 @@ testRedTeamGovernanceForgeriesRejected = do
   rotationVaa <- governanceVaa env 9 (rotate cantonChainId managerC.managerAddress managerC.configEpoch)
   setFactoryByVaa mintC managerC.factory rotationVaa >>= expectAccepted "canonical rotation"
   [(mintC', _)] <- filter (\(_, mgr) -> mgr.managerAddress == managerC.managerAddress) <$> query @NttManager env.gg
-  proposalCid <- submit adminC do exerciseCmd mintC' ProposeAdminTransfer with newAdmin = env.gg
+  mintC' <- submit adminC do exerciseCmd mintC' ProposeAdminTransfer with newAdmin = env.gg
   let acceptByVaa vaaBytes = do
         mgr <- managerOf env mintC'
         replayNodeCid <- replayNodeFor env mgr (inboundCallBy env relayer relayer) vaaBytes
         fmap (const ()) <$> trySubmit (withReads env [relayer] [adminC]) do
           exerciseCmd mintC' AcceptAdminTransferByVaa with
             executor = relayer
-            proposalCid
             coreStateCid = env.coreStateCid
             replayNodeCid
             vaaBytes
@@ -901,20 +902,17 @@ testRedTeamUnauthorizedMovesRejected = do
             adoptedHoldingCids = [aliceCoin]
     , AttackCase "mallory locks from the custody pot" "ntt: sender holding is not owned by the sender" $
         transferAttempt env mallory lockA (outboundTransferOf 100000000 [potA])
-    , AttackCase "mallory creates her own proposal for the deployment" "requires authorizers" $
+    , AttackCase "mallory proposes herself on the deployment" "requires authorizers" $
         fmap (const ()) <$> trySubmit (withReads env [mallory] []) do
-          createCmd AdminTransferProposal with
-            admin = mallory, guardianGovernance = env.gg, newAdmin = mallory
-            managerAddress = managerA.managerAddress, configEpoch = managerA.configEpoch
-    , AttackCase "relayer completes a non-quorum handoff by VAA" "new admin is not the guardian trust anchor" $ do
-        proposalCid <- submit (withReads env [admin] []) do exerciseCmd lockA ProposeAdminTransfer with newAdmin = mallory
+          exerciseCmd lockA ProposeAdminTransfer with newAdmin = mallory
+    , AttackCase "relayer completes a non-quorum handoff by VAA" "the pending admin transfer is not to guardianGovernance" $ do
+        proposedLockA <- submit (withReads env [admin] []) do exerciseCmd lockA ProposeAdminTransfer with newAdmin = mallory
         vaaBytes <- governanceVaa env 2 AcceptAdminToGovernance with
           chain = cantonChainId, managerAddress = managerA.managerAddress, configEpoch = managerA.configEpoch
         replayNodeCid <- replayNodeFor env managerA (inboundCallBy env relayer relayer) vaaBytes
         fmap (const ()) <$> trySubmit (withReads env [relayer] [admin]) do
-          exerciseCmd lockA AcceptAdminTransferByVaa with
+          exerciseCmd proposedLockA AcceptAdminTransferByVaa with
             executor = relayer
-            proposalCid
             coreStateCid = env.coreStateCid
             replayNodeCid
             vaaBytes
@@ -1034,7 +1032,7 @@ acceptQuorumCustody : RedTeamEnv -> Party -> ContractId NttManager -> Int -> Scr
 acceptQuorumCustody env relayer managerCid sequence = do
   custodyPreapprovalCid <- transferPreapprovalOf env env.nttCustody
   mgr <- managerOf env managerCid
-  proposalCid <- submit (withReads env [mgr.admin] []) do exerciseCmd managerCid ProposeAdminTransfer with newAdmin = env.gg
+  managerCid <- submit (withReads env [mgr.admin] []) do exerciseCmd managerCid ProposeAdminTransfer with newAdmin = env.gg
   acceptVaa <- governanceVaa env sequence AcceptAdminToGovernance with
     chain = cantonChainId, managerAddress = mgr.managerAddress, configEpoch = mgr.configEpoch
   replayNodeCid <- replayNodeFor env mgr (inboundCallBy env relayer relayer) acceptVaa
@@ -1042,7 +1040,6 @@ acceptQuorumCustody env relayer managerCid sequence = do
   (managerCid', _) <- submit (withReads env [relayer] [mgr.admin]) do
     exerciseCmd managerCid AcceptAdminTransferByVaa with
       executor = relayer
-      proposalCid
       coreStateCid = env.coreStateCid
       replayNodeCid
       vaaBytes = acceptVaa
@@ -1159,7 +1156,7 @@ testRedTeamQuorumCustodyRegistryCannotUseGovernanceAuthority = do
           sender = bytes32FromTail "01"
           payload = encodeNativeTokenTransfer NativeTokenTransfer with
             decimals = 8
-            amount = 1000000000000000.0
+            amount = wireAmountUint64FromDecimal 1000000000000000.0
             sourceToken = victim.tokenAddress
             recipientAddress = bytes32FromTail "ee"
             recipientChain = peerChainId

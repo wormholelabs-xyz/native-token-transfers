@@ -1,5 +1,5 @@
 // Recorded sandbox run: getIsExecuted and getIsApproved, and the admin
-// operations (pause, unpause, the peer setters, setOwner, acceptOwnership), with their failure
+// operations (pause, unpause, the peer setters, setOwner, retractAdminTransfer, acceptOwnership), with their failure
 // paths. The admin's own active contract set is served by a mocked participant.
 import { Buffer } from "node:buffer";
 import { encoding } from "@wormhole-foundation/sdk-base";
@@ -17,17 +17,13 @@ import {
 import { CORE_STATE_LAYOUT } from "@wormhole-foundation/sdk-canton-core";
 import type { NttFlowSource } from "../src/index.js";
 import {
-  NTT_MANAGER_LAYOUT,
   NttAnchorError,
   StaticNttFlowSource,
   parseManagersResponse,
   proposeAdminCommandId,
   register,
 } from "../src/index.js";
-import {
-  PROPOSAL_BY_GUARDIAN_GOVERNANCE_BLOB,
-  PROPOSAL_WITHOUT_GUARDIAN_GOVERNANCE_BLOB,
-} from "./fixtures/derived.js";
+import { withNttManagerPendingAdmin } from "./fixtures/blobRewrite.js";
 import { SANDBOX } from "./fixtures/sandbox.js";
 import {
   SETUP,
@@ -36,7 +32,9 @@ import {
   collect,
   copy,
   flowSourceOf,
+  mockFetch,
   nttOf,
+  withPendingAdmin,
 } from "./helpers.js";
 
 register();
@@ -595,24 +593,41 @@ describe("the peer setters", () => {
   });
 });
 
-describe("setOwner and acceptOwnership", () => {
+describe("setOwner, retractAdminTransfer and acceptOwnership", () => {
   const OWNED_ADMIN = SETUP.owned.admin;
-  const factory = (
-    choiceArgumentOf(SANDBOX.accept.envelope)["vettedFactory"] as {
-      value: string;
-    }
-  ).value;
-  const acceptSource = () =>
-    flowSourceOf(
-      [{ flowUrl: SANDBOX.accept.flowUrl, flow: SANDBOX.accept.flow }],
-      SANDBOX.accept.managers
+  const recordedAcceptArgument = choiceArgumentOf(SANDBOX.accept.envelope);
+  const factory = (recordedAcceptArgument["vettedFactory"] as { value: string })
+    .value;
+  type ActiveContracts = Array<{
+    contractEntry: {
+      JsActiveContract: { createdEvent: { createdEventBlob: string } };
+    };
+  }>;
+  /** The owned admin's recorded view of the manager, with a pending admin transfer to pendingAdmin */
+  const setOwnerAcsPendingTo = (pendingAdmin: string): unknown => {
+    const activeContracts = copy(SANDBOX.setOwner.acs) as ActiveContracts;
+    const event =
+      activeContracts[0]!.contractEntry.JsActiveContract.createdEvent;
+    event.createdEventBlob = withNttManagerPendingAdmin(
+      event.createdEventBlob,
+      pendingAdmin
     );
-  const acceptor = (activeContracts: unknown = SANDBOX.accept.acs) =>
+    return activeContracts;
+  };
+  const ownedAdmin = (activeContracts: unknown) =>
+    nttOf("owned", { ledgerFetch: acsLedger(activeContracts).fetchFunction });
+  /** An acceptor over the recorded accept flow; it reads no active contract set */
+  const acceptor = (flow: unknown) =>
     nttOf("owned", {
-      ledgerFetch: acsLedger(activeContracts).fetchFunction,
-      flowSource: acceptSource(),
+      ledgerFetch: mockFetch({}).fetchFunction,
+      flowSource: flowSourceOf(
+        [{ flowUrl: SANDBOX.accept.flowUrl, flow }],
+        SANDBOX.accept.managers
+      ),
       canton: { reserveCustodian: undefined },
     });
+  const pendingToOther = () =>
+    withPendingAdmin(SANDBOX.accept.flow, SETUP.other);
 
   it("proposes: ProposeAdminTransfer on the manager, by the admin", async () => {
     const { fetchFunction } = acsLedger(SANDBOX.setOwner.acs);
@@ -641,10 +656,7 @@ describe("setOwner and acceptOwnership", () => {
   });
 
   it("refuses a proposal to the admin itself or to the custody party, and by a non-admin", async () => {
-    const owned = () =>
-      nttOf("owned", {
-        ledgerFetch: acsLedger(SANDBOX.setOwner.acs).fetchFunction,
-      });
+    const owned = () => ownedAdmin(SANDBOX.setOwner.acs);
     await expect(
       collect(owned().setOwner(party(OWNED_ADMIN), party(OWNED_ADMIN)))
     ).rejects.toThrow(/is already the admin/);
@@ -656,146 +668,150 @@ describe("setOwner and acceptOwnership", () => {
     ).rejects.toThrow(/is not the admin of NttManager/);
   });
 
-  it("accepts: AcceptAdminTransfer on the proposal, with the anchored manager and ledger disclosed", async () => {
+  it.each([
+    [
+      "to the same party",
+      () => SETUP.other,
+      /admin transfer of NttManager .* to SdkOther.* is already pending\. Nothing has been submitted/,
+    ],
+    [
+      "to another party",
+      () => SETUP.user,
+      /admin transfer of NttManager .* to SdkUser.* is pending; retract it first with retractAdminTransfer\. Nothing has been submitted/,
+    ],
+  ])(
+    "refuses a proposal while a transfer %s is pending",
+    async (_case, pendingAdmin, expected) => {
+      await expect(
+        collect(
+          ownedAdmin(setOwnerAcsPendingTo(pendingAdmin())).setOwner(
+            party(SETUP.other),
+            party(OWNED_ADMIN)
+          )
+        )
+      ).rejects.toThrow(expected);
+    }
+  );
+
+  it("retracts: RetractAdminTransfer on the manager, by the admin", async () => {
     const [tx] = await collect(
-      acceptor().acceptOwnership(party(SETUP.other), factory)
+      ownedAdmin(setOwnerAcsPendingTo(SETUP.other)).retractAdminTransfer(
+        party(OWNED_ADMIN)
+      )
     );
-    expect(tx!.transaction).toEqual(SANDBOX.accept.envelope);
+    const command = tx!.transaction.commands[0] as {
+      ExerciseCommand: {
+        contractId: string;
+        choice: string;
+        choiceArgument: unknown;
+      };
+    };
+    expect(command.ExerciseCommand.choice).toBe("RetractAdminTransfer");
+    expect(command.ExerciseCommand.choiceArgument).toEqual({});
+    expect(command.ExerciseCommand.contractId).toBe(
+      (
+        SANDBOX.setOwner.envelope.commands[0] as {
+          ExerciseCommand: { contractId: string };
+        }
+      ).ExerciseCommand.contractId
+    );
+    expect(tx!.transaction.actAs).toEqual([OWNED_ADMIN]);
+  });
+
+  it("refuses a retract with no pending transfer, and by a non-admin", async () => {
+    await expect(
+      collect(
+        ownedAdmin(SANDBOX.setOwner.acs).retractAdminTransfer(
+          party(OWNED_ADMIN)
+        )
+      )
+    ).rejects.toThrow(
+      /has no pending admin transfer to retract\. Nothing has been submitted/
+    );
+    await expect(
+      collect(
+        ownedAdmin(setOwnerAcsPendingTo(SETUP.other)).retractAdminTransfer(
+          party(SETUP.nttCustody)
+        )
+      )
+    ).rejects.toThrow(/is not the admin of NttManager/);
+  });
+
+  it("accepts: AcceptAdminTransfer on the manager as its pendingAdmin, with the anchored manager and ledger disclosed", async () => {
+    const flow = pendingToOther();
+    const [tx] = await collect(
+      acceptor(flow).acceptOwnership(party(SETUP.other), factory)
+    );
+    const manager = entryOf(flow, "NttManager");
+    const { managerCid: _managerCid, ...recordedWithoutManagerCid } =
+      recordedAcceptArgument;
+    expect(tx!.transaction.commands).toEqual([
+      {
+        ExerciseCommand: {
+          templateId: manager.templateId,
+          contractId: manager.contractId,
+          choice: "AcceptAdminTransfer",
+          choiceArgument: {
+            ...recordedWithoutManagerCid,
+            newAdmin: SETUP.other,
+          },
+        },
+      },
+    ]);
     expect(
       tx!.transaction.disclosedContracts.map((entry) => entry.contractId)
-    ).toEqual([
-      entryOf(SANDBOX.accept.flow, "NttManager").contractId,
-      entryOf(SANDBOX.accept.flow, "LockedLedger").contractId,
-    ]);
+    ).toEqual([manager.contractId, entryOf(flow, "LockedLedger").contractId]);
     expect(tx!.transaction.actAs).toEqual([SETUP.other]);
   });
 
-  it("refuses a missing proposal, a proposal to another party, and an unpinned one", async () => {
-    await expect(
-      collect(acceptor([]).acceptOwnership(party(SETUP.other), factory))
-    ).rejects.toThrow(
-      /SdkOther.* sees no AdminTransferProposal for NttManager .*; its admin SdkOwnedAdmin.* creates one with setOwner/
-    );
-    // The proposal names SdkOther; SdkUser cannot accept it.
-    await expect(
-      collect(acceptor().acceptOwnership(party(SETUP.user), factory))
-    ).rejects.toThrow(/SdkUser.* sees no AdminTransferProposal/);
-    const unpinned = copy(SANDBOX.accept.acs) as Array<{
-      contractEntry: {
-        JsActiveContract: { createdEvent: { templateId: string } };
-      };
-    }>;
-    for (const entry of unpinned)
-      entry.contractEntry.JsActiveContract.createdEvent.templateId = `${"cd".repeat(32)}:Wormhole.Ntt.Manager:AdminTransferProposal`;
-    await expect(
-      collect(acceptor(unpinned).acceptOwnership(party(SETUP.other), factory))
-    ).rejects.toThrow(/sees no AdminTransferProposal/);
-  });
+  it.each([
+    [
+      "no pending transfer",
+      () => SANDBOX.accept.flow,
+      () => SETUP.other,
+      /NttManager .* has no pending admin transfer, so its pendingAdmin is not SdkOther.*; its admin SdkOwnedAdmin.* proposes one with setOwner\. Nothing has been submitted/,
+    ],
+    [
+      "a transfer pending to another party",
+      () => withPendingAdmin(SANDBOX.accept.flow, SETUP.user),
+      () => SETUP.other,
+      /The pendingAdmin of NttManager .* is SdkUser.*, not SdkOther.*\. Nothing has been submitted/,
+    ],
+    [
+      "an acceptor other than the pendingAdmin",
+      pendingToOther,
+      () => SETUP.user,
+      /The pendingAdmin of NttManager .* is SdkOther.*, not SdkUser.*\. Nothing has been submitted/,
+    ],
+  ])(
+    "refuses an acceptance with %s",
+    async (_case, flowOf, acceptingParty, expected) => {
+      await expect(
+        collect(
+          acceptor(flowOf()).acceptOwnership(party(acceptingParty()), factory)
+        )
+      ).rejects.toThrow(expected);
+    }
+  );
 
   it("refuses a factory other than the committed one, and an acceptance by gg", async () => {
     await expect(
       collect(
-        acceptor().acceptOwnership(party(SETUP.other), `00${"ab".repeat(32)}`)
+        acceptor(pendingToOther()).acceptOwnership(
+          party(SETUP.other),
+          `00${"ab".repeat(32)}`
+        )
       )
     ).rejects.toThrow(
       /commits the factory .* \(TransferFactoryCid\), not the vetted 00abab.*; nothing has been submitted/
     );
     await expect(
       collect(
-        acceptor().acceptOwnership(party(SETUP.guardianGovernance), factory)
+        acceptor(pendingToOther()).acceptOwnership(
+          party(SETUP.guardianGovernance),
+          factory
+        )
       )
     ).rejects.toThrow(/completes with AcceptAdminTransferByVaa/);
-  });
-
-  it("lists a proposal by gg handing the role back: one signatory, admin and guardianGovernance alike", async () => {
-    const byGuardianGovernance = copy(SANDBOX.accept.acs) as Array<{
-      contractEntry: {
-        JsActiveContract: {
-          createdEvent: { createdEventBlob: string; signatories: string[] };
-        };
-      };
-    }>;
-    const event =
-      byGuardianGovernance[0]!.contractEntry.JsActiveContract.createdEvent;
-    event.createdEventBlob = PROPOSAL_BY_GUARDIAN_GOVERNANCE_BLOB;
-    event.signatories = [SETUP.guardianGovernance];
-    const proposals = await nttOf("owned", {
-      ledgerFetch: acsLedger(byGuardianGovernance).fetchFunction,
-    }).ownAdminTransferProposals(SETUP.other);
-    expect(proposals).toHaveLength(1);
-    expect(proposals[0]!.proposal).toMatchObject({
-      admin: SETUP.guardianGovernance,
-      guardianGovernance: SETUP.guardianGovernance,
-      newAdmin: SETUP.other,
-    });
-  });
-
-  it("refuses a proposal blob signed without guardianGovernance", async () => {
-    const unsigned = copy(SANDBOX.accept.acs) as Array<{
-      contractEntry: {
-        JsActiveContract: { createdEvent: { createdEventBlob: string } };
-      };
-    }>;
-    unsigned[0]!.contractEntry.JsActiveContract.createdEvent.createdEventBlob =
-      PROPOSAL_WITHOUT_GUARDIAN_GOVERNANCE_BLOB;
-    await expect(
-      nttOf("owned", {
-        ledgerFetch: acsLedger(unsigned).fetchFunction,
-      }).ownAdminTransferProposals(SETUP.other)
-    ).rejects.toThrow(
-      /is not signed by exactly its admin .* and guardianGovernance/
-    );
-  });
-
-  it("refuses a proposal from an earlier configEpoch of the same admin", async () => {
-    // The recorded proposal is from configEpoch 1; a manager at configEpoch 2 had a peer, factory or admin change since.
-    const laterEpoch = nttOf("owned", {
-      ledgerFetch: acsLedger(SANDBOX.accept.acs).fetchFunction,
-      flowSource: flowSourceOf(
-        [
-          {
-            flowUrl: SANDBOX.accept.flowUrl,
-            flow: withSmallIntField(
-              SANDBOX.accept.flow,
-              "NttManager",
-              NTT_MANAGER_LAYOUT,
-              "configEpoch",
-              1,
-              2
-            ),
-          },
-        ],
-        SANDBOX.accept.managers
-      ),
-      canton: { reserveCustodian: undefined },
-    });
-    await expect(
-      collect(laterEpoch.acceptOwnership(party(SETUP.other), factory))
-    ).rejects.toThrow(
-      /are from configEpoch 1, not from its current configEpoch 2; they are stale/
-    );
-  });
-
-  it("refuses a stale proposal: the manager's admin is not the proposer any more", async () => {
-    // The transfer flow read when the role went back: by then SdkOther was the admin, and the
-    // recorded proposal (from SdkOwnedAdmin) no longer matches the manager.
-    const stale = nttOf("owned", {
-      ledgerFetch: acsLedger(SANDBOX.accept.acs).fetchFunction,
-      flowSource: flowSourceOf(
-        [
-          {
-            flowUrl: SANDBOX.acceptBack.flowUrl,
-            flow: SANDBOX.acceptBack.flow,
-          },
-        ],
-        SANDBOX.acceptBack.managers
-      ),
-      canton: { reserveCustodian: undefined },
-    });
-    await expect(
-      collect(stale.acceptOwnership(party(SETUP.other), factory))
-    ).rejects.toThrow(
-      /are from SdkOwnedAdmin.*, not from its admin SdkOther.*; they are stale/
-    );
   });
 });
