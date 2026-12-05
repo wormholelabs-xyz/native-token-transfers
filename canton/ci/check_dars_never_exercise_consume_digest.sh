@@ -35,14 +35,16 @@ readonly known_consuming_core_helpers=(
 )
 
 # Prints Module:name of each top-level def of a core inspect output that
-# reaches the ConsumeDigest exercise. Exit 3 when no fixpoint within the bound.
+# reaches the ConsumeDigest exercise. Seed: a def whose body, with whitespace
+# runs and line breaks folded to one space, holds the exercise. Exit 3 when no
+# fixpoint within the bound.
 # shellcheck disable=SC2016 # awk program, no shell expansion
 readonly consuming_core_definitions_awk='
 /^module / { module = $2; current = ""; next }
 /^def / { current = module ":" $2; definitions[current] = 1; next }
 /^[^ ]/ { current = ""; next }
 current != "" {
-  if (index($0, "exercise @Wormhole.Core.Replay:ReplayNode ConsumeDigest ") > 0) reaching[current] = 1
+  body[current] = body[current] " " $0
   line = $0
   while (match(line, /Wormhole\.Core\.[A-Za-z0-9_.]+:[A-Za-z0-9_$\047]+(\(\))?/)) {
     references[current, ++reference_count[current]] = substr(line, RSTART, RLENGTH)
@@ -50,6 +52,11 @@ current != "" {
   }
 }
 END {
+  for (definition in body) {
+    folded = body[definition]
+    gsub(/[ \t]+/, " ", folded)
+    if (index(folded, "exercise @Wormhole.Core.Replay:ReplayNode ConsumeDigest ") > 0) reaching[definition] = 1
+  }
   grew = 1
   for (round = 1; round <= max_rounds && grew; round++) {
     grew = 0
@@ -66,6 +73,11 @@ END {
 input_error() {
   echo "error: $*" >&2
   exit 2
+}
+
+# Last lines of a tool's stderr, on one line, for an input_error message.
+stderr_tail() {
+  tail -n 5 "$1" | tr '\n' ' '
 }
 
 if (($# == 0)); then
@@ -100,21 +112,21 @@ for dar in "$@"; do
   dar_work="$work_root/$dar_index"
   mkdir -p "$dar_work/dalfs" "$dar_work/lf"
 
-  unzip -Z1 "$dar" >"$dar_work/entries" 2>/dev/null || input_error "unzip cannot list $dar"
+  unzip -Z1 "$dar" >"$dar_work/entries" 2>"$dar_work/stderr" || input_error "unzip cannot list $dar: $(stderr_tail "$dar_work/stderr")"
   grep -E '\.dalf$' "$dar_work/entries" | sort >"$dar_work/archive_dalfs" || true
   dalf_count="$(wc -l <"$dar_work/archive_dalfs" | tr -d ' ')"
   ((dalf_count > 0)) || input_error "$dar holds no DALF"
   ((dalf_count <= max_dalfs_per_dar)) || input_error "$dar holds $dalf_count DALFs, above the limit $max_dalfs_per_dar"
 
-  unzip -p "$dar" META-INF/MANIFEST.MF >"$dar_work/manifest" 2>/dev/null || input_error "unzip cannot read the manifest of $dar"
+  unzip -p "$dar" META-INF/MANIFEST.MF >"$dar_work/manifest" 2>"$dar_work/stderr" || input_error "unzip cannot read the manifest of $dar: $(stderr_tail "$dar_work/stderr")"
   manifest_dalfs "$dar_work/manifest" >"$dar_work/manifest_dalfs"
   cmp -s "$dar_work/archive_dalfs" "$dar_work/manifest_dalfs" ||
     input_error "$dar holds $dalf_count DALFs, its manifest lists $(wc -l <"$dar_work/manifest_dalfs" | tr -d ' '), or the paths differ"
 
-  main_package_lf="$(dpm damlc inspect "$dar" 2>/dev/null)" || input_error "damlc inspect fails on $dar"
+  main_package_lf="$(dpm damlc inspect "$dar" 2>"$dar_work/stderr")" || input_error "damlc inspect fails on $dar: $(stderr_tail "$dar_work/stderr")"
   grep -q "$core_state_reference" <<<"$main_package_lf" || input_error "the main package of $dar references no wormhole-core template"
 
-  unzip -q "$dar" '*.dalf' -d "$dar_work/dalfs" 2>/dev/null || input_error "unzip cannot extract the DALFs of $dar"
+  unzip -q "$dar" '*.dalf' -d "$dar_work/dalfs" 2>"$dar_work/stderr" || input_error "unzip cannot extract the DALFs of $dar: $(stderr_tail "$dar_work/stderr")"
   dalfs=()
   while IFS= read -r -d '' dalf; do
     dalfs+=("$dalf")
@@ -126,7 +138,7 @@ for dar in "$@"; do
   for dalf in "${dalfs[@]}"; do
     dalf_index=$((dalf_index + 1))
     lf_file="$dar_work/lf/$dalf_index"
-    dpm damlc inspect "$dalf" >"$lf_file" 2>/dev/null || input_error "damlc inspect fails on package $(basename "$dalf") of $dar"
+    dpm damlc inspect "$dalf" >"$lf_file" 2>"$dar_work/stderr" || input_error "damlc inspect fails on package $(basename "$dalf") of $dar: $(stderr_tail "$dar_work/stderr")"
     if grep -q "$core_package_metadata" "$lf_file"; then
       core_lf_files+=("$lf_file")
     fi
