@@ -48,7 +48,8 @@ build_dar_with_consume_digest_dependency() {
   local ntt_test_main_dalf ntt_package_dir
   ntt_test_main_dalf="$(unzip -Z1 "$ntt_test_dar" | grep -E '^ntt-test-[^/]*/ntt-test-[^/]*\.dalf$')"
   ntt_package_dir="$(unzip -Z1 "$ntt_dar" | grep -E '^ntt-[^/]*/ntt-[^/]*\.dalf$' | cut -d/ -f1)"
-  local added_dalf="$ntt_package_dir/$(basename "$ntt_test_main_dalf")"
+  local added_dalf
+  added_dalf="$ntt_package_dir/$(basename "$ntt_test_main_dalf")"
   cp "$ntt_dar" "$fixture_dar"
   unzip -q "$ntt_test_dar" "$ntt_test_main_dalf" -d "$work/ntt-test"
   mkdir -p "$work/zip-root/$ntt_package_dir"
@@ -84,11 +85,12 @@ expect_exit() {
   local case_name="$1" expected_exit="$2"
   shift 2
   local actual_exit=0
-  "$check" "$@" >/dev/null 2>&1 || actual_exit=$?
+  "$check" "$@" >/dev/null 2>"$fixture_dir/check.stderr" || actual_exit=$?
   if ((actual_exit == expected_exit)); then
     echo "ok: $case_name (exit $actual_exit)"
   else
     echo "FAIL: $case_name: exit $actual_exit, expected $expected_exit" >&2
+    sed 's/^/  /' "$fixture_dir/check.stderr" >&2
     failures=$((failures + 1))
   fi
 }
