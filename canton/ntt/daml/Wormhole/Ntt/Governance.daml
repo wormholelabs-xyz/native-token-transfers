@@ -140,7 +140,7 @@ template NttGovernance
         claimedRootsNodeCid   : ContractId ReplayNode  -- gg claimed-roots node covering the deployment's claim digest
         instrumentNonce       : Int
         factory               : NttFactory
-        coreStateCid          : ContractId CoreState  -- VAA verification needs it even at zero fees
+        coreStateCid          : ContractId CoreState  -- verifies the VAA; also funds the registration fees and the TransceiverInit broadcast
         consistencyLevel      : Int
         emitterFeeAllocation  : (ContractId Allocation, ExtraArgs)  -- the EmitterRegistry registration fee
         claimFeeAllocation    : (ContractId Allocation, ExtraArgs)  -- the ReplayRootRegistry claim fee
@@ -344,6 +344,7 @@ registerManagerBody ManagerRegistration{..} = do
       factory
       paused = False
       configEpoch = 0
+      pendingAdmin = None
     ledgerCid <- case tokenConfig of
       LockUnlock -> Some <$> create LockedLedger with
         guardianGovernance

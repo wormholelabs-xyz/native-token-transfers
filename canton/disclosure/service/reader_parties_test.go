@@ -12,18 +12,18 @@ import (
 
 func TestReaderPartiesPerTemplate(t *testing.T) {
 	lockUnlock := newBaseFixtures(tokenConfigLockUnlock)
+	lockUnlock.pendingAdmin = lockUnlock.gg
 	burnMint := newBaseFixtures(tokenConfigBurnMint)
 	potContractID := "pot-cid-readers"
 	lockUnlockFixtures := flowFixtures{
-		tailNttManager:            jsonArray(lockUnlock.managerJSON()),
-		tailCoreState:             jsonArray(lockUnlock.coreStateJSON()),
-		tailReplayNode:            jsonArray(lockUnlock.replayNodeJSON("")),
-		tailLockedLedger:          jsonArray(lockUnlock.ledgerJSON(&potContractID)),
-		tailCoinFactory:           jsonArray(lockUnlock.factoryJSON()),
-		tailCoin:                  jsonArray(acsContractJSONWithArg("pkg:"+tailCoin, potContractID, "cG90", "sync1", "{}")),
-		tailEmitter:               jsonArray(lockUnlock.emitterJSON()),
-		tailTransferPreapproval:   jsonArray(lockUnlock.transferPreapprovalJSON(lockUnlock.reserveCustodian()), lockUnlock.transferPreapprovalJSON(lockUnlock.nttCustody)),
-		tailAdminTransferProposal: jsonArray(acsContractJSONWithArg("pkg:"+tailAdminTransferProposal, "prop-1", "cHJvcA==", "sync1", adminTransferProposalArg(lockUnlock.admin, lockUnlock.gg, lockUnlock.managerAddr))),
+		tailNttManager:          jsonArray(lockUnlock.managerJSON()),
+		tailCoreState:           jsonArray(lockUnlock.coreStateJSON()),
+		tailReplayNode:          jsonArray(lockUnlock.replayNodeJSON("")),
+		tailLockedLedger:        jsonArray(lockUnlock.ledgerJSON(&potContractID)),
+		tailCoinFactory:         jsonArray(lockUnlock.factoryJSON()),
+		tailCoin:                jsonArray(acsContractJSONWithArg("pkg:"+tailCoin, potContractID, "cG90", "sync1", "{}")),
+		tailEmitter:             jsonArray(lockUnlock.emitterJSON()),
+		tailTransferPreapproval: jsonArray(lockUnlock.transferPreapprovalJSON(lockUnlock.reserveCustodian()), lockUnlock.transferPreapprovalJSON(lockUnlock.nttCustody)),
 	}
 	burnMintFixtures := flowFixtures{
 		tailNttManager:         jsonArray(burnMint.managerJSON()),
@@ -76,7 +76,6 @@ func TestReaderPartiesPerTemplate(t *testing.T) {
 		{tailEmitterRegistry, []partyID{testGuardianGovernanceParty}},
 		{tailCoinFactory, []partyID{testGuardianGovernanceParty}},
 		{tailDepositPreapproval, []partyID{testGuardianGovernanceParty}},
-		{tailAdminTransferProposal, []partyID{testGuardianGovernanceParty}},
 		{tailTransferPreapproval, []partyID{testGuardianGovernanceParty, testNttCustodyParty}},
 		{tailCoin, []partyID{testNttCustodyParty}},
 		{tailReplayRootRegistry, []partyID{testGuardianGovernanceParty}},

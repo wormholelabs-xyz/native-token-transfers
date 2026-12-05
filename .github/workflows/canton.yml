@@ -59,7 +59,7 @@ jobs:
       - name: ntt and wormhole-genesis never exercise ConsumeDigest
         run: |
           ci/check_dars_never_exercise_consume_digest_test.sh
-          ci/check_dars_never_exercise_consume_digest.sh ntt/.daml/dist/ntt-0.10.0.dar genesis/.daml/dist/wormhole-genesis-0.6.0.dar
+          ci/check_dars_never_exercise_consume_digest.sh ntt/.daml/dist/ntt-0.11.0.dar genesis/.daml/dist/wormhole-genesis-0.7.0.dar
 
       - name: Run Daml tests
         working-directory: ./canton/test

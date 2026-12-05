@@ -22,7 +22,7 @@ import Wormhole.Ntt.Manager
 import Wormhole.Ntt.Payload
 import Test.TestCore (registrationFeeAllocationsOf)
 import Test.TestNtt
-  ( burnMintInstrumentOf, cantonChainId, claimedRootsNodeForRegistration, coreRegistries
+  ( MockBurnMintFactory (..), burnMintInstrumentOf, cantonChainId, claimedRootsNodeForRegistration, coreRegistries
   , nttGovernanceNodeCovering, testNttGovernanceRootIdentity )
 import Test.TestRedTeam
 
@@ -197,6 +197,33 @@ testSetFactoryByVaaRelayedByStrangerOnGgAdminnedDeployment = do
   rotated.factory === newFactory
   rotated.admin === env.gg
   rotated.configEpoch === mgr.configEpoch + 1
+
+-- | A stranger relays a correctly signed rotation naming a non-canonical factory:
+-- a look-alike burn/mint factory under gg, and a 'CoinFactory' under the
+-- stranger. Both abort, and the committed factory and epoch stay.
+testSetFactoryByVaaRelayedByStrangerRejectsNonCanonicalFactory : Script ()
+testSetFactoryByVaaRelayedByStrangerRejectsNonCanonicalFactory = do
+  env <- redTeamSetup
+  registrant <- allocateParty "NonCanonicalRegistrant"
+  stranger <- allocateParty "NonCanonicalStranger"
+  managerCid <- registerVaa env 1 registrant GuardianGovernanceIsInitialAdmin >>= registerByVaa env registrant
+  mgr <- managerOf env managerCid
+  lookAlikeCid <- submit env.gg do
+    createCmd MockBurnMintFactory with admin = env.gg, instrument = mgr.instrumentId
+  strangerFactoryCid <- submit stranger do createCmd CoinFactory with admin = stranger
+  checkAttacksRejected
+    [ AttackCase "stranger relays a rotation to a look-alike factory" "factory is not the canonical CoinFactory" $ do
+        vaaBytes <- rotateVaaFor env 2 mgr mgr.configEpoch
+        fmap (const ()) <$> setFactoryByVaaAsAttempt env stranger managerCid
+          (BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory lookAlikeCid)) vaaBytes
+    , AttackCase "stranger relays a rotation to its own CoinFactory" "factory's admin does not match this deployment's guardianGovernance" $ do
+        vaaBytes <- rotateVaaFor env 3 mgr mgr.configEpoch
+        fmap (const ()) <$> setFactoryByVaaAsAttempt env stranger managerCid
+          (BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory strangerFactoryCid)) vaaBytes
+    ]
+  unchanged <- managerOf env managerCid
+  unchanged.factory === mgr.factory
+  unchanged.configEpoch === mgr.configEpoch
 
 ----------------------------------------------------------------------
 -- Permissionless deployment

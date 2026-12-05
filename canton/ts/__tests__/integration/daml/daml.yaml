@@ -14,9 +14,9 @@ build-options:
   - --target=2.3
   - -Wno-template-interface-depends-on-daml-script
 data-dependencies:
-  - ../../../../dars/wormhole-core-0.13.0.dar
+  - ../../../../dars/wormhole-core-0.14.0.dar
   - ../../../../dars/token-cip0056-0.2.0.dar
-  - ../../../../ntt/.daml/dist/ntt-0.10.0.dar
+  - ../../../../ntt/.daml/dist/ntt-0.11.0.dar
   - ../../../../test/.daml/dist/ntt-test-0.1.0.dar
   - ../../../../dars/splice-api-token-metadata-v1-1.0.0.dar
   - ../../../../dars/splice-api-token-holding-v1-1.0.0.dar

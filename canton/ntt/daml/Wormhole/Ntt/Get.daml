@@ -8,13 +8,20 @@ module Wormhole.Ntt.Get
   , getUint8
   , getUint16
   , getUint64
-  , getUint64AsDecimal
+  , WireAmountUint64
+  , parseWireAmountUint64
+  , wireAmountUint64FromDecimal
+  , wireAmountUint64Decimal
+  , checkDecimalIsWholeNumber
+  , getWireAmountUint64
   , twoToThe32
   , maxUint64
   , getLengthPrefixed
   , remainingBytes
   , assertPrefix
   ) where
+
+import DA.Numeric (cast, castAndRound)
 
 import Wormhole.Core.Bytes
 
@@ -83,7 +90,7 @@ getBytes32As = do
   either abort pure (parseHexBytesAs fieldBytes)
 
 -- | Big-endian unsigned wire integers. Daml 'Int' is signed 64-bit, so 'getUint64'
--- aborts at or above 2^63; a wire amount decodes with 'getUint64AsDecimal'.
+-- aborts at or above 2^63; a wire amount decodes with 'getWireAmountUint64'.
 getUint8 : Get Int
 getUint8 = getUint 1
 
@@ -104,13 +111,39 @@ twoToThe32 = 4294967296.0
 maxUint64 : Decimal
 maxUint64 = 18446744073709551615.0
 
--- | A uint64 as an integer 'Decimal', read as two 4-byte halves
--- (@high * 2^32 + low@), so the whole range up to @2^64 - 1@ decodes.
-getUint64AsDecimal : Get Decimal
-getUint64AsDecimal = do
+-- | A uint64 wire amount: a whole-number 'Decimal' in @0 .. 2^64 - 1@. Private
+-- constructor; built only by 'parseWireAmountUint64'.
+data WireAmountUint64 = WireAmountUint64 Decimal deriving (Eq, Ord, Show)
+
+-- | @amount@ has no fractional digits.
+checkDecimalIsWholeNumber : Decimal -> Bool
+checkDecimalIsWholeNumber amount =
+  let nearestWholeNumber : Numeric 0 = castAndRound amount
+  in cast nearestWholeNumber == amount
+
+parseWireAmountUint64 : Decimal -> Either Text WireAmountUint64
+parseWireAmountUint64 amount
+  | amount < 0.0 = Left ("wire amount " <> show amount <> " is negative")
+  | amount > maxUint64 = Left ("wire amount " <> show amount <> " is above 2^64 - 1")
+  | not (checkDecimalIsWholeNumber amount) = Left ("wire amount " <> show amount <> " is not a whole number")
+  | otherwise = Right (WireAmountUint64 amount)
+
+-- | 'parseWireAmountUint64'; 'error' on a value outside the type.
+wireAmountUint64FromDecimal : Decimal -> WireAmountUint64
+wireAmountUint64FromDecimal amount = case parseWireAmountUint64 amount of
+  Right wireAmount -> wireAmount
+  Left err -> error ("ntt: " <> err)
+
+wireAmountUint64Decimal : WireAmountUint64 -> Decimal
+wireAmountUint64Decimal (WireAmountUint64 amount) = amount
+
+-- | A uint64 read as two 4-byte halves (@high * 2^32 + low@), so the whole range
+-- up to @2^64 - 1@ decodes.
+getWireAmountUint64 : Get WireAmountUint64
+getWireAmountUint64 = do
   high <- getUint 4
   low <- getUint 4
-  pure (intToDecimal high * twoToThe32 + intToDecimal low)
+  either abort pure (parseWireAmountUint64 (intToDecimal high * twoToThe32 + intToDecimal low))
 
 -- | uint16 byte length, then that many bytes; inverse of
 -- 'Wormhole.Ntt.Payload.encodeLengthPrefixed'.

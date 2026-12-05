@@ -11,7 +11,10 @@ import DA.Time (hours)
 
 import Splice.Api.Token.HoldingV1 (Holding, InstrumentId (..))
 import Splice.Api.Token.BurnMintV1 (BurnMintFactory, BurnMintFactory_BurnMint (..))
-import Splice.Api.Token.TransferInstructionV1 (TransferFactory)
+import Splice.Api.Token.MetadataV1 (emptyMetadata)
+import Splice.Api.Token.TransferInstructionV1
+  ( TransferFactory, TransferFactoryView (..), TransferInstructionResult (..)
+  , TransferInstructionResult_Output (..) )
 import Token.CIP0056.Coin (Coin (..))
 import Token.CIP0056.CoinFactory (CoinFactory (..))
 import Token.CIP0056.CoinTransfer (TransferPreapproval (..))
@@ -448,7 +451,7 @@ testStrangerDeploymentRunsTrackedCustody = do
       ledgerCid = Some ledgerCid
       recipientChain = peerChainId
       recipientAddress = bytes32FromTail "ee"
-      rawAmount = 100000000
+      rawAmount = 100000000.0
       nonce = 0
       consistencyLevel = 0
       inputHoldingCids = [userCoin]
@@ -468,3 +471,119 @@ testStrangerDeploymentRunsTrackedCustody = do
   ledger.balance === 1.0
   coins <- query @Coin stranger
   sum [ coin.amount | (cid, coin) <- coins, toInterfaceContractId @Holding cid `elem` ledger.custodyHoldingCids ] === 1.25
+
+----------------------------------------------------------------------
+-- Balance 0: received holdings replace the tracked list
+----------------------------------------------------------------------
+
+data RefillAtZeroBalanceRow = RefillAtZeroBalanceRow with
+    label                 : Text
+    refill                : RedTeamEnv -> Party -> ContractId NttManager -> Script ()
+    expectedTrackedAmount : Decimal
+    expectedBalance       : Decimal
+
+refillAtZeroBalanceRows : [RefillAtZeroBalanceRow]
+refillAtZeroBalanceRows =
+  [ RefillAtZeroBalanceRow "lock" (\env user managerCid -> lockFrom env user managerCid 50000000) 0.5 0.5
+  , RefillAtZeroBalanceRow "top-up" (\env user managerCid -> topUpAttempt env user managerCid 0.2 >>= expectAccepted "top-up") 0.2 0.0
+  ]
+
+-- | A release drains the balance and leaves top-up dust tracked. The next lock or
+-- top-up tracks only its received holdings; the dust stays with the custodian, untracked.
+testRefillAtZeroBalanceReplacesTheTrackedList : Script ()
+testRefillAtZeroBalanceReplacesTheTrackedList =
+  forA_ refillAtZeroBalanceRows \row -> do
+    env <- redTeamSetup
+    admin <- allocateParty "ZeroBalanceAdmin"
+    alice <- allocateParty "ZeroBalanceAlice"
+    donor <- allocateParty "ZeroBalanceDonor"
+    bob <- allocateParty "ZeroBalanceBob"
+    managerCid <- deployLockUnlock env admin
+    lockFrom env alice managerCid 100000000
+    topUpAttempt env donor managerCid 0.01 >>= expectAccepted "dust top-up"
+    releaseTo env managerCid bob 1 100000000
+    [dustHoldingCid] <- trackedHoldingsOf env managerCid
+    trackedAmountOf env managerCid >>= (=== 0.01)
+    row.refill env alice managerCid
+    tracked <- trackedHoldingsOf env managerCid
+    assertMsg (row.label <> ": the dust holding is still tracked") (dustHoldingCid `notElem` tracked)
+    trackedAmountOf env managerCid >>= (=== row.expectedTrackedAmount)
+    Some dustCoin <- queryContractId env.issuer (coerceContractId dustHoldingCid : ContractId Coin)
+    dustCoin.owner === admin
+    mgr <- managerOf env managerCid
+    (_, ledger) <- ledgerOf env mgr.managerAddress
+    ledger.balance === row.expectedBalance
+
+-- | A lock at a positive balance still merges the tracked holdings with the deposit.
+testLockAtPositiveBalanceStillMerges : Script ()
+testLockAtPositiveBalanceStillMerges = do
+  env <- redTeamSetup
+  admin <- allocateParty "PositiveBalanceAdmin"
+  alice <- allocateParty "PositiveBalanceAlice"
+  managerCid <- deployLockUnlock env admin
+  lockFrom env alice managerCid 100000000
+  [before] <- trackedHoldingsOf env managerCid
+  lockFrom env alice managerCid 50000000
+  [after] <- trackedHoldingsOf env managerCid
+  assertMsg "the merge kept the old tracked holding" (after /= before)
+  trackedAmountOf env managerCid >>= (=== 1.5)
+
+----------------------------------------------------------------------
+-- Custody merge with sender change
+----------------------------------------------------------------------
+
+-- | A registry whose self-transfer delivers the amount and also returns change
+-- to the sender. Other transfers settle exactly. @preapprovedReceivers@ co-sign,
+-- so it can create their holdings.
+template ChangeOnSelfTransferFactory
+  with
+    admin                : Party
+    preapprovedReceivers : [Party]
+  where
+    signatory admin, preapprovedReceivers
+
+    interface instance TransferFactory for ChangeOnSelfTransferFactory where
+      view = TransferFactoryView with admin, meta = emptyMetadata
+
+      transferFactory_transferImpl _self arg = do
+        forA_ arg.transfer.inputHoldingCids archive
+        receiverHoldingCid <- toInterfaceContractId @Holding <$> create Coin with
+          instrumentId = arg.transfer.instrumentId
+          owner = arg.transfer.receiver
+          amount = arg.transfer.amount
+        changeCids <- if arg.transfer.sender == arg.transfer.receiver
+          then (\cid -> [toInterfaceContractId @Holding cid]) <$> create Coin with
+            instrumentId = arg.transfer.instrumentId
+            owner = arg.transfer.sender
+            amount = 0.01
+          else pure []
+        pure TransferInstructionResult with
+          output = TransferInstructionResult_Completed with receiverHoldingCids = [receiverHoldingCid]
+          senderChangeCids = changeCids
+          meta = emptyMetadata
+
+      transferFactory_publicFetchImpl _self _arg =
+        pure TransferFactoryView with admin, meta = emptyMetadata
+
+-- | The second lock merges through a registry that returns sender change: the
+-- lock aborts and the tracked list and balance stay.
+testCustodyMergeWithSenderChangeAborts : Script ()
+testCustodyMergeWithSenderChangeAborts = do
+  env <- redTeamSetup
+  admin <- allocateParty "MergeChangeAdmin"
+  alice <- allocateParty "MergeChangeAlice"
+  changeFactoryCid <- submit (actAs env.issuer <> actAs admin) do
+    createCmd ChangeOnSelfTransferFactory with admin = env.issuer, preapprovedReceivers = [admin]
+  managerCid <- registerManagerAs env admin [] (issuerInstrument env) LockUnlock
+    (TransferFactoryCid (toInterfaceContractId @TransferFactory changeFactoryCid))
+    >>= setTestPeer env
+  lockFrom env alice managerCid 100000000
+  trackedBefore <- trackedHoldingsOf env managerCid
+  checkAttacksRejected
+    [ AttackCase "lock whose custody merge leaves sender change" "custody merge left sender change" $ do
+        coinCid <- mintIssuerCoin env alice 0.5
+        transferAttempt env alice managerCid (outboundTransferOf 50000000 [coinCid]) ]
+  trackedHoldingsOf env managerCid >>= (=== trackedBefore)
+  mgr <- managerOf env managerCid
+  (_, ledger) <- ledgerOf env mgr.managerAddress
+  ledger.balance === 1.0

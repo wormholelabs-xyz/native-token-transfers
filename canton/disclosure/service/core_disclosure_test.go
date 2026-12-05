@@ -26,8 +26,8 @@ import (
 const (
 	testCoreDisclosureURL     = "http://127.0.0.1:7600"
 	testCoreActiveAtOffset    = 42
-	vendoredCoreDARPath       = "../../dars/wormhole-core-0.13.0.dar"
-	vendoredCoreDARMainPrefix = "wormhole-core-0.13.0-"
+	vendoredCoreDARPath       = "../../dars/wormhole-core-0.14.0.dar"
+	vendoredCoreDARMainPrefix = "wormhole-core-0.14.0-"
 )
 
 // testContractID is a valid Canton contract id that spells label in hex after the 00 version prefix.
@@ -235,6 +235,8 @@ type coreServiceFlowCase struct {
 func coreServiceFlowCases() []coreServiceFlowCase {
 	lockUnlock := newBaseFixtures(tokenConfigLockUnlock)
 	burnMint := newBaseFixtures(tokenConfigBurnMint)
+	burnMintPendingToGuardianGovernance := burnMint
+	burnMintPendingToGuardianGovernance.pendingAdmin = burnMint.gg
 	digestQuery := func(b baseFixtures) string { return "manager=" + b.managerAddr + "&digest=" + b.digest }
 	nodeCoveringC := acsContractJSONWithArg(testCoreTemplateID(tailReplayNode), testContractID("node-c"), "bm9kZQ==", "sync1", replayNodeArg(lockUnlock.gg, lockUnlock.namespace, "c"))
 	nodeCoveringD := acsContractJSONWithArg(testCoreTemplateID(tailReplayNode), testContractID("node-d"), "bm9kZQ==", "sync1", replayNodeArg(lockUnlock.gg, lockUnlock.namespace, "d"))
@@ -282,7 +284,7 @@ func coreServiceFlowCases() []coreServiceFlowCase {
 		{
 			name: "accept-admin",
 			fixtures: flowFixtures{
-				tailNttManager: jsonArray(burnMint.managerJSON()),
+				tailNttManager: jsonArray(burnMintPendingToGuardianGovernance.managerJSON()),
 				tailCoreState:  jsonArray(burnMint.coreStateJSON()),
 				tailReplayNode: jsonArray(burnMint.replayNodeJSON("")),
 			},

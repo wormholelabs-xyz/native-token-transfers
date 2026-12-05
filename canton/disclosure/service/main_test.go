@@ -141,7 +141,7 @@ func TestCheckUpstreamTemplate(t *testing.T) {
 		{"right name and tail, name qualified", "ntt", "#ntt:Wormhole.Ntt.Manager:NttManager", false},
 		{"right tail, packageName ntt-evil", "ntt-evil", "0123abcd:Wormhole.Ntt.Manager:NttManager", true},
 		{"packageName missing", "", "0123abcd:Wormhole.Ntt.Manager:NttManager", true},
-		{"right name, wrong entity", "ntt", "0123abcd:Wormhole.Ntt.Manager:AdminTransferProposal", true},
+		{"right name, wrong entity", "ntt", "0123abcd:Wormhole.Ntt.Manager:Peer", true},
 		{"right name, wrong module", "ntt", "0123abcd:Wormhole.Ntt.Ledger:NttManager", true},
 		{"template id with no package qualifier", "ntt", "Wormhole.Ntt.Manager:NttManager", true},
 	}
@@ -529,7 +529,7 @@ func jsonArray(items ...string) string {
 // testNttManagerID is the NttManager fixture managerId, as the JSON Ledger API writes a Daml Int.
 const testNttManagerID = "5"
 
-// testConfigEpoch is the configEpoch of the NttManager fixture and of its proposals.
+// testConfigEpoch is the configEpoch of the NttManager fixture.
 const testConfigEpoch = "1"
 
 func nttManagerArg(admin, gg, nttCustody, reserveCustodian, namespace, managerAddress string, transceiverEmitterID int, instrumentAdmin, instrumentID, tokenConfig, factoryTag, factoryCid string) string {
@@ -573,8 +573,14 @@ func preapprovalArg(owner, instrumentAdmin, instrumentID string) string {
 	return fmt.Sprintf(`{"owner":%q,"instrumentId":{"admin":%q,"id":%q}}`, owner, instrumentAdmin, instrumentID)
 }
 
-func adminTransferProposalArg(admin, newAdmin, managerAddress string) string {
-	return fmt.Sprintf(`{"admin":%q,"newAdmin":%q,"managerAddress":{"tag":"NttManagerAddress","value":%q},"configEpoch":"`+testConfigEpoch+`"}`, admin, newAdmin, managerAddress)
+// withPendingAdmin adds the pendingAdmin field to an NttManager createArgument: null when
+// pendingAdmin is empty.
+func withPendingAdmin(managerArg, pendingAdmin string) string {
+	pendingAdminJSON := "null"
+	if pendingAdmin != "" {
+		pendingAdminJSON = fmt.Sprintf("%q", pendingAdmin)
+	}
+	return strings.TrimSuffix(managerArg, "}") + `,"pendingAdmin":` + pendingAdminJSON + "}"
 }
 
 func coinFactoryArg(admin string) string {
@@ -587,6 +593,7 @@ type baseFixtures struct {
 	admin, gg, nttCustody, namespace, managerAddr, digest, instrumentAdmin, instrumentID string
 	transceiverEmitterID                                                                 int
 	tokenConfig, factoryTag, factoryCid                                                  string
+	pendingAdmin                                                                         string // empty: none
 }
 
 // newBaseFixturesAdminedBy is newBaseFixtures with the admin role held by admin.
@@ -623,7 +630,7 @@ func (b baseFixtures) reserveCustodian() string {
 
 func (b baseFixtures) managerJSON() string {
 	return acsContractJSONWithArg("pkg:"+tailNttManager, "mgr-cid-1", "bWdy", "sync1",
-		nttManagerArg(b.admin, b.gg, b.nttCustody, b.reserveCustodian(), b.namespace, b.managerAddr, b.transceiverEmitterID, b.instrumentAdmin, b.instrumentID, b.tokenConfig, b.factoryTag, b.factoryCid))
+		withPendingAdmin(nttManagerArg(b.admin, b.gg, b.nttCustody, b.reserveCustodian(), b.namespace, b.managerAddr, b.transceiverEmitterID, b.instrumentAdmin, b.instrumentID, b.tokenConfig, b.factoryTag, b.factoryCid), b.pendingAdmin))
 }
 
 // transferPreapprovalJSON is owner's TransferPreapproval for the deployment's instrument, with
@@ -1058,50 +1065,22 @@ func TestFindPreapproval(t *testing.T) {
 	})
 }
 
-func TestFindAdminTransferProposal(t *testing.T) {
-	manager := daNttManager{Admin: "admin::1", GuardianGovernance: "gg::1", ManagerAddress: nttManagerAddressValue{nttManagerAddressHexText: strings.Repeat("aa", 32)}, ConfigEpoch: "3"}
-	proposalAt := func(contractID string, admin, newAdmin partyID, managerAddress nttManagerAddressValue, configEpoch json.Number) decodedEntry[daAdminTransferProposal] {
-		return decodedEntry[daAdminTransferProposal]{
-			entry: acsEntry{ContractID: contractID},
-			value: daAdminTransferProposal{Admin: admin, NewAdmin: newAdmin, ManagerAddress: managerAddress, ConfigEpoch: configEpoch},
-		}
-	}
-	proposal := func(contractID string, admin, newAdmin partyID, managerAddress nttManagerAddressValue) decodedEntry[daAdminTransferProposal] {
-		return proposalAt(contractID, admin, newAdmin, managerAddress, manager.ConfigEpoch)
-	}
-	exact := proposal("prop-exact", manager.Admin, manager.GuardianGovernance, manager.ManagerAddress)
+func TestPendingAdminIsGuardianGovernance(t *testing.T) {
+	guardianGovernance := partyID("gg::1")
+	stranger := partyID("stranger::1")
 	cases := []struct {
-		name           string
-		proposals      []decodedEntry[daAdminTransferProposal]
-		wantFound      bool
-		wantContractID string
-		wantStatus     int
+		name         string
+		pendingAdmin *partyID
+		want         bool
 	}{
-		{"exact", []decodedEntry[daAdminTransferProposal]{exact}, true, "prop-exact", 0},
-		{"admin wrong", []decodedEntry[daAdminTransferProposal]{proposal("p", "stranger::1", manager.GuardianGovernance, manager.ManagerAddress)}, false, "", 0},
-		{"newAdmin wrong", []decodedEntry[daAdminTransferProposal]{proposal("p", manager.Admin, "stranger::1", manager.ManagerAddress)}, false, "", 0},
-		{"managerAddress wrong", []decodedEntry[daAdminTransferProposal]{proposal("p", manager.Admin, manager.GuardianGovernance, nttManagerAddressValue{nttManagerAddressHexText: strings.Repeat("bb", 32)})}, false, "", 0},
-		{"configEpoch earlier", []decodedEntry[daAdminTransferProposal]{proposalAt("p", manager.Admin, manager.GuardianGovernance, manager.ManagerAddress, "2")}, false, "", 0},
-		{"configEpoch missing", []decodedEntry[daAdminTransferProposal]{proposalAt("p", manager.Admin, manager.GuardianGovernance, manager.ManagerAddress, "")}, false, "", 0},
-		{"earlier epoch plus current", []decodedEntry[daAdminTransferProposal]{proposalAt("p", manager.Admin, manager.GuardianGovernance, manager.ManagerAddress, "2"), exact}, true, "prop-exact", 0},
-		{"stranger plus real", []decodedEntry[daAdminTransferProposal]{proposal("p", "stranger::1", manager.GuardianGovernance, manager.ManagerAddress), exact}, true, "prop-exact", 0},
-		{"none", nil, false, "", 0},
-		{"two current-epoch proposals pick the lowest contract id", []decodedEntry[daAdminTransferProposal]{proposal("prop-b", manager.Admin, manager.GuardianGovernance, manager.ManagerAddress), proposal("prop-a", manager.Admin, manager.GuardianGovernance, manager.ManagerAddress)}, true, "prop-a", 0},
-		{"lowest contract id first", []decodedEntry[daAdminTransferProposal]{proposal("prop-a", manager.Admin, manager.GuardianGovernance, manager.ManagerAddress), proposal("prop-b", manager.Admin, manager.GuardianGovernance, manager.ManagerAddress)}, true, "prop-a", 0},
-		{"one contract id twice is 500", []decodedEntry[daAdminTransferProposal]{exact, exact}, false, "", http.StatusInternalServerError},
-		{"one contract id twice apart is 500", []decodedEntry[daAdminTransferProposal]{exact, proposal("prop-a", manager.Admin, manager.GuardianGovernance, manager.ManagerAddress), exact}, false, "", http.StatusInternalServerError},
-		{"empty contract id is 500", []decodedEntry[daAdminTransferProposal]{proposal("", manager.Admin, manager.GuardianGovernance, manager.ManagerAddress)}, false, "", http.StatusInternalServerError},
+		{"guardianGovernance", &guardianGovernance, true},
+		{"another party", &stranger, false},
+		{"none", nil, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			match, found, err := findAdminTransferProposal(tc.proposals, manager)
-			if tc.wantStatus != 0 {
-				requireFlowErrorStatus(t, err, tc.wantStatus)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tc.wantFound, found)
-			assert.Equal(t, tc.wantContractID, match.entry.ContractID)
+			manager := daNttManager{Admin: "admin::1", GuardianGovernance: guardianGovernance, PendingAdmin: tc.pendingAdmin}
+			assert.Equal(t, tc.want, pendingAdminIsGuardianGovernance(manager))
 		})
 	}
 }
@@ -1391,23 +1370,23 @@ func TestHandleFlows_SetPeer_EmitterAbsent_500(t *testing.T) {
 
 func TestHandleFlows_AcceptAdmin_LockUnlock_WithPot(t *testing.T) {
 	b := newBaseFixtures(tokenConfigLockUnlock)
+	b.pendingAdmin = b.gg
 	potCid := "pot-cid-2"
 	fixtures := flowFixtures{
-		tailNttManager:            jsonArray(b.managerJSON()),
-		tailCoreState:             jsonArray(b.coreStateJSON()),
-		tailReplayNode:            jsonArray(b.replayNodeJSON("")),
-		tailAdminTransferProposal: jsonArray(acsContractJSONWithArg("pkg:"+tailAdminTransferProposal, "prop-cid-1", "cHJvcA==", "sync1", adminTransferProposalArg(b.admin, b.gg, b.managerAddr))),
-		tailLockedLedger:          jsonArray(b.ledgerJSON(&potCid)),
-		tailCoin:                  jsonArray(acsContractJSONWithArg("pkg:"+tailCoin, potCid, "Y29pbg==", "sync1", "{}")),
-		tailCoinFactory:           jsonArray(b.factoryJSON()),
-		tailTransferPreapproval:   jsonArray(b.transferPreapprovalJSON(b.admin), b.transferPreapprovalJSON(b.gg), b.transferPreapprovalJSON(b.nttCustody)),
+		tailNttManager:          jsonArray(b.managerJSON()),
+		tailCoreState:           jsonArray(b.coreStateJSON()),
+		tailReplayNode:          jsonArray(b.replayNodeJSON("")),
+		tailLockedLedger:        jsonArray(b.ledgerJSON(&potCid)),
+		tailCoin:                jsonArray(acsContractJSONWithArg("pkg:"+tailCoin, potCid, "Y29pbg==", "sync1", "{}")),
+		tailCoinFactory:         jsonArray(b.factoryJSON()),
+		tailTransferPreapproval: jsonArray(b.transferPreapprovalJSON(b.admin), b.transferPreapprovalJSON(b.gg), b.transferPreapprovalJSON(b.nttCustody)),
 	}
 	srv := newFlowTestServer(t, fixtures)
 	rr := requestFlow(t, srv, "accept-admin", "manager="+b.managerAddr+"&digest="+b.digest)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	resp := decodeFlowResponse(t, rr)
 	assert.Equal(t,
-		[]string{roleNttManager, roleCoreState, roleCoveringReplayNode, roleAdminTransferProposal, roleLockedLedger, roleTrackedCustodyHolding(0), roleCommittedTransferFactory, roleNewCustodianTransferPreapproval},
+		[]string{roleNttManager, roleCoreState, roleCoveringReplayNode, roleLockedLedger, roleTrackedCustodyHolding(0), roleCommittedTransferFactory, roleNewCustodianTransferPreapproval},
 		rolesOf(resp.Disclosures))
 	assert.Equal(t, "pre-"+b.nttCustody, resp.Disclosures[len(resp.Disclosures)-1].ContractID)
 	assert.Empty(t, resp.Missing)
@@ -1415,16 +1394,16 @@ func TestHandleFlows_AcceptAdmin_LockUnlock_WithPot(t *testing.T) {
 
 func TestHandleFlows_AcceptAdmin_LockUnlock_NewCustodianPreapprovalAbsent_Missing(t *testing.T) {
 	b := newBaseFixtures(tokenConfigLockUnlock)
+	b.pendingAdmin = b.gg
 	potCid := "pot-cid-4"
 	fixtures := flowFixtures{
-		tailNttManager:            jsonArray(b.managerJSON()),
-		tailCoreState:             jsonArray(b.coreStateJSON()),
-		tailReplayNode:            jsonArray(b.replayNodeJSON("")),
-		tailAdminTransferProposal: jsonArray(acsContractJSONWithArg("pkg:"+tailAdminTransferProposal, "prop-cid-3", "cHJvcA==", "sync1", adminTransferProposalArg(b.admin, b.gg, b.managerAddr))),
-		tailLockedLedger:          jsonArray(b.ledgerJSON(&potCid)),
-		tailCoin:                  jsonArray(acsContractJSONWithArg("pkg:"+tailCoin, potCid, "Y29pbg==", "sync1", "{}")),
-		tailCoinFactory:           jsonArray(b.factoryJSON()),
-		tailTransferPreapproval:   jsonArray(b.transferPreapprovalJSON(b.gg)),
+		tailNttManager:          jsonArray(b.managerJSON()),
+		tailCoreState:           jsonArray(b.coreStateJSON()),
+		tailReplayNode:          jsonArray(b.replayNodeJSON("")),
+		tailLockedLedger:        jsonArray(b.ledgerJSON(&potCid)),
+		tailCoin:                jsonArray(acsContractJSONWithArg("pkg:"+tailCoin, potCid, "Y29pbg==", "sync1", "{}")),
+		tailCoinFactory:         jsonArray(b.factoryJSON()),
+		tailTransferPreapproval: jsonArray(b.transferPreapprovalJSON(b.gg)),
 	}
 	srv := newFlowTestServer(t, fixtures)
 	rr := requestFlow(t, srv, "accept-admin", "manager="+b.managerAddr+"&digest="+b.digest)
@@ -1436,43 +1415,27 @@ func TestHandleFlows_AcceptAdmin_LockUnlock_NewCustodianPreapprovalAbsent_Missin
 
 func TestHandleFlows_AcceptAdmin_LockUnlock_EmptyPot_NoNewCustodianPreapproval(t *testing.T) {
 	b := newBaseFixtures(tokenConfigLockUnlock)
+	b.pendingAdmin = b.gg
 	fixtures := flowFixtures{
-		tailNttManager:            jsonArray(b.managerJSON()),
-		tailCoreState:             jsonArray(b.coreStateJSON()),
-		tailReplayNode:            jsonArray(b.replayNodeJSON("")),
-		tailAdminTransferProposal: jsonArray(acsContractJSONWithArg("pkg:"+tailAdminTransferProposal, "prop-cid-4", "cHJvcA==", "sync1", adminTransferProposalArg(b.admin, b.gg, b.managerAddr))),
-		tailLockedLedger:          jsonArray(b.ledgerJSON(nil)),
-		tailTransferPreapproval:   jsonArray(b.transferPreapprovalJSON(b.nttCustody)),
+		tailNttManager:          jsonArray(b.managerJSON()),
+		tailCoreState:           jsonArray(b.coreStateJSON()),
+		tailReplayNode:          jsonArray(b.replayNodeJSON("")),
+		tailLockedLedger:        jsonArray(b.ledgerJSON(nil)),
+		tailTransferPreapproval: jsonArray(b.transferPreapprovalJSON(b.nttCustody)),
 	}
 	srv := newFlowTestServer(t, fixtures)
 	rr := requestFlow(t, srv, "accept-admin", "manager="+b.managerAddr+"&digest="+b.digest)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	resp := decodeFlowResponse(t, rr)
 	assert.Equal(t,
-		[]string{roleNttManager, roleCoreState, roleCoveringReplayNode, roleAdminTransferProposal, roleLockedLedger},
+		[]string{roleNttManager, roleCoreState, roleCoveringReplayNode, roleLockedLedger},
 		rolesOf(resp.Disclosures))
 	assert.Empty(t, resp.Missing)
 }
 
 func TestHandleFlows_AcceptAdmin_BurnMint_NoLedger(t *testing.T) {
 	b := newBaseFixtures(tokenConfigBurnMint)
-	fixtures := flowFixtures{
-		tailNttManager:            jsonArray(b.managerJSON()),
-		tailCoreState:             jsonArray(b.coreStateJSON()),
-		tailReplayNode:            jsonArray(b.replayNodeJSON("")),
-		tailAdminTransferProposal: jsonArray(acsContractJSONWithArg("pkg:"+tailAdminTransferProposal, "prop-cid-2", "cHJvcA==", "sync1", adminTransferProposalArg(b.admin, b.gg, b.managerAddr))),
-	}
-	srv := newFlowTestServer(t, fixtures)
-	rr := requestFlow(t, srv, "accept-admin", "manager="+b.managerAddr+"&digest="+b.digest)
-	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	resp := decodeFlowResponse(t, rr)
-	assert.Equal(t,
-		[]string{roleNttManager, roleCoreState, roleCoveringReplayNode, roleAdminTransferProposal},
-		rolesOf(resp.Disclosures))
-}
-
-func TestHandleFlows_AcceptAdmin_ProposalAbsent_Missing(t *testing.T) {
-	b := newBaseFixtures(tokenConfigBurnMint)
+	b.pendingAdmin = b.gg
 	fixtures := flowFixtures{
 		tailNttManager: jsonArray(b.managerJSON()),
 		tailCoreState:  jsonArray(b.coreStateJSON()),
@@ -1482,7 +1445,9 @@ func TestHandleFlows_AcceptAdmin_ProposalAbsent_Missing(t *testing.T) {
 	rr := requestFlow(t, srv, "accept-admin", "manager="+b.managerAddr+"&digest="+b.digest)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	resp := decodeFlowResponse(t, rr)
-	assert.Contains(t, missingRolesOf(resp.Missing), roleAdminTransferProposal)
+	assert.Equal(t,
+		[]string{roleNttManager, roleCoreState, roleCoveringReplayNode},
+		rolesOf(resp.Disclosures))
 }
 
 // ---------------------------------------------------------------------------
