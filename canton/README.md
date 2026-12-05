@@ -82,10 +82,10 @@ the upgrades of a package in order.
 
 Version 0.11.0 builds against core 0.14.0 (`019a56e7...`, SDK 3.7.3) and has
 the package id
-`d32446827c7fc510b0749b511f1e950ab0e179aa53723822245d4f9d8fd54c92`.
+`613e71d04f9db7799e01ed66f7e032b70ce353ec75030c69db39501110896989`.
 `wormhole-genesis` 0.7.0 builds against `ntt` 0.11.0 and core 0.14.0. It has
 the package id
-`70fb51b7bbd0b366c11549ae6a08d119b7baf8c3a83156c698fc9dfa3a957303`.
+`cf884c295af367d820d23935e57d5a8472553f170a278ad645f60b608b72d98d`.
 
 Version 0.11.0 changes these values:
 
