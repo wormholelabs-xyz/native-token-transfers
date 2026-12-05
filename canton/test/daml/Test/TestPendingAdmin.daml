@@ -1,0 +1,168 @@
+-- | One pending admin transfer per manager: 'ProposeAdminTransfer' records
+-- @pendingAdmin@ on the manager, both accept paths and 'RetractAdminTransfer'
+-- clear it, and a second proposal is refused while one is pending.
+module Test.TestPendingAdmin where
+
+import Daml.Script
+import DA.Assert ((===))
+import DA.Foldable (forA_)
+
+import Wormhole.Core.Fees (emptyExtraArgs)
+import Wormhole.Ntt.Manager
+import Test.TestConfigEpoch
+import Test.TestRedTeam
+
+data DeploymentKind = DeploymentKind with
+    label    : Text
+    deployAs : RedTeamEnv -> Party -> Script (ContractId NttManager)
+
+deploymentKinds : [DeploymentKind]
+deploymentKinds =
+  [ DeploymentKind "lock/unlock" deployLockUnlock
+  , DeploymentKind "burn/mint" deployBurnMint
+  ]
+
+-- | A second proposal, to another party or to the same one, is refused while one
+-- is pending; the first stays pending.
+testSecondAdminTransferProposalIsRefused : Script ()
+testSecondAdminTransferProposalIsRefused =
+  forA_ deploymentKinds \kind -> do
+    env <- redTeamSetup
+    admin <- allocateParty "PendingSecondAdmin"
+    first <- allocateParty "PendingSecondFirst"
+    second <- allocateParty "PendingSecondSecond"
+    managerCid <- kind.deployAs env admin
+    managerCid <- proposeAdminTransfer env managerCid first
+    checkAttacksRejected
+      [ AttackCase (kind.label <> ": proposal to another party") "an admin transfer is already pending" $
+          fmap (const ()) <$> trySubmit (withReads env [admin] []) do
+            exerciseCmd managerCid ProposeAdminTransfer with newAdmin = second
+      , AttackCase (kind.label <> ": proposal to the same party") "an admin transfer is already pending" $
+          fmap (const ()) <$> trySubmit (withReads env [admin] []) do
+            exerciseCmd managerCid ProposeAdminTransfer with newAdmin = first
+      ]
+    (.pendingAdmin) <$> managerOf env managerCid >>= (=== Some first)
+
+-- | The pending admin accepts: the role moves and the pending admin clears.
+testAcceptClearsThePendingAdmin : Script ()
+testAcceptClearsThePendingAdmin =
+  forA_ deploymentKinds \kind -> do
+    env <- redTeamSetup
+    admin <- allocateParty "PendingAcceptAdmin"
+    successor <- allocateParty "PendingAcceptSuccessor"
+    managerCid <- kind.deployAs env admin
+    managerCid <- proposeAdminTransfer env managerCid successor
+    managerAddress <- (.managerAddress) <$> managerOf env managerCid
+    acceptProposalAttempt env managerCid successor >>= expectAccepted (kind.label <> ": accept")
+    accepted <- managerCidAt env managerAddress >>= managerOf env
+    accepted.admin === successor
+    accepted.pendingAdmin === None
+
+-- | The quorum accepts by VAA: the role moves to gg and the pending admin clears.
+testAcceptByVaaClearsThePendingAdmin : Script ()
+testAcceptByVaaClearsThePendingAdmin =
+  forA_ deploymentKinds \kind -> do
+    env <- redTeamSetup
+    admin <- allocateParty "PendingVaaAdmin"
+    relayer <- allocateParty "PendingVaaRelayer"
+    managerCid <- kind.deployAs env admin
+    managerCid <- handToGuardianGovernance env relayer managerCid 1
+    accepted <- managerOf env managerCid
+    accepted.admin === env.gg
+    accepted.pendingAdmin === None
+
+-- | The admin retracts: the pending admin clears, the old pending admin cannot
+-- accept, and a new proposal is accepted.
+testRetractClearsThePendingAdmin : Script ()
+testRetractClearsThePendingAdmin = do
+  env <- redTeamSetup
+  admin <- allocateParty "PendingRetractAdmin"
+  first <- allocateParty "PendingRetractFirst"
+  second <- allocateParty "PendingRetractSecond"
+  managerCid <- deployLockUnlock env admin
+  managerCid <- proposeAdminTransfer env managerCid first
+  managerCid <- retractAdminTransfer env managerCid
+  (.pendingAdmin) <$> managerOf env managerCid >>= (=== None)
+  checkAttacksRejected
+    [ AttackCase "the retracted party accepts" "no pending admin transfer to the accepting party" $
+        acceptProposalAttempt env managerCid first
+    , AttackCase "retract with nothing pending" "no pending admin transfer to retract" $
+        fmap (const ()) <$> trySubmit (withReads env [admin] []) do
+          exerciseCmd managerCid RetractAdminTransfer
+    ]
+  managerCid <- proposeAdminTransfer env managerCid second
+  managerAddress <- (.managerAddress) <$> managerOf env managerCid
+  acceptProposalAttempt env managerCid second >>= expectAccepted "accept after retract"
+  (.admin) <$> (managerCidAt env managerAddress >>= managerOf env) >>= (=== second)
+
+-- | Only the pending admin accepts and only the admin retracts.
+testOnlyThePendingAdminAcceptsAndOnlyTheAdminRetracts : Script ()
+testOnlyThePendingAdminAcceptsAndOnlyTheAdminRetracts = do
+  env <- redTeamSetup
+  admin <- allocateParty "PendingAuthAdmin"
+  successor <- allocateParty "PendingAuthSuccessor"
+  stranger <- allocateParty "PendingAuthStranger"
+  managerCid <- deployLockUnlock env admin
+  managerCid <- proposeAdminTransfer env managerCid successor
+  checkAttacksRejected
+    [ AttackCase "a stranger accepts in its own name" "no pending admin transfer to the accepting party" $
+        acceptProposalAttempt env managerCid stranger
+    , AttackCase "a stranger accepts in the pending admin's name" "requires authorizers" $ do
+        mgr <- managerOf env managerCid
+        (ledgerCid, _) <- ledgerOf env mgr.managerAddress
+        fmap (const ()) <$> trySubmit (withReads env [stranger] [admin]) do
+          exerciseCmd managerCid AcceptAdminTransfer with
+            newAdmin = successor
+            ledgerCid = Some ledgerCid
+            vettedFactory = mgr.factory
+            extraArgs = emptyExtraArgs
+    , AttackCase "the pending admin retracts" "requires authorizers" $
+        fmap (const ()) <$> trySubmit (withReads env [successor] []) do
+          exerciseCmd managerCid RetractAdminTransfer
+    ]
+  (.pendingAdmin) <$> managerOf env managerCid >>= (=== Some successor)
+
+-- | The pending admin observes the manager while the transfer is pending.
+testThePendingAdminObservesTheManager : Script ()
+testThePendingAdminObservesTheManager = do
+  env <- redTeamSetup
+  admin <- allocateParty "PendingObserverAdmin"
+  successor <- allocateParty "PendingObserverSuccessor"
+  managerCid <- deployBurnMint env admin
+  beforeProposal <- queryContractId successor managerCid
+  fmap (.admin) beforeProposal === None
+  managerCid <- proposeAdminTransfer env managerCid successor
+  whilePending <- queryContractId successor managerCid
+  fmap (.pendingAdmin) whilePending === Some (Some successor)
+  managerCid <- retractAdminTransfer env managerCid
+  afterRetract <- queryContractId successor managerCid
+  fmap (.admin) afterRetract === None
+
+-- | The admin cannot name itself or the custody party.
+testProposalToTheAdminOrTheCustodyPartyIsRefused : Script ()
+testProposalToTheAdminOrTheCustodyPartyIsRefused = do
+  env <- redTeamSetup
+  admin <- allocateParty "PendingSelfAdmin"
+  managerCid <- deployLockUnlock env admin
+  checkAttacksRejected
+    [ AttackCase "proposal to the current admin" "admin transfer to the current admin" $
+        fmap (const ()) <$> trySubmit (withReads env [admin] []) do
+          exerciseCmd managerCid ProposeAdminTransfer with newAdmin = admin
+    , AttackCase "proposal to the custody party" "the custody party cannot hold the admin role" $
+        fmap (const ()) <$> trySubmit (withReads env [admin] []) do
+          exerciseCmd managerCid ProposeAdminTransfer with newAdmin = env.nttCustody
+    ]
+
+-- | A paused deployment still hands its admin role to gg by VAA.
+testAcceptAdminByVaaWorksWhilePaused : Script ()
+testAcceptAdminByVaaWorksWhilePaused = do
+  env <- redTeamSetup
+  admin <- allocateParty "PendingPausedAdmin"
+  relayer <- allocateParty "PendingPausedRelayer"
+  managerCid <- deployBurnMint env admin
+  managerCid <- submit (withReads env [admin] []) do
+    exerciseCmd managerCid SetPaused with newPaused = True
+  managerCid <- handToGuardianGovernance env relayer managerCid 1
+  handedOver <- managerOf env managerCid
+  handedOver.admin === env.gg
+  handedOver.paused === True

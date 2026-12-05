@@ -1,0 +1,126 @@
+-- | NTT "trimmed amount" (a 'WireAmountUint64' plus decimals, at most 8) and its
+-- conversions. All conversions truncate, so a receive never pays out more than
+-- was sent. Local amounts are whole-number 'Decimal's of token units.
+module Wormhole.Ntt.Amount where
+
+import DA.Numeric (cast, castAndRound)
+
+import Wormhole.Ntt.Get
+  ( WireAmountUint64, checkDecimalIsWholeNumber, wireAmountUint64Decimal, wireAmountUint64FromDecimal )
+
+-- | Wire amount: @amount@ whole units at @decimals@ places, at most 'maxTrimmedDecimals'.
+data TrimmedAmount = TrimmedAmount with
+    decimals : Int
+    amount   : WireAmountUint64
+  deriving (Eq, Show)
+
+-- | NTT trims amounts to at most this many decimals on the wire.
+maxTrimmedDecimals : Int
+maxTrimmedDecimals = 8
+
+-- | Local token decimals are at most the 10 fractional digits of 'Decimal'.
+maxTokenDecimals : Int
+maxTokenDecimals = 10
+
+-- | Largest @places@ for 'powerOfTen': 10^19 is above the 'Int' range.
+maxPowerOfTenPlaces : Int
+maxPowerOfTenPlaces = 18
+
+-- | @10 ^ places@ for @places@ in 0..18.
+powerOfTen : Int -> Int
+powerOfTen places
+  | places < 0 || places > maxPowerOfTenPlaces =
+      error ("ntt: powerOfTen of " <> show places <> " places outside 0..18")
+  | otherwise = foldl (\accumulated _ -> accumulated * 10) 1 [1 .. places]
+
+-- | @10 ^ places@ as 'Decimal', for @places@ in 0..18.
+decimalPowerOfTen : Int -> Decimal
+decimalPowerOfTen places = intToDecimal (powerOfTen places)
+
+-- | The whole number at or below a non-negative @value@.
+floorToWholeNumber : Decimal -> Decimal
+floorToWholeNumber value
+  | value < 0.0 = error "ntt: floorToWholeNumber of a negative value"
+  | otherwise =
+      let nearest : Numeric 0 = castAndRound value
+          nearestDecimal : Decimal = cast nearest
+      in if nearestDecimal <= value then nearestDecimal else nearestDecimal - 1.0
+
+-- | @floor(dividend / 10^places)@ for a non-negative whole-number @dividend@. The
+-- 'Decimal' quotient rounds at 10 fractional digits, so the estimate is corrected
+-- by at most one unit against exact products.
+floorDivideByPowerOfTen : Decimal -> Int -> Decimal
+floorDivideByPowerOfTen dividend places
+  | dividend < 0.0 = error "ntt: floorDivideByPowerOfTen of a negative dividend"
+  | not (checkDecimalIsWholeNumber dividend) = error "ntt: floorDivideByPowerOfTen of a fractional dividend"
+  | otherwise =
+      let divisor = decimalPowerOfTen places
+          estimate = floorToWholeNumber (dividend / divisor)
+          quotient
+            | estimate * divisor > dividend = estimate - 1.0
+            | (estimate + 1.0) * divisor <= dividend = estimate + 1.0
+            | otherwise = estimate
+      in if quotient * divisor <= dividend && dividend < (quotient + 1.0) * divisor
+           then quotient
+           else error "ntt: floorDivideByPowerOfTen did not converge"
+
+-- | A whole-number local amount at @fromDecimals@ trimmed to @wireDecimals@.
+trimToDecimals : Decimal -> Int -> Int -> TrimmedAmount
+trimToDecimals rawAmount fromDecimals wireDecimals
+  | not (checkDecimalIsWholeNumber rawAmount) = error ("ntt: raw amount " <> show rawAmount <> " is not a whole number")
+  | wireDecimals < 0 || wireDecimals > fromDecimals = error ("ntt: cannot trim " <> show fromDecimals <> " to " <> show wireDecimals <> " decimals")
+  | otherwise = TrimmedAmount with
+      decimals = wireDecimals
+      amount = wireAmountUint64FromDecimal (floorDivideByPowerOfTen rawAmount (fromDecimals - wireDecimals))
+
+-- | Local amount to wire form, truncating below 10^-8. Ignores the destination's
+-- decimals; see 'trimAmountTo'.
+trimToWireDecimals : Decimal -> Int -> TrimmedAmount
+trimToWireDecimals rawAmount fromDecimals =
+  trimToDecimals rawAmount fromDecimals (min maxTrimmedDecimals fromDecimals)
+
+-- | Local amount to wire form at @min(8, fromDecimals, toDecimals)@ decimals, as the
+-- reference implementation does. Never scales up. Callers must reject a
+-- @rawAmount@ that does not round-trip (dust check in 'Wormhole.Ntt.Manager.Transfer').
+trimAmountTo : Decimal -> Int -> Int -> TrimmedAmount
+trimAmountTo rawAmount fromDecimals toDecimals =
+  trimToDecimals rawAmount fromDecimals (min maxTrimmedDecimals (min fromDecimals toDecimals))
+
+-- | Wire amount rescaled to whole units at @toDecimals@, truncating.
+untrimToDecimals : TrimmedAmount -> Int -> Decimal
+untrimToDecimals trimmed toDecimals =
+  let wireAmount = wireAmountUint64Decimal trimmed.amount
+  in if toDecimals >= trimmed.decimals
+       then wireAmount * decimalPowerOfTen (toDecimals - trimmed.decimals)
+       else floorDivideByPowerOfTen wireAmount (trimmed.decimals - toDecimals)
+
+-- | Wire amount as 'Decimal'. Exact for @decimals <= 10@ (Daml 'Decimal' scale);
+-- registration enforces that bound on token decimals.
+trimmedToDecimal : TrimmedAmount -> Decimal
+trimmedToDecimal trimmed = wireAmountUint64Decimal trimmed.amount / tenToThe trimmed.decimals
+
+-- | @10 ^ places@ as 'Decimal', for @places@ in 0..10.
+tenToThe : Int -> Decimal
+tenToThe places
+  | places < 0 || places > maxTokenDecimals = error ("ntt: tenToThe of " <> show places <> " places")
+  | otherwise = decimalPowerOfTen places
+
+-- | @value@ truncated to @places@ fractional digits. Exact for @value >= 0@,
+-- @value < 10^19@ and @places@ in 0..7, the range 'untrimToDecimal' calls it in.
+floorToScale : Int -> Decimal -> Decimal
+floorToScale places value
+  | places < 0 || places >= maxTrimmedDecimals = error ("ntt: floorToScale to " <> show places <> " places")
+  | value < 0.0 = error "ntt: floorToScale of a negative value"
+  | otherwise = floorToWholeNumber (value * tenToThe places) / tenToThe places
+
+-- | Inbound wire amount at @wireDecimals@ as the local token's 'Decimal',
+-- truncated to @tokenDecimals@ so a release or mint never exceeds the token's
+-- precision. Every step stays in 'Decimal'.
+untrimToDecimal : WireAmountUint64 -> Int -> Int -> Decimal
+untrimToDecimal wireAmount wireDecimals tokenDecimals
+  | wireDecimals < 0 || wireDecimals > maxTrimmedDecimals =
+      error ("ntt: wire decimals " <> show wireDecimals <> " outside 0..8")
+  | tokenDecimals < 0 || tokenDecimals > maxTokenDecimals =
+      error ("ntt: token decimals " <> show tokenDecimals <> " outside 0..10")
+  | tokenDecimals >= wireDecimals = wireAmountUint64Decimal wireAmount / tenToThe wireDecimals
+  | otherwise = floorToScale tokenDecimals (wireAmountUint64Decimal wireAmount / tenToThe wireDecimals)

@@ -8,6 +8,7 @@
     "rebuild": "bun run --filter '*' rebuild",
     "build:solana": "bun run --filter '@wormhole-foundation/sdk-definitions-ntt' build && bun run --filter '@wormhole-foundation/sdk-solana-ntt' build",
     "build:evm": "bun run --filter '@wormhole-foundation/sdk-definitions-ntt' build && bun run --filter '@wormhole-foundation/sdk-evm-ntt' build",
+    "build:canton": "bun run --filter '@wormhole-foundation/sdk-definitions-ntt' build && bun run --filter '@wormhole-foundation/sdk-canton-ntt' build",
     "build:sui": "bun run --filter '@wormhole-foundation/sdk-definitions-ntt' build && bun run --filter '@wormhole-foundation/sdk-sui-ntt' build",
     "typecheck:cli": "bun run --filter '@wormhole-foundation/ntt-cli' typecheck",
     "generate": "bun run --filter '*' generate",
@@ -26,6 +27,7 @@
     "@solana/spl-token-metadata": "^0.1.6",
     "@solana/web3.js": "^1.95.8",
     "@types/jest": "^29.5.12",
+    "@wormhole-foundation/sdk-base": "file:./vendor/wormhole-foundation-sdk-base-6.1.6-canton.tgz",
     "@types/node": "^20.12.2",
     "@wormhole-foundation/sdk": "6.1.6",
     "@wormhole-foundation/wormchain-sdk": "^0.0.1",
@@ -33,7 +35,9 @@
     "prettier": "3.6.2",
     "ts-jest": "^29.1.2",
     "tsx": "^4.7.2",
-    "typescript": "^5.1.1"
+    "typescript": "^5.1.1",
+    "@wormhole-foundation/sdk-canton": "file:./vendor/wormhole-foundation-sdk-canton-6.1.6.tgz",
+    "@wormhole-foundation/sdk-canton-core": "file:./vendor/wormhole-foundation-sdk-canton-core-6.1.6.tgz"
   },
   "workspaces": [
     "sdk/definitions",
@@ -41,6 +45,7 @@
     "solana",
     "sui/ts",
     "xrpl/ts",
+    "canton/ts",
     "sdk/route",
     "sdk/examples",
     "cli"
@@ -48,7 +53,23 @@
   "overrides": {
     "@types/jest": "^29.5.12",
     "@wormhole-foundation/sdk-sui": "6.1.6",
-    "@wormhole-foundation/sdk-sui-core": "6.1.6"
+    "@wormhole-foundation/sdk-sui-core": "6.1.6",
+    "@wormhole-foundation/sdk-base": "file:./vendor/wormhole-foundation-sdk-base-6.1.6-canton.tgz",
+    "@wormhole-foundation/sdk-canton": "file:./vendor/wormhole-foundation-sdk-canton-6.1.6.tgz",
+    "@wormhole-foundation/sdk-canton-core": "file:./vendor/wormhole-foundation-sdk-canton-core-6.1.6.tgz",
+    "@babel/core": "7.29.13",
+    "@protobufjs/utf8": "1.1.2",
+    "baseline-browser-mapping": "2.11.38",
+    "browserslist": "4.28.9",
+    "diff": "4.0.4",
+    "follow-redirects": "1.16.3",
+    "form-data": "4.0.6",
+    "handlebars": "4.7.10",
+    "js-yaml": "3.15.2",
+    "lodash": "4.18.1",
+    "tmp": "0.2.7",
+    "valibot": "1.4.2",
+    "viem": "2.55.19"
   },
   "dependencies": {
     "@wormhole-foundation/sdk-sui": "6.1.6",

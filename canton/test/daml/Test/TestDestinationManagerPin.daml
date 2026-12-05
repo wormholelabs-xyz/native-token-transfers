@@ -1,0 +1,105 @@
+-- | 'Transfer' pins the destination manager the caller selected: the peer
+-- manager for the recipient chain must equal @expectedRecipientManagerAddress@,
+-- checked before any token moves.
+module Test.TestDestinationManagerPin where
+
+import Daml.Script
+import DA.Assert ((===))
+
+import Splice.Api.Token.HoldingV1 (InstrumentId (..))
+import Splice.Api.Token.TransferInstructionV1 (TransferFactory)
+import Token.CIP0056.Coin (Coin (..))
+import Token.CIP0056.CoinFactory (CoinFactory (..))
+import Token.CIP0056.CoinTransfer (TransferPreapproval (..))
+import Wormhole.Ntt.Manager
+import Test.TestNtt (bytes32FromTail, resolveEmitter)
+import Test.TestRedTeam
+
+wrongDestinationRejection : Text
+wrongDestinationRejection = "peer manager for the recipient chain is not the expected destination manager"
+
+-- | Lock/unlock: a wrong destination manager moves nothing; the peer's manager locks.
+testLockRequiresTheSelectedDestinationManager : Script ()
+testLockRequiresTheSelectedDestinationManager = do
+  env <- redTeamSetup
+  admin <- allocateParty "PinLockAdmin"
+  alice <- allocateParty "PinLockAlice"
+  managerCid <- deployLockUnlock env admin
+  coinCid <- mintIssuerCoin env alice 1.0
+  checkAttacksRejected
+    [ AttackCase "lock toward another destination manager" wrongDestinationRejection $
+        transferAttempt env alice managerCid
+          ((outboundTransferOf 100000000 [coinCid]) with expectedRecipientManagerAddress = Some (bytes32FromTail "b1"))
+    , AttackCase "lock toward this deployment's own address as destination" wrongDestinationRejection $ do
+        mgr <- managerOf env managerCid
+        transferAttempt env alice managerCid
+          ((outboundTransferOf 100000000 [coinCid]) with expectedRecipientManagerAddress = Some mgr.managerAddress)
+    ]
+  coinBalance env.issuer alice (issuerInstrument env) >>= (=== 1.0)
+  transferAttempt env alice managerCid
+    ((outboundTransferOf 100000000 [coinCid]) with expectedRecipientManagerAddress = Some testPeerManagerAddress)
+    >>= expectAccepted "lock toward the peer manager"
+  coinBalance env.issuer alice (issuerInstrument env) >>= (=== 0.0)
+
+-- | Burn/mint: a wrong destination manager burns nothing; the peer's manager burns.
+testBurnRequiresTheSelectedDestinationManager : Script ()
+testBurnRequiresTheSelectedDestinationManager = do
+  env <- redTeamSetup
+  admin <- allocateParty "PinBurnAdmin"
+  alice <- allocateParty "PinBurnAlice"
+  managerCid <- deployBurnMint env admin
+  mgr <- managerOf env managerCid
+  bridgedFactoryCid <- case mgr.factory of
+    BurnMintFactoryCid cid -> pure cid
+    TransferFactoryCid _ -> abort "not a burn/mint factory"
+  coinCid <- mintCoinVia env.gg bridgedFactoryCid mgr.instrumentId alice 1.0
+  checkAttacksRejected
+    [ AttackCase "burn toward another destination manager" wrongDestinationRejection $
+        transferAttempt env alice managerCid
+          ((outboundTransferOf 100000000 [coinCid]) with expectedRecipientManagerAddress = Some (bytes32FromTail "b1"))
+    ]
+  coinBalance env.gg alice mgr.instrumentId >>= (=== 1.0)
+  transferAttempt env alice managerCid (outboundTransferOf 100000000 [coinCid])
+    >>= expectAccepted "burn toward the peer manager"
+  coinBalance env.gg alice mgr.instrumentId >>= (=== 0.0)
+
+-- | A stranger's lock/unlock deployment on its own registry sends with the
+-- destination pin. Only the stranger, its user and the registry admin submit.
+testStrangerDeploymentSendsWithTheDestinationPin : Script ()
+testStrangerDeploymentSendsWithTheDestinationPin = do
+  env <- redTeamSetup
+  stranger <- allocateParty "PinStranger"
+  user <- allocateParty "PinStrangerUser"
+  strangerFactoryCid <- submit stranger do createCmd CoinFactory with admin = stranger
+  let strangerInstrument = InstrumentId with admin = stranger, id = "STRANGER"
+  managerCid <- registerManagerAs env stranger [] strangerInstrument LockUnlock
+      (TransferFactoryCid (toInterfaceContractId @TransferFactory strangerFactoryCid))
+    >>= setTestPeer env
+  coinCid <- mintCoinVia stranger (toInterfaceContractId strangerFactoryCid) strangerInstrument user 1.0
+  custodianPreapprovalCid <- submit stranger do
+    createCmd TransferPreapproval with owner = stranger, instrumentId = strangerInstrument
+  mgr <- managerOf env managerCid
+  transceiverEmitterCid <- resolveEmitter env.gg mgr.transceiverEmitterId
+  (ledgerCid, _) <- ledgerOf env mgr.managerAddress
+  let send expectedRecipientManagerAddress = trySubmit (withReads env [user] [stranger]) do
+        exerciseCmd managerCid Transfer with
+          user
+          transceiverEmitterCid
+          coreStateCid = env.coreStateCid
+          ledgerCid = Some ledgerCid
+          recipientChain = peerChainId
+          recipientAddress = bytes32FromTail "ee"
+          rawAmount = 100000000.0
+          nonce = 0
+          consistencyLevel = 0
+          inputHoldingCids = [coinCid]
+          feeAllocation = None
+          extraArgs = receiverPreapprovalArgs custodianPreapprovalCid
+          expectedManagerAddress = mgr.managerAddress
+          expectedRecipientManagerAddress
+  checkAttacksRejected
+    [ AttackCase "stranger deployment, wrong destination" wrongDestinationRejection $
+        fmap (const ()) <$> send (bytes32FromTail "b1") ]
+  send testPeerManagerAddress >>= expectAccepted "stranger deployment send"
+  coins <- query @Coin stranger
+  sum [ coin.amount | (_, coin) <- coins, coin.owner == stranger ] === 1.0

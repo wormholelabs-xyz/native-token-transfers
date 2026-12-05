@@ -1,0 +1,192 @@
+-- | 'ProposeAdminTransferByVaa': the quorum hands a gg-adminned deployment back to
+-- a party with a 'ProposeAdminTransferByGovernance' VAA (action 6). The VAA sets
+-- @pendingAdmin@; the named party completes with 'AcceptAdminTransfer', which
+-- moves a lock/unlock reserve from @nttCustody@ to it.
+module Test.TestAdminHandoffByVaa where
+
+import Daml.Script
+import DA.Assert ((===))
+import DA.Foldable (forA_)
+import DA.Text qualified as T
+
+import Wormhole.Core.Bytes
+import Wormhole.Core.Setup (defaultGovernanceContract, solanaGovernanceChainId)
+import Wormhole.Ntt.Get (runGet)
+import Wormhole.Ntt.Manager
+import Wormhole.Ntt.Payload
+import Test.TestConfigEpoch
+import Test.TestNtt (cantonChainId)
+import Test.TestPauseByVaa (setPausedByVaaAttempt)
+import Test.TestRedTeam
+
+proposeAdminTransferVaa : RedTeamEnv -> Int -> NttManager -> Party -> Script EncodedVaa
+proposeAdminTransferVaa env sequence mgr newAdmin = governanceVaa env sequence ProposeAdminTransferByGovernance with
+  chain = cantonChainId, managerAddress = mgr.managerAddress, configEpoch = mgr.configEpoch, newAdmin
+
+-- | A propose-admin-transfer packet for @mgr@ with a declared party length and raw party bytes.
+proposeAdminTransferPacketWith : NttManager -> Int -> HexBytes -> HexBytes
+proposeAdminTransferPacketWith mgr declaredPartyLength partyBytes =
+  nttGovernanceModule
+    <> intToHexByte nttGovernanceProposeAdminTransferAction
+    <> intToBytesN cantonChainId 2
+    <> hexBytesOf mgr.managerAddress
+    <> intToBytesN mgr.configEpoch 8
+    <> intToBytesN declaredPartyLength 2
+    <> partyBytes
+
+-- | A guardian-signed governance VAA over raw @packet@ bytes.
+signedGovernancePacket : RedTeamEnv -> Int -> HexBytes -> Script EncodedVaa
+signedGovernancePacket env sequence packet = signVaa env.guardianKey VaaSpec with
+  guardianSetIndex = 0
+  emitterChain = solanaGovernanceChainId
+  emitterAddress = defaultGovernanceContract
+  sequence
+  payload = parseHexBytesAsOrAbort packet
+
+proposeAdminTransferByVaaAttempt : RedTeamEnv -> Party -> ContractId NttManager -> EncodedVaa -> Script (Either SubmitError ())
+proposeAdminTransferByVaaAttempt env relayer managerCid vaaBytes = do
+  mgr <- managerOf env managerCid
+  replayNodeCid <- replayNodeFor env mgr (inboundCallBy env relayer relayer) vaaBytes
+  fmap (const ()) <$> trySubmit (withReads env [relayer] []) do
+    exerciseCmd managerCid ProposeAdminTransferByVaa with
+      executor = relayer
+      coreStateCid = env.coreStateCid
+      replayNodeCid
+      vaaBytes
+
+----------------------------------------------------------------------
+-- Positive
+----------------------------------------------------------------------
+
+-- | Lock/unlock: the quorum holds the reserve, hands the role to a party by VAA,
+-- and the party accepts. The reserve moves from nttCustody to the party.
+testHandoffByVaaMovesTheReserveToTheNewAdmin : Script ()
+testHandoffByVaaMovesTheReserveToTheNewAdmin = do
+  env <- redTeamSetup
+  admin <- allocateParty "HandoffReserveAdmin"
+  successor <- allocateParty "HandoffReserveSuccessor"
+  alice <- allocateParty "HandoffReserveAlice"
+  relayer <- allocateParty "HandoffReserveRelayer"
+  managerCid <- deployLockUnlock env admin
+  lockFrom env alice managerCid 100000000
+  managerCid <- acceptQuorumCustody env relayer managerCid 1
+  ggAdminned <- managerOf env managerCid
+  coinBalance env.issuer env.nttCustody (issuerInstrument env) >>= (=== 1.0)
+  proposeAdminTransferVaa env 2 ggAdminned successor >>= proposeAdminTransferByVaaAttempt env relayer managerCid
+    >>= expectAccepted "propose by VAA"
+  managerCid <- managerCidAt env ggAdminned.managerAddress
+  proposed <- managerOf env managerCid
+  proposed.admin === env.gg
+  proposed.pendingAdmin === Some successor
+  proposed.configEpoch === ggAdminned.configEpoch + 1
+  acceptProposalAttempt env managerCid successor >>= expectAccepted "accept"
+  handedBack <- managerCidAt env ggAdminned.managerAddress >>= managerOf env
+  handedBack.admin === successor
+  handedBack.reserveCustodian === successor
+  handedBack.pendingAdmin === None
+  handedBack.configEpoch === proposed.configEpoch + 1
+  coinBalance env.issuer successor (issuerInstrument env) >>= (=== 1.0)
+  coinBalance env.issuer env.nttCustody (issuerInstrument env) >>= (=== 0.0)
+  (_, ledger) <- ledgerOf env ggAdminned.managerAddress
+  ledger.balance === 1.0
+  ledger.admin === successor
+
+-- | Burn/mint: the handoff by VAA moves only the role.
+testHandoffByVaaOnABurnMintDeployment : Script ()
+testHandoffByVaaOnABurnMintDeployment = do
+  env <- redTeamSetup
+  admin <- allocateParty "HandoffMintAdmin"
+  successor <- allocateParty "HandoffMintSuccessor"
+  relayer <- allocateParty "HandoffMintRelayer"
+  managerCid <- deployBurnMint env admin
+  managerCid <- handToGuardianGovernance env relayer managerCid 1
+  ggAdminned <- managerOf env managerCid
+  proposeAdminTransferVaa env 2 ggAdminned successor >>= proposeAdminTransferByVaaAttempt env relayer managerCid
+    >>= expectAccepted "propose by VAA"
+  managerCid <- managerCidAt env ggAdminned.managerAddress
+  acceptProposalAttempt env managerCid successor >>= expectAccepted "accept"
+  handedBack <- managerCidAt env ggAdminned.managerAddress >>= managerOf env
+  handedBack.admin === successor
+  handedBack.pendingAdmin === None
+  handedBack.factory === ggAdminned.factory
+
+----------------------------------------------------------------------
+-- Negative
+----------------------------------------------------------------------
+
+testProposeAdminTransferByVaaRejections : Script ()
+testProposeAdminTransferByVaaRejections = do
+  env <- redTeamSetup
+  admin <- allocateParty "HandoffRejectAdmin"
+  partyAdmin <- allocateParty "HandoffRejectPartyAdmin"
+  successor <- allocateParty "HandoffRejectSuccessor"
+  other <- allocateParty "HandoffRejectOther"
+  relayer <- allocateParty "HandoffRejectRelayer"
+  partyAdminnedCid <- deployBurnMint env partyAdmin
+  partyAdminned <- managerOf env partyAdminnedCid
+  managerCid <- deployBurnMint env admin
+  managerCid <- handToGuardianGovernance env relayer managerCid 1
+  mgr <- managerOf env managerCid
+  let longPartyBytes = utf8Bytes (T.implode (replicate 256 "a"))
+  checkAttacksRejected
+    [ AttackCase "handoff VAA on a deployment gg does not administer" "manager is not governance-adminned" $
+        proposeAdminTransferVaa env 2 partyAdminned successor >>= proposeAdminTransferByVaaAttempt env relayer partyAdminnedCid
+    , AttackCase "handoff to guardianGovernance" "the new admin is guardianGovernance" $
+        proposeAdminTransferVaa env 3 mgr env.gg >>= proposeAdminTransferByVaaAttempt env relayer managerCid
+    , AttackCase "handoff to the custody party" "the custody party cannot hold the admin role" $
+        proposeAdminTransferVaa env 4 mgr env.nttCustody >>= proposeAdminTransferByVaaAttempt env relayer managerCid
+    , AttackCase "handoff at a stale epoch" "wrong config epoch" $
+        proposeAdminTransferVaa env 5 (mgr with configEpoch = mgr.configEpoch - 1) successor
+          >>= proposeAdminTransferByVaaAttempt env relayer managerCid
+    , AttackCase "party length 0" "new admin party id length 0 outside 1..255" $
+        signedGovernancePacket env 6 (proposeAdminTransferPacketWith mgr 0 mempty)
+          >>= proposeAdminTransferByVaaAttempt env relayer managerCid
+    , AttackCase "party length 256" "new admin party id length 256 outside 1..255" $
+        signedGovernancePacket env 7 (proposeAdminTransferPacketWith mgr 256 longPartyBytes)
+          >>= proposeAdminTransferByVaaAttempt env relayer managerCid
+    , AttackCase "party bytes that are not a party id" "new admin is not a party id" $
+        signedGovernancePacket env 8 (proposeAdminTransferPacketWith mgr 3 (parseHexTextOrAbort "ff2121"))
+          >>= proposeAdminTransferByVaaAttempt env relayer managerCid
+    , AttackCase "trailing byte" "left over" $ do
+        let partyBytes = utf8Bytes (partyToText successor)
+        signedGovernancePacket env 9
+          (proposeAdminTransferPacketWith mgr (byteLength partyBytes) partyBytes <> intToHexByte 0)
+          >>= proposeAdminTransferByVaaAttempt env relayer managerCid
+    , AttackCase "accept-admin VAA for this manager and epoch" "not a propose-admin-transfer action" $
+        governanceVaa env 10 (AcceptAdminToGovernance with
+          chain = cantonChainId, managerAddress = mgr.managerAddress, configEpoch = mgr.configEpoch)
+          >>= proposeAdminTransferByVaaAttempt env relayer managerCid
+    , AttackCase "handoff VAA relayed to SetPausedByVaa" "not a set-paused action" $
+        proposeAdminTransferVaa env 11 mgr successor >>= setPausedByVaaAttempt env relayer managerCid
+    ]
+  replayedVaa <- proposeAdminTransferVaa env 12 mgr successor
+  proposeAdminTransferByVaaAttempt env relayer managerCid replayedVaa >>= expectAccepted "first handoff VAA"
+  proposedCid <- managerCidAt env mgr.managerAddress
+  proposed <- managerOf env proposedCid
+  checkAttacksRejected
+    [ AttackCase "second handoff while one is pending" "an admin transfer is already pending" $
+        proposeAdminTransferVaa env 13 proposed other >>= proposeAdminTransferByVaaAttempt env relayer proposedCid
+    , AttackCase "replayed handoff VAA" "digest already consumed" $
+        proposeAdminTransferByVaaAttempt env relayer proposedCid replayedVaa
+    , AttackCase "another party accepts the handoff" "no pending admin transfer to the accepting party" $
+        acceptProposalAttempt env proposedCid other
+    ]
+  (.pendingAdmin) <$> managerOf env proposedCid >>= (=== Some successor)
+
+-- | The packet carries the party id between both length bounds and round-trips.
+testProposeAdminTransferPayloadRoundTrips : Script ()
+testProposeAdminTransferPayloadRoundTrips = do
+  newAdmin <- allocateParty "HandoffPayloadNewAdmin"
+  let action = ProposeAdminTransferByGovernance with
+        chain = cantonChainId
+        managerAddress = parseHexTextOrAbort "00000000000000000000000000000000000000000000000000000000000000aa"
+        configEpoch = 3
+        newAdmin
+      packet = nttGovernancePacketBytes action
+      partyByteCount = byteLength (utf8Bytes (partyToText newAdmin))
+  byteLength packet === 75 + 2 + partyByteCount
+  runGet getNttGovernance packet === Right action
+  forA_ [partyByteCount - 1, partyByteCount + 1] \declaredLength ->
+    case runGet getNttGovernance (sliceBytes 0 75 packet <> intToBytesN declaredLength 2 <> sliceFrom 77 packet) of
+      Left _ -> pure ()
+      Right parsed -> abort ("declared length " <> show declaredLength <> " parsed as " <> show parsed)
