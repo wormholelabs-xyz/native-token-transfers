@@ -1,4 +1,3 @@
-import { CORE_PACKAGE_ID } from "@wormhole-foundation/sdk-canton";
 import type { NttAnchorPolicy, NttFlow } from "../src/index.js";
 import {
   NttAnchorError,
@@ -9,7 +8,13 @@ import {
   verifyFlow,
 } from "../src/index.js";
 import { SANDBOX } from "./fixtures/sandbox.js";
-import { MANAGERS, RECORDED_NTT_PACKAGE_ID, SETUP, copy } from "./helpers.js";
+import {
+  MANAGERS,
+  RECORDED_CORE_PACKAGE_ID,
+  RECORDED_NTT_PACKAGE_ID,
+  SETUP,
+  copy,
+} from "./helpers.js";
 
 function policyOf(deployment: "burning" | "locking"): NttAnchorPolicy {
   return {
@@ -17,7 +22,7 @@ function policyOf(deployment: "burning" | "locking"): NttAnchorPolicy {
     managerAddress: SETUP[deployment].managerAddress,
     reserveCustodian: SETUP[deployment].reserveCustodian,
     nttPackageIds: [RECORDED_NTT_PACKAGE_ID],
-    corePackageIds: [CORE_PACKAGE_ID],
+    corePackageIds: [RECORDED_CORE_PACKAGE_ID],
     instrument: {
       admin: SETUP[deployment].instrumentAdmin,
       id: SETUP[deployment].instrumentId,

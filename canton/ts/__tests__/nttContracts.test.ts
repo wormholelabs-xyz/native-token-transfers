@@ -411,7 +411,7 @@ function replayNodeBytes(input: ReplayNodeInput = {}): Uint8Array {
   );
 }
 
-describe("ReplayNode layout (wormhole-core 0.13.0)", () => {
+describe("ReplayNode layout (wormhole-core 0.14.0)", () => {
   const digest = "7e".repeat(32);
 
   it("reads the recorded covering node: the redeemed digest is in its consumed set", () => {
