@@ -193,10 +193,10 @@ function sandboxFixture(recording: Recording) {
     mintDuplicateError: namedValue(recording, "mintDuplicateError"),
     mintReplayError: namedValue(recording, "mintReplayError"),
     releaseReplayError: namedValue(recording, "releaseReplayError"),
-    releaseBelowLedgerReplayError: namedValue(
-      recording,
-      "releaseBelowLedgerReplayError"
-    ),
+    releaseBelowLedger: {
+      vaa: namedValue(recording, "releaseBelowLedgerVaa"),
+      replayError: namedValue(recording, "releaseBelowLedgerReplayError"),
+    },
     executed: {
       vaa: namedValue(recording, "executedVaa"),
       before: flowAt(recording, "executedFlowBefore"),
@@ -220,6 +220,8 @@ function sandboxFixture(recording: Recording) {
     setOwner: {
       envelope: namedValue(recording, "setOwnerEnvelope"),
       acs: namedValue(recording, "setOwnerAcs"),
+      ...flowAt(recording, "proposeFlow"),
+      managers: namedValue(recording, "proposeManagers"),
     },
     accept: {
       envelope: namedValue(recording, "acceptEnvelope"),

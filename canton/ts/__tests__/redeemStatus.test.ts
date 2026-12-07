@@ -4,6 +4,7 @@ import { deserialize } from "@wormhole-foundation/sdk-definitions";
 import { encoding } from "@wormhole-foundation/sdk-base";
 import type { Ntt } from "@wormhole-foundation/sdk-definitions-ntt";
 import {
+  CORE_PACKAGE_ID,
   CantonAddress,
   CantonLedgerError,
 } from "@wormhole-foundation/sdk-canton";
@@ -21,8 +22,6 @@ import { SETUP, collect, copy, nttOf, recordedFlowSource } from "./helpers.js";
 register();
 
 const USER = new CantonAddress(SETUP.user) as never;
-const CORE_PACKAGE_ID =
-  "2b142817d7d68c507498823771c9fa0b9ed5c660cb9233a33b0d19ce5537399f";
 
 function attestation(vaaHex: string): Ntt.Attestation {
   return deserialize(
@@ -35,6 +34,9 @@ const MINT_VAA = attestation(SANDBOX.mint.vaa);
 const MINT_DIGEST = vaaDigest(MINT_VAA.hash);
 const RELEASE_VAA = attestation(SANDBOX.release.vaa);
 const RELEASE_DIGEST = vaaDigest(RELEASE_VAA.hash);
+const RELEASE_BELOW_LEDGER_DIGEST = vaaDigest(
+  attestation(SANDBOX.releaseBelowLedger.vaa).hash
+);
 
 type RejectionBody = {
   code: string;
@@ -76,7 +78,7 @@ function duplicateRejection(edit: (body: RejectionBody) => void = () => {}) {
 describe("redeemRejectionProvesDigestConsumed", () => {
   it("pins the recorded rejection texts of the replay assertion and the duplicate command id", () => {
     expect(MINT_DIGEST).toBe(
-      "24a7b798eba5cd64f81fdc8c4dec5909d2e21ba48958ce5af470eeb47012d4e0"
+      "e28ddac91c9b5d1c914b315231eec008620a33c70569084ea1c90a004ca5989b"
     );
     const replay = JSON.parse(SANDBOX.mintReplayError) as RejectionBody;
     expect(replay.code).toBe("DAML_FAILURE");
@@ -87,7 +89,7 @@ describe("redeemRejectionProvesDigestConsumed", () => {
       "UNHANDLED_EXCEPTION/DA.Exception.AssertionFailed:AssertionFailed"
     );
     expect(replay.context["exercise_trace"]).toMatch(
-      /^ {4}in choice 2b142817:Wormhole\.Core\.Replay:ReplayNode:ConsumeDigest on contract /
+      /^ {4}in choice 019a56e7:Wormhole\.Core\.Replay:ReplayNode:ConsumeDigest on contract /
     );
     expect(replay.context["commands"]).toContain(
       `commandId: '${redeemCommandId(MINT_DIGEST)}'`
@@ -100,6 +102,51 @@ describe("redeemRejectionProvesDigestConsumed", () => {
       `,${redeemCommandId(MINT_DIGEST)},`
     );
   });
+
+  it.each([
+    [
+      "a Release replay",
+      () => SANDBOX.releaseReplayError,
+      RELEASE_DIGEST,
+      RELEASE_BELOW_LEDGER_DIGEST,
+    ],
+    [
+      "a Release replay above the LockedLedger balance",
+      () => SANDBOX.releaseBelowLedger.replayError,
+      RELEASE_BELOW_LEDGER_DIGEST,
+      RELEASE_DIGEST,
+    ],
+  ])(
+    "pins the recorded rejection of %s: the replay assertion of ConsumeDigest, proof for its digest only",
+    (_caseName, recordedBody, digest, otherDigest) => {
+      expect(digest).not.toBe(otherDigest);
+      const body = JSON.parse(recordedBody()) as RejectionBody;
+      expect(body.code).toBe("DAML_FAILURE");
+      expect(body.cause).toBe(
+        "Interpretation error: Error: User failure: UNHANDLED_EXCEPTION/DA.Exception.AssertionFailed:AssertionFailed (error category 9): digest already consumed"
+      );
+      expect(body.context["error_id"]).toBe(
+        "UNHANDLED_EXCEPTION/DA.Exception.AssertionFailed:AssertionFailed"
+      );
+      expect(body.context["exercise_trace"]).toMatch(
+        /^ {4}in choice 019a56e7:Wormhole\.Core\.Replay:ReplayNode:ConsumeDigest on contract /
+      );
+      expect(body.context["commands"]).toContain(
+        `commandId: '${redeemCommandId(digest)}'`
+      );
+      const rejection = ledgerRejection(400, body);
+      expect(
+        redeemRejectionProvesDigestConsumed(rejection, digest, [
+          CORE_PACKAGE_ID,
+        ])
+      ).toBe(true);
+      expect(
+        redeemRejectionProvesDigestConsumed(rejection, otherDigest, [
+          CORE_PACKAGE_ID,
+        ])
+      ).toBe(false);
+    }
+  );
 
   it.each([
     ["the recorded replay rejection", () => replayRejection()],
@@ -166,7 +213,7 @@ describe("redeemRejectionProvesDigestConsumed", () => {
         replayRejection((body) => {
           body.context["exercise_trace"] = body.context[
             "exercise_trace"
-          ]!.replace("2b142817:", "0badc0de:");
+          ]!.replace("019a56e7:", "0badc0de:");
         }),
       MINT_DIGEST,
     ],

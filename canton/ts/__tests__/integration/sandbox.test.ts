@@ -21,7 +21,7 @@
 // Skipped unless CANTON_JSON_API_URL is set. Optional: CANTON_TOKEN (bearer token), CANTON_USER_ID
 // (default ntt-sdk-test; a ledger without auth needs one on each submission),
 // CANTON_NTT_FIXTURE_OUT (a file to write the recorded service and ledger responses to;
-// fixtures/writeSandboxFixtures.ts turns it into fixtures/sandbox.ts and fixtures/derived.ts).
+// fixtures/writeSandboxFixtures.ts turns it into fixtures/sandbox.ts).
 // It can run more than once against one setup: VAA sequences are fresh and balances are compared
 // before and after, the admin tests unpause and hand the admin role back, and the peer they set
 // is replaced on a rerun.
@@ -586,6 +586,9 @@ else
         expect(
           locking.redeemRejectionProvesDigestConsumed(replay, drainingRelease)
         ).toBe(true);
+        named["releaseBelowLedgerVaa"] = encoding.hex.encode(
+          serialize(drainingRelease)
+        );
         named["releaseBelowLedgerReplayError"] = (
           replay as CantonLedgerError
         ).body.slice(0, 2000);
@@ -918,6 +921,8 @@ else
         canton: { reserveCustodian: undefined },
       });
       const factory = (await asOwner.verifiedManager()).factory.contractId;
+      named["proposeFlow"] = lastRecorded("/v1/flows/transfer");
+      named["proposeManagers"] = lastRecorded("/v1/managers")?.body;
       expect((await asOwner.getOwner()).toString()).toBe(owned.admin);
 
       const propose = await collect(
