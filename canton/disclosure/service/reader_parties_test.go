@@ -45,7 +45,7 @@ func TestReaderPartiesPerTemplate(t *testing.T) {
 		{lockUnlockFixtures, "set-peer", "manager=" + lockUnlock.managerAddr + "&digest=" + lockUnlock.digest},
 		{lockUnlockFixtures, "consolidate", "manager=" + lockUnlock.managerAddr},
 		{burnMintFixtures, "mint", "manager=" + burnMint.managerAddr + "&digest=" + burnMint.digest + "&recipient=" + testRecipient},
-		{registerFixtures, "register", testRegisterClaimQuery() + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true&vaa-digest=" + testRegistrationVAADigestHex},
+		{registerFixtures, "register", testBurnMintRegisterQuery() + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true&vaa-digest=" + testRegistrationVAADigestHex},
 	}
 
 	readersByTail := map[string]map[partyID]bool{}
@@ -112,9 +112,9 @@ func TestRegisterFlowChecksGuardianGovernanceParam(t *testing.T) {
 		wantStatusCode     int
 		wantUpstreamCalled bool
 	}{
-		{"gg param differs from the configured gg", testRegisterClaimQuery() + "&gg=other-gg" + testPartyFingerprintSuffix, http.StatusBadRequest, false},
-		{"no gg param", testRegisterClaimQuery(), http.StatusOK, true},
-		{"gg param equals the configured gg", testRegisterClaimQuery() + "&gg=" + gg, http.StatusOK, true},
+		{"gg param differs from the configured gg", testLockUnlockRegisterQuery() + "&gg=other-gg" + testPartyFingerprintSuffix, http.StatusBadRequest, false},
+		{"no gg param", testLockUnlockRegisterQuery(), http.StatusOK, true},
+		{"gg param equals the configured gg", testLockUnlockRegisterQuery() + "&gg=" + gg, http.StatusOK, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

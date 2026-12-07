@@ -10,9 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Expected values from Daml Wormhole.Ntt.Manager.nttNamespaceFromText (ntt 0.6.2). All four rows
+// Expected values from Daml Wormhole.Ntt.Manager.nttLockUnlockNamespaceFromText. All four rows
 // are pinned in Test.TestNtt.testNamespaceVector.
-func TestNttNamespaceVectors(t *testing.T) {
+func TestNttLockUnlockNamespaceVectors(t *testing.T) {
 	const (
 		vectorInstrumentAdmin = "vector-instrument-admin::1220deadbeef"
 		vectorAdmin           = "vector-admin::1220cafebabe"
@@ -38,7 +38,7 @@ func TestNttNamespaceVectors(t *testing.T) {
 			require.NoError(t, err)
 			managerID, err := parseNttManagerID(tc.managerID, "NttGovernance nextId")
 			require.NoError(t, err)
-			namespace := nttNamespace(tc.instrumentAdmin, instrumentID, tc.admin, managerID)
+			namespace := nttLockUnlockNamespace(tc.instrumentAdmin, instrumentID, tc.admin, managerID)
 			assert.Equal(t, tc.expectedNamespace, namespace.replayNamespaceText)
 			reparsed, err := parseReplayNamespace(namespace.replayNamespaceText)
 			require.NoError(t, err)
@@ -47,14 +47,121 @@ func TestNttNamespaceVectors(t *testing.T) {
 	}
 }
 
+// Expected values from Daml Wormhole.Ntt.Manager.nttBurnMintNamespaceFromText. All three rows
+// are pinned in Test.TestNtt.testNamespaceVector.
+func TestNttBurnMintNamespaceVectors(t *testing.T) {
+	cases := []struct {
+		name              string
+		instrumentAdmin   partyID
+		instrumentID      string
+		expectedNamespace string
+	}{
+		{"ASCII instrument id", "vector-instrument-admin::1220deadbeef", "VECTOR", "ntt:0ae4be045abee9b02a9656705d750cf215007ad46d63787cf515cefe5b8eb6d0"},
+		{"multi-byte instrument id", "Issuer::1220aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "é€😀", "ntt:c07137a9809f04bbc99fe6dc6bb892fd4ecc80fc3a5debe8406f0ec16f5b3258"},
+		{"register flow fixture", testGuardianGovernanceParty, testRegisterInstrumentID, testBurnMintRegisterClaimNamespace},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			instrumentID, err := parseInstrumentIDText(tc.instrumentID)
+			require.NoError(t, err)
+			namespace := nttBurnMintNamespace(tc.instrumentAdmin, instrumentID)
+			assert.Equal(t, tc.expectedNamespace, namespace.replayNamespaceText)
+			reparsed, err := parseReplayNamespace(namespace.replayNamespaceText)
+			require.NoError(t, err)
+			assert.Equal(t, namespace, reparsed)
+		})
+	}
+}
+
+// The burn/mint preimage has no length prefix on its tag, so neither tag may be a prefix of the other.
+func TestNttNamespaceTagsArePrefixFree(t *testing.T) {
+	require.NotEqual(t, nttLockUnlockNamespaceDomainTag, nttBurnMintNamespaceDomainTag)
+	assert.False(t, strings.HasPrefix(nttLockUnlockNamespaceDomainTag, nttBurnMintNamespaceDomainTag))
+	assert.False(t, strings.HasPrefix(nttBurnMintNamespaceDomainTag, nttLockUnlockNamespaceDomainTag))
+}
+
 func TestNttNamespaceSeparatesInputs(t *testing.T) {
 	instrumentID, err := parseInstrumentIDText("VECTOR")
 	require.NoError(t, err)
+	otherInstrumentID, err := parseInstrumentIDText("VECTOR2")
+	require.NoError(t, err)
 	managerID, err := parseNttManagerID("0", "NttGovernance nextId")
 	require.NoError(t, err)
-	baseline := nttNamespace("a::1220", instrumentID, "b::1220", managerID)
-	swappedParties := nttNamespace("b::1220", instrumentID, "a::1220", managerID)
+	baseline := nttLockUnlockNamespace("a::1220", instrumentID, "b::1220", managerID)
+	swappedParties := nttLockUnlockNamespace("b::1220", instrumentID, "a::1220", managerID)
 	assert.NotEqual(t, baseline, swappedParties)
+	burnMintBaseline := nttBurnMintNamespace("a::1220", instrumentID)
+	assert.NotEqual(t, baseline, burnMintBaseline)
+	assert.NotEqual(t, burnMintBaseline, nttBurnMintNamespace("b::1220", instrumentID))
+	assert.NotEqual(t, burnMintBaseline, nttBurnMintNamespace("a::1220", otherInstrumentID))
+}
+
+// A burn/mint namespace depends on the instrument only; a lock/unlock namespace also on the
+// registering admin and the managerId.
+func TestNttDeploymentNamespaceByTokenConfig(t *testing.T) {
+	instrumentID, err := parseInstrumentIDText(testRegisterInstrumentID)
+	require.NoError(t, err)
+	burnMint, err := parseNttTokenConfig(tokenConfigBurnMint)
+	require.NoError(t, err)
+	lockUnlock, err := parseNttTokenConfig(tokenConfigLockUnlock)
+	require.NoError(t, err)
+	managerIDThree, err := parseNttManagerID("3", "NttGovernance nextId")
+	require.NoError(t, err)
+	managerIDFour, err := parseNttManagerID("4", "NttGovernance nextId")
+	require.NoError(t, err)
+	const gg = testGuardianGovernanceParty
+	const otherAdmin = "other" + testPartyFingerprintSuffix
+	cases := []struct {
+		name              string
+		tokenConfig       nttTokenConfig
+		admin             partyID
+		managerID         nttManagerID
+		expectedNamespace replayNamespace
+	}{
+		{"burn/mint, managerId 3", burnMint, testRecipient, managerIDThree, nttBurnMintNamespace(gg, instrumentID)},
+		{"burn/mint, managerId 4", burnMint, testRecipient, managerIDFour, nttBurnMintNamespace(gg, instrumentID)},
+		{"burn/mint, another admin", burnMint, otherAdmin, managerIDThree, nttBurnMintNamespace(gg, instrumentID)},
+		{"lock/unlock, managerId 3", lockUnlock, testRecipient, managerIDThree, nttLockUnlockNamespace(gg, instrumentID, testRecipient, managerIDThree)},
+		{"lock/unlock, managerId 4", lockUnlock, testRecipient, managerIDFour, nttLockUnlockNamespace(gg, instrumentID, testRecipient, managerIDFour)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expectedNamespace, nttDeploymentNamespace(tc.tokenConfig, gg, instrumentID, tc.admin, tc.managerID))
+		})
+	}
+	assert.Equal(t, testBurnMintRegisterClaimNamespace, nttBurnMintNamespace(gg, instrumentID).replayNamespaceText)
+	assert.Equal(t, testRegisterClaimNamespace, nttLockUnlockNamespace(gg, instrumentID, testRecipient, managerIDThree).replayNamespaceText)
+	assert.NotEqual(t, nttLockUnlockNamespace(gg, instrumentID, testRecipient, managerIDThree), nttBurnMintNamespace(gg, instrumentID))
+	assert.NotEqual(t, nttLockUnlockNamespace(gg, instrumentID, testRecipient, managerIDThree), nttLockUnlockNamespace(gg, instrumentID, testRecipient, managerIDFour))
+}
+
+func TestParseNttTokenConfig(t *testing.T) {
+	cases := []struct {
+		name          string
+		rawConfig     string
+		wantBurnMint  bool
+		expectedError string
+	}{
+		{"BurnMint", "BurnMint", true, ""},
+		{"LockUnlock", "LockUnlock", false, ""},
+		{"lower case", "burnmint", false, `token-config must be BurnMint or LockUnlock, got "burnmint"`},
+		{"trailing space", "LockUnlock ", false, `token-config must be BurnMint or LockUnlock, got "LockUnlock "`},
+		{"kebab case", "burn-mint", false, `token-config must be BurnMint or LockUnlock, got "burn-mint"`},
+		{"empty", "", false, `token-config must be BurnMint or LockUnlock, got ""`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tokenConfig, err := parseNttTokenConfig(tc.rawConfig)
+			if tc.expectedError != "" {
+				requireFlowErrorStatus(t, err, http.StatusBadRequest)
+				assert.Contains(t, err.Error(), tc.expectedError)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantBurnMint, tokenConfig.isBurnMint())
+			assert.Equal(t, tc.rawConfig, tokenConfig.String())
+		})
+	}
 }
 
 func TestParseInstrumentIDText(t *testing.T) {

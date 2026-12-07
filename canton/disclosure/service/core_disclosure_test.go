@@ -307,7 +307,7 @@ func coreServiceFlowCases() []coreServiceFlowCase {
 		{
 			name:     "register: the three singletons and the claimed-roots node",
 			fixtures: registerFixtures,
-			flow:     "register", query: testRegisterClaimQuery(),
+			flow:     "register", query: testLockUnlockRegisterQuery(),
 			wantCoreRoutes: []string{coreRouteEmitterRegistry, coreRouteReplayRootRegistry, coreRouteCoreState, coreRouteClaimedRootsNode},
 			wantCoreRoles: map[string]string{
 				roleEmitterRegistry:    testContractID("emreg-cid-9"),

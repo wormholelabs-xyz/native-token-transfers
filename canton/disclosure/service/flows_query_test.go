@@ -60,7 +60,8 @@ func newCountedFlowTestServer(t *testing.T, fixtures flowFixtures) (*server, *ca
 func TestParseFlowRequestRejectsBeforeUpstream(t *testing.T) {
 	b := newBaseFixtures(tokenConfigLockUnlock)
 	validManagerDigest := "manager=" + b.managerAddr + "&digest=" + b.digest
-	validRegisterClaim := testRegisterClaimQuery()
+	validRegisterClaim := testLockUnlockRegisterQuery()
+	validBurnMintRegisterClaim := testBurnMintRegisterQuery()
 	cases := []struct {
 		name       string
 		flow       string
@@ -84,16 +85,16 @@ func TestParseFlowRequestRejectsBeforeUpstream(t *testing.T) {
 		{"recipient with an uppercase fingerprint on release", "release", validManagerDigest + "&recipient=" + strings.ToUpper(testRecipient), http.StatusBadRequest},
 		{"gg without a fingerprint", "register", validRegisterClaim + "&gg=gg::1", http.StatusBadRequest},
 		{"by-vaa not a bool", "register", validRegisterClaim + "&by-vaa=yes", http.StatusBadRequest},
-		{"by-vaa true without gg", "register", validRegisterClaim + "&by-vaa=true&vaa-digest=" + testRegistrationVAADigestHex, http.StatusBadRequest},
-		{"by-vaa true without vaa-digest", "register", validRegisterClaim + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true", http.StatusBadRequest},
+		{"by-vaa true without gg", "register", validBurnMintRegisterClaim + "&by-vaa=true&vaa-digest=" + testRegistrationVAADigestHex, http.StatusBadRequest},
+		{"by-vaa true without vaa-digest", "register", validBurnMintRegisterClaim + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true", http.StatusBadRequest},
 		{"vaa-digest without by-vaa", "register", validRegisterClaim + "&vaa-digest=" + testRegistrationVAADigestHex, http.StatusBadRequest},
-		{"vaa-digest of 63 characters", "register", validRegisterClaim + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true&vaa-digest=" + testRegistrationVAADigestHex[1:], http.StatusBadRequest},
-		{"vaa-digest not hex", "register", validRegisterClaim + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true&vaa-digest=" + strings.Repeat("g", 64), http.StatusBadRequest},
+		{"vaa-digest of 63 characters", "register", validBurnMintRegisterClaim + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true&vaa-digest=" + testRegistrationVAADigestHex[1:], http.StatusBadRequest},
+		{"vaa-digest not hex", "register", validBurnMintRegisterClaim + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true&vaa-digest=" + strings.Repeat("g", 64), http.StatusBadRequest},
 		{"empty gg", "register", validRegisterClaim + "&gg=", http.StatusBadRequest},
 		{"register without parameters", "register", "", http.StatusBadRequest},
-		{"register without admin", "register", "instrument-admin=" + testGuardianGovernanceParty + "&instrument-id=" + testRegisterInstrumentID, http.StatusBadRequest},
-		{"register without instrument-admin", "register", "admin=" + testRecipient + "&instrument-id=" + testRegisterInstrumentID, http.StatusBadRequest},
-		{"register without instrument-id", "register", "admin=" + testRecipient + "&instrument-admin=" + testGuardianGovernanceParty, http.StatusBadRequest},
+		{"register without admin", "register", "instrument-admin=" + testGuardianGovernanceParty + "&instrument-id=" + testRegisterInstrumentID + "&token-config=LockUnlock", http.StatusBadRequest},
+		{"register without instrument-admin", "register", "admin=" + testRecipient + "&instrument-id=" + testRegisterInstrumentID + "&token-config=LockUnlock", http.StatusBadRequest},
+		{"register without instrument-id", "register", "admin=" + testRecipient + "&instrument-admin=" + testGuardianGovernanceParty + "&token-config=LockUnlock", http.StatusBadRequest},
 		{"empty admin", "register", "admin=&instrument-admin=" + testGuardianGovernanceParty + "&instrument-id=" + testRegisterInstrumentID, http.StatusBadRequest},
 		{"empty instrument-admin", "register", "admin=" + testRecipient + "&instrument-admin=&instrument-id=" + testRegisterInstrumentID, http.StatusBadRequest},
 		{"empty instrument-id", "register", "admin=" + testRecipient + "&instrument-admin=" + testGuardianGovernanceParty + "&instrument-id=", http.StatusBadRequest},
@@ -102,7 +103,13 @@ func TestParseFlowRequestRejectsBeforeUpstream(t *testing.T) {
 		{"instrument-id not UTF-8", "register", "admin=" + testRecipient + "&instrument-admin=" + testGuardianGovernanceParty + "&instrument-id=id%FF", http.StatusBadRequest},
 		{"instrument-id over the byte limit", "register", "admin=" + testRecipient + "&instrument-admin=" + testGuardianGovernanceParty + "&instrument-id=" + strings.Repeat("i", instrumentIDMaxBytes+1), http.StatusBadRequest},
 		{"namespace parameter removed", "register", validRegisterClaim + "&namespace=" + url.QueryEscape("ntt:ab"), http.StatusBadRequest},
-		{"by-vaa true with an instrument-admin other than gg", "register", "admin=" + testRecipient + "&instrument-admin=" + testRecipient + "&instrument-id=" + testRegisterInstrumentID + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true", http.StatusBadRequest},
+		{"by-vaa true with an instrument-admin other than gg", "register", "admin=" + testRecipient + "&instrument-admin=" + testRecipient + "&instrument-id=" + testRegisterInstrumentID + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true&vaa-digest=" + testRegistrationVAADigestHex + "&token-config=BurnMint", http.StatusBadRequest},
+		{"register without token-config", "register", "admin=" + testRecipient + "&instrument-admin=" + testGuardianGovernanceParty + "&instrument-id=" + testRegisterInstrumentID, http.StatusBadRequest},
+		{"empty token-config", "register", "admin=" + testRecipient + "&instrument-admin=" + testGuardianGovernanceParty + "&instrument-id=" + testRegisterInstrumentID + "&token-config=", http.StatusBadRequest},
+		{"token-config in kebab case", "register", "admin=" + testRecipient + "&instrument-admin=" + testGuardianGovernanceParty + "&instrument-id=" + testRegisterInstrumentID + "&token-config=burn-mint", http.StatusBadRequest},
+		{"token-config repeated", "register", validBurnMintRegisterClaim + "&token-config=BurnMint", http.StatusBadRequest},
+		{"by-vaa true with token-config LockUnlock", "register", validRegisterClaim + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true&vaa-digest=" + testRegistrationVAADigestHex, http.StatusBadRequest},
+		{"BurnMint with an instrument-admin other than gg", "register", "admin=" + testRecipient + "&instrument-admin=" + testRecipient + "&instrument-id=" + testRegisterInstrumentID + "&gg=" + testGuardianGovernanceParty + "&token-config=BurnMint", http.StatusBadRequest},
 		{"malformed query", "transfer", "manager=" + b.managerAddr + "&%zz", http.StatusBadRequest},
 		{"semicolon separator", "transfer", "manager=" + b.managerAddr + ";digest=" + b.digest, http.StatusBadRequest},
 	}
@@ -184,13 +191,15 @@ func TestParseFlowRequestTypes(t *testing.T) {
 			acceptAdminRequest{manager: managerAddressHex{managerAddressHexText: managerHex}, digest: vaaDigestHex{vaaDigestHexText: digestHex}}},
 		{"transfer", "transfer", "manager=" + managerHex, transferRequest{manager: managerAddressHex{managerAddressHexText: managerHex}}},
 		{"consolidate", "consolidate", "manager=" + managerHex, consolidateRequest{manager: managerAddressHex{managerAddressHexText: managerHex}}},
-		{"register defaults", "register", testRegisterClaimQuery(), testRegisterRequest()},
-		{"register by vaa", "register", testRegisterClaimQuery() + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true&vaa-digest=" + testRegistrationVAADigestHex,
-			registerRequest{guardianGovernance: testGuardianGovernanceParty, byVAA: true, admin: testRecipient, instrumentAdmin: testGuardianGovernanceParty, instrumentID: instrumentIDText{instrumentIDUTF8Text: testRegisterInstrumentID}, vaaDigest: vaaDigestHex{vaaDigestHexText: testRegistrationVAADigestHex}}},
-		{"register not by vaa with an instrument-admin other than gg", "register", "admin=" + testRecipient + "&instrument-admin=" + testRecipient + "&instrument-id=" + testRegisterInstrumentID + "&gg=" + testGuardianGovernanceParty + "&by-vaa=false",
-			registerRequest{guardianGovernance: testGuardianGovernanceParty, admin: testRecipient, instrumentAdmin: testRecipient, instrumentID: instrumentIDText{instrumentIDUTF8Text: testRegisterInstrumentID}}},
-		{"register with a multi-byte instrument id", "register", "admin=" + testRecipient + "&instrument-admin=" + testGuardianGovernanceParty + "&instrument-id=" + url.QueryEscape("é€😀"),
-			registerRequest{admin: testRecipient, instrumentAdmin: testGuardianGovernanceParty, instrumentID: instrumentIDText{instrumentIDUTF8Text: "é€😀"}}},
+		{"register defaults", "register", testLockUnlockRegisterQuery(), testLockUnlockRegisterRequest()},
+		{"register by vaa", "register", testBurnMintRegisterQuery() + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true&vaa-digest=" + testRegistrationVAADigestHex,
+			registerRequest{guardianGovernance: testGuardianGovernanceParty, byVAA: true, tokenConfig: testNttTokenConfig(tokenConfigBurnMint), admin: testRecipient, instrumentAdmin: testGuardianGovernanceParty, instrumentID: instrumentIDText{instrumentIDUTF8Text: testRegisterInstrumentID}, vaaDigest: vaaDigestHex{vaaDigestHexText: testRegistrationVAADigestHex}}},
+		{"register burn/mint without a VAA", "register", testBurnMintRegisterQuery() + "&gg=" + testGuardianGovernanceParty,
+			registerRequest{guardianGovernance: testGuardianGovernanceParty, tokenConfig: testNttTokenConfig(tokenConfigBurnMint), admin: testRecipient, instrumentAdmin: testGuardianGovernanceParty, instrumentID: instrumentIDText{instrumentIDUTF8Text: testRegisterInstrumentID}}},
+		{"register lock/unlock with an instrument-admin other than gg", "register", "admin=" + testRecipient + "&instrument-admin=" + testRecipient + "&instrument-id=" + testRegisterInstrumentID + "&token-config=LockUnlock&gg=" + testGuardianGovernanceParty + "&by-vaa=false",
+			registerRequest{guardianGovernance: testGuardianGovernanceParty, tokenConfig: testNttTokenConfig(tokenConfigLockUnlock), admin: testRecipient, instrumentAdmin: testRecipient, instrumentID: instrumentIDText{instrumentIDUTF8Text: testRegisterInstrumentID}}},
+		{"register with a multi-byte instrument id", "register", "admin=" + testRecipient + "&instrument-admin=" + testGuardianGovernanceParty + "&instrument-id=" + url.QueryEscape("é€😀") + "&token-config=LockUnlock",
+			registerRequest{tokenConfig: testNttTokenConfig(tokenConfigLockUnlock), admin: testRecipient, instrumentAdmin: testGuardianGovernanceParty, instrumentID: instrumentIDText{instrumentIDUTF8Text: "é€😀"}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -204,18 +213,32 @@ func TestParseFlowRequestTypes(t *testing.T) {
 
 const testRegisterInstrumentID = "wormhole-ntt:instrument-1"
 
-// testRegisterClaimQuery is the three required register parameters.
-func testRegisterClaimQuery() string {
-	return "admin=" + testRecipient + "&instrument-admin=" + testGuardianGovernanceParty + "&instrument-id=" + url.QueryEscape(testRegisterInstrumentID)
+// testRegisterQueryOf is the four required register parameters, with token-config tokenConfig.
+func testRegisterQueryOf(tokenConfig string) string {
+	return "admin=" + testRecipient + "&instrument-admin=" + testGuardianGovernanceParty + "&instrument-id=" +
+		url.QueryEscape(testRegisterInstrumentID) + "&token-config=" + tokenConfig
 }
 
-func testRegisterRequest() registerRequest {
-	return registerRequest{admin: testRecipient, instrumentAdmin: testGuardianGovernanceParty, instrumentID: instrumentIDText{instrumentIDUTF8Text: testRegisterInstrumentID}}
+func testLockUnlockRegisterQuery() string { return testRegisterQueryOf(tokenConfigLockUnlock) }
+func testBurnMintRegisterQuery() string   { return testRegisterQueryOf(tokenConfigBurnMint) }
+
+// testNttTokenConfig parses a token configuration that the test knows is valid.
+func testNttTokenConfig(rawTokenConfig string) nttTokenConfig {
+	tokenConfig, err := parseNttTokenConfig(rawTokenConfig)
+	if err != nil {
+		panic("testNttTokenConfig: " + err.Error())
+	}
+	return tokenConfig
+}
+
+func testLockUnlockRegisterRequest() registerRequest {
+	return registerRequest{tokenConfig: testNttTokenConfig(tokenConfigLockUnlock), admin: testRecipient, instrumentAdmin: testGuardianGovernanceParty,
+		instrumentID: instrumentIDText{instrumentIDUTF8Text: testRegisterInstrumentID}}
 }
 
 // testRegisterQueryCapBytes is the register query with every parameter at its maximum length,
 // fully percent-encoded.
-const testRegisterQueryCapBytes = 4098
+const testRegisterQueryCapBytes = 4136
 
 // percentEncodeEveryByte writes each byte of raw as %XX.
 func percentEncodeEveryByte(raw string) string {
@@ -246,11 +269,13 @@ func maximalRegisterQuery(t *testing.T) (string, registerRequest) {
 		"&admin=" + percentEncodeEveryByte(admin) +
 		"&instrument-admin=" + percentEncodeEveryByte(guardianGovernance) +
 		"&instrument-id=" + percentEncodeEveryByte(instrumentID) +
+		"&token-config=" + percentEncodeEveryByte(tokenConfigBurnMint) +
 		"&vaa-digest=" + percentEncodeEveryByte(testRegistrationVAADigestHex)
 	require.Len(t, query, testRegisterQueryCapBytes)
 	want := registerRequest{
 		guardianGovernance: partyID(guardianGovernance),
 		byVAA:              true,
+		tokenConfig:        testNttTokenConfig(tokenConfigBurnMint),
 		admin:              partyID(admin),
 		instrumentAdmin:    partyID(guardianGovernance),
 		instrumentID:       instrumentIDText{instrumentIDUTF8Text: instrumentID},
