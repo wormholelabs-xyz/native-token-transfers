@@ -31,6 +31,8 @@ function commandIdOf(index: number) {
   );
 }
 
+const FIRST_ATTEMPT_ID = "00000000-0000-4000-8000-000000000001";
+
 function entryOf(
   index: number,
   edit: Partial<CantonSendJournalEntry> = {}
@@ -45,7 +47,7 @@ function entryOf(
     inputHoldingCids: [HOLDING_CID],
     ledgerEndBeforeSubmit: 100,
     createdAt: new Date(Date.UTC(2026, 11, 8, 0, 0, index)).toISOString(),
-    outcome: { kind: "pending" },
+    outcome: { kind: "pending", attemptId: FIRST_ATTEMPT_ID },
     ...edit,
   };
 }
@@ -114,6 +116,16 @@ describe("parseCantonSendJournalEntry", () => {
       /ledger error code/,
     ],
     ["an unknown outcome", { outcome: { kind: "lost" } }, /outcome/],
+    [
+      "a pending outcome without an attempt id",
+      { outcome: { kind: "pending" } },
+      /pending has fields kind/,
+    ],
+    [
+      "a pending outcome with an attempt id that is not a UUID",
+      { outcome: { kind: "pending", attemptId: "1" } },
+      /attempt id/,
+    ],
     ["an unknown field", { extra: true }, /unknown field extra/],
   ] as const)("refuses %s", (_caseName, edit, expected) => {
     const json = { ...JSON.parse(JSON.stringify(entryOf(1))), ...edit };
@@ -189,7 +201,7 @@ describe("CantonSendJournal", () => {
     const journal = journalOf(2);
     journal.createEntry(entryOf(1));
     journal.createEntry(entryOf(2));
-    journal.recordRejected(commandIdOf(2), "DAML_FAILURE");
+    journal.recordRejected(commandIdOf(2), FIRST_ATTEMPT_ID, "DAML_FAILURE");
     expect(journal.readEntry(commandIdOf(2))!.outcome).toEqual({
       kind: "rejected",
       ledgerErrorCode: "DAML_FAILURE",
@@ -202,18 +214,20 @@ describe("CantonSendJournal", () => {
   test("a retry of a rejected entry makes it pending again; a committed entry stays committed", () => {
     const journal = journalOf();
     journal.createEntry(entryOf(1));
-    journal.recordRejected(commandIdOf(1), "DAML_FAILURE");
-    journal.recordPending(commandIdOf(1));
+    journal.recordRejected(commandIdOf(1), FIRST_ATTEMPT_ID, "DAML_FAILURE");
+    const retryAttemptId = journal.recordPending(commandIdOf(1));
+    expect(retryAttemptId).not.toBe(FIRST_ATTEMPT_ID);
     expect(journal.readEntry(commandIdOf(1))!.outcome).toEqual({
       kind: "pending",
+      attemptId: retryAttemptId,
     });
     journal.recordCommitted(commandIdOf(1), "update-1");
     expect(() => journal.recordPending(commandIdOf(1))).toThrow(
       /committed in update update-1/
     );
-    expect(() => journal.recordRejected(commandIdOf(1), "X")).toThrow(
-      /committed in update update-1/
-    );
+    expect(() =>
+      journal.recordRejected(commandIdOf(1), retryAttemptId, "X")
+    ).toThrow(/committed in update update-1/);
   });
 
   test("full of pending entries: a new entry is refused, nothing is removed, the message names the oldest pending entry", () => {
@@ -327,3 +341,52 @@ function entryFilesOf(journal: CantonSendJournal): string[] {
     .filter((name) => name.endsWith(".json"))
     .sort();
 }
+
+describe("CantonSendJournal outcome compare-and-set", () => {
+  test("a stale rejection of an earlier attempt does not overwrite a newer retry's pending state", () => {
+    const journal = journalOf();
+    journal.createEntry(entryOf(1));
+    // Run A submitted attempt FIRST_ATTEMPT_ID; run B retries before A's rejection is written.
+    const retryAttemptId = journal.recordPending(commandIdOf(1));
+    expect(() =>
+      journal.recordRejected(commandIdOf(1), FIRST_ATTEMPT_ID, "DAML_FAILURE")
+    ).toThrow(/is no longer attempt 00000000-0000-4000-8000-000000000001/);
+    expect(journal.readEntry(commandIdOf(1))!.outcome).toEqual({
+      kind: "pending",
+      attemptId: retryAttemptId,
+    });
+    journal.recordRejected(commandIdOf(1), retryAttemptId, "DAML_FAILURE");
+    expect(journal.readEntry(commandIdOf(1))!.outcome).toEqual({
+      kind: "rejected",
+      ledgerErrorCode: "DAML_FAILURE",
+    });
+  });
+
+  test("a commit is a ledger fact: it replaces any pending attempt", () => {
+    const journal = journalOf();
+    journal.createEntry(entryOf(1));
+    journal.recordPending(commandIdOf(1));
+    journal.recordCommitted(commandIdOf(1), "update-1");
+    expect(journal.readEntry(commandIdOf(1))!.outcome).toEqual({
+      kind: "committed",
+      updateId: "update-1",
+    });
+  });
+
+  test("an outcome write under the lock of a running writer is refused after a bounded wait; the lock of an exited writer is removed", () => {
+    const journal = journalOf();
+    journal.createEntry(entryOf(1));
+    const lockPath = `${journal.entryPath(commandIdOf(1))}.lock`;
+    writeFileSync(lockPath, String(process.ppid));
+    expect(() => journal.recordPending(commandIdOf(1))).toThrow(
+      new RegExp(`locked by running process ${process.ppid}`)
+    );
+    expect(journal.readEntry(commandIdOf(1))!.outcome).toEqual({
+      kind: "pending",
+      attemptId: FIRST_ATTEMPT_ID,
+    });
+    writeFileSync(lockPath, String(2 ** 22 + 1));
+    journal.recordPending(commandIdOf(1));
+    expect(existsSync(lockPath)).toBe(false);
+  });
+});

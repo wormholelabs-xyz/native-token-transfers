@@ -1050,6 +1050,8 @@ const BURN_HOLDING_CID: string = (
   SANDBOX.burnTransfer.envelope.commands[0] as any
 ).ExerciseCommand.choiceArgument.inputHoldingCids[0];
 
+const FIRST_ATTEMPT_ID = "00000000-0000-4000-8000-000000000001";
+
 function journalEntry(
   edit: Partial<CantonSendJournalEntry> = {}
 ): CantonSendJournalEntry {
@@ -1063,7 +1065,7 @@ function journalEntry(
     inputHoldingCids: [BURN_HOLDING_CID],
     ledgerEndBeforeSubmit: 90,
     createdAt: "2026-12-08T00:00:00.000Z",
-    outcome: { kind: "pending" },
+    outcome: { kind: "pending", attemptId: FIRST_ATTEMPT_ID },
     ...edit,
   };
 }
@@ -1428,7 +1430,7 @@ describe("cantonSend retry safety (F-39, F-37)", () => {
           { json: { participantPrunedUpToInclusive: 91 } },
         ],
       },
-      /pruned up to offset 91, after the search start 90/,
+      /pruned up to offset 91, at or after the search start 90/,
     ],
     [
       "a ledger end before the journal's",
@@ -1560,12 +1562,35 @@ function checkpointAt(offset: number) {
 }
 
 describe("cantonSend retry safety, fix round", () => {
-  test("pruned exactly up to the journal's ledger end: the completions after it are intact, the retry proceeds", async () => {
+  test("pruned exactly up to the journal's ledger end: the API needs a start after the pruning offset, the retry is refused before any completions read", async () => {
     const context = setup({
       deployment: "sbxburn",
       routes: {
         [LATEST_PRUNED_OFFSETS]: [
           { json: { participantPrunedUpToInclusive: 90 } },
+        ],
+      },
+    });
+    context.journal.createEntry(journalEntry());
+    await expect(
+      cantonSend(
+        context.clients,
+        sendInput(context),
+        sendOptions(context, JOURNALED_RETRY)
+      )
+    ).rejects.toThrow(
+      /pruned up to offset 90, at or after the search start 90/
+    );
+    expect(context.completionRequests()).toHaveLength(0);
+    expect(context.submits()).toHaveLength(0);
+  });
+
+  test("pruned up to the offset before the journal's ledger end: the retry proceeds", async () => {
+    const context = setup({
+      deployment: "sbxburn",
+      routes: {
+        [LATEST_PRUNED_OFFSETS]: [
+          { json: { participantPrunedUpToInclusive: 89 } },
         ],
         [COMPLETIONS]: [{ json: [checkpointAt(100)] }],
       },
@@ -1598,7 +1623,8 @@ describe("cantonSend retry safety, fix round", () => {
   test.each([
     [400, "DAML_FAILURE"],
     [404, "CONTRACT_NOT_FOUND"],
-    [409, "INACTIVE_CONTRACTS"],
+    [409, "LOCAL_VERDICT_INACTIVE_CONTRACTS"],
+    [409, "LOCAL_VERDICT_LOCKED_CONTRACTS"],
     [400, "INVALID_ARGUMENT"],
     [403, "PERMISSION_DENIED"],
   ])(
@@ -1678,6 +1704,7 @@ describe("cantonSend retry safety, fix round", () => {
     ).rejects.toThrow(/was rejected/);
     expect(context.journal.readEntry(sendCommandId())!.outcome).toEqual({
       kind: "pending",
+      attemptId: expect.not.stringMatching(FIRST_ATTEMPT_ID),
     });
   });
 
@@ -1687,7 +1714,11 @@ describe("cantonSend retry safety, fix round", () => {
       routes: { [COMPLETIONS]: [{ json: [checkpointAt(100)] }] },
     });
     context.journal.createEntry(journalEntry());
-    context.journal.recordRejected(sendCommandId(), "DAML_FAILURE");
+    context.journal.recordRejected(
+      sendCommandId(),
+      FIRST_ATTEMPT_ID,
+      "DAML_FAILURE"
+    );
     const fakeFetch = context.network.fetchFunction;
     let outcomeAtSubmit: unknown;
     context.clients.ledger = new CantonLedgerClient({
@@ -1703,7 +1734,10 @@ describe("cantonSend retry safety, fix round", () => {
       sendInput(context),
       sendOptions(context, JOURNALED_RETRY)
     );
-    expect(outcomeAtSubmit).toEqual({ kind: "pending" });
+    expect(outcomeAtSubmit).toEqual({
+      kind: "pending",
+      attemptId: expect.not.stringMatching(FIRST_ATTEMPT_ID),
+    });
   });
 
   test.each([
