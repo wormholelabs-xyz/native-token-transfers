@@ -494,6 +494,58 @@ console.log("pending written");`);
     expect(journal.readEntry(commandIdOf(3))).toBeUndefined();
   });
 
+  test("a fresh lock taken between the exited holder's observation and the steal is linked back, never entered", () => {
+    const setupJournal = journalOf();
+    setupJournal.createEntry(entryOf(1));
+    const lockPath = `${setupJournal.entryPath(commandIdOf(1))}.lock`;
+    writeFileSync(lockPath, String(2 ** 22 + 1));
+    let observations = 0;
+    const journal = new CantonSendJournal(setupJournal.directory, undefined, {
+      afterExitedHolderObserved: () => {
+        // Between the read of the exited holder and the rename, a running process takes the lock.
+        if (++observations === 1) {
+          rmSync(lockPath);
+          writeFileSync(lockPath, String(process.ppid));
+        }
+      },
+    });
+    let entered = false;
+    expect(() =>
+      journal.runUnderEntryLock(commandIdOf(1), () => {
+        entered = true;
+      })
+    ).toThrow(new RegExp(`locked by running process ${process.ppid}`));
+    expect(entered).toBe(false);
+    expect(observations).toBe(1);
+    expect(readFileSync(lockPath, "utf8")).toBe(String(process.ppid));
+    expect(
+      readdirSync(journal.directory).filter((name) => name.includes(".stale."))
+    ).toEqual([]);
+  });
+
+  test("an eviction candidate that a retry made pending after the listing is kept", () => {
+    const setupJournal = journalOf(2);
+    setupJournal.createEntry(entryOf(1));
+    setupJournal.recordRejected(
+      commandIdOf(1),
+      FIRST_ATTEMPT_ID,
+      "DAML_FAILURE"
+    );
+    setupJournal.createEntry(entryOf(2));
+    let retryAttemptId = "";
+    const journal = new CantonSendJournal(setupJournal.directory, 2, {
+      afterTerminalEntriesListed: () => {
+        retryAttemptId = setupJournal.recordPending(commandIdOf(1));
+      },
+    });
+    expect(() => journal.createEntry(entryOf(3))).toThrow(/is full/);
+    expect(journal.readEntry(commandIdOf(1))!.outcome).toEqual({
+      kind: "pending",
+      attemptId: retryAttemptId,
+    });
+    expect(journal.readEntry(commandIdOf(3))).toBeUndefined();
+  });
+
   test("leftover .stale files of exited stealers are removed; they count toward the bound until then", () => {
     const journal = journalOf(2);
     journal.createEntry(entryOf(1));

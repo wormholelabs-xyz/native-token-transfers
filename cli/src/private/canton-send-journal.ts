@@ -29,6 +29,9 @@ const TEMPORARY_FILE_PATTERN =
   /^ntt-private-send-[0-9a-f]{64}\.json\.([1-9][0-9]{0,9})\.tmp$/;
 /** "<entry file>.lock", holding the process id of the writer of an outcome */
 const LOCK_FILE_PATTERN = /^ntt-private-send-[0-9a-f]{64}\.json\.lock$/;
+/** "<lock file>.stale.<stealer process id>", a lock being stolen */
+const STALE_LOCK_FILE_PATTERN =
+  /^ntt-private-send-[0-9a-f]{64}\.json\.lock\.stale\.([1-9][0-9]{0,9})$/;
 const ENTRY_LOCK_ATTEMPTS_MAX = 20;
 const ENTRY_LOCK_WAIT_MS = 25;
 const LEDGER_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,127}$/;
@@ -226,6 +229,10 @@ export function newSendAttemptId(): string {
   return randomUUID();
 }
 
+function pauseMs(durationMs: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, durationMs);
+}
+
 /**
  * True unless the process is known to have exited. A process id that the system reused counts as a
  * running writer, so its file is kept: conservative.
@@ -239,10 +246,19 @@ function isProcessRunning(processId: number): boolean {
   }
 }
 
+/** Test seams of the entry lock and the eviction */
+export interface CantonSendJournalLockHooks {
+  /** Runs after a stealer read an exited holder's process id, before it renames the lock */
+  afterExitedHolderObserved?: () => void;
+  /** Runs after the eviction read the committed and rejected entries, before it locks each */
+  afterTerminalEntriesListed?: () => void;
+}
+
 export class CantonSendJournal {
   constructor(
     readonly directory: string,
-    readonly entriesMax: number = CANTON_SEND_JOURNAL_ENTRIES_MAX
+    readonly entriesMax: number = CANTON_SEND_JOURNAL_ENTRIES_MAX,
+    private readonly lockHooks: CantonSendJournalLockHooks = {}
   ) {
     if (!Number.isSafeInteger(entriesMax) || entriesMax < 1)
       throw new Error(`journal entriesMax must be positive, got ${entriesMax}`);
@@ -312,7 +328,7 @@ export class CantonSendJournal {
 
   /** A commit is a ledger fact: it replaces a pending or rejected outcome of any attempt */
   recordCommitted(commandId: CantonSendCommandId, updateId: string): void {
-    this.withEntryLock(commandId, () => {
+    this.runUnderEntryLock(commandId, () => {
       const entry = this.requireEntry(commandId);
       if (entry.outcome.kind === "committed") {
         if (entry.outcome.updateId === updateId) return;
@@ -333,7 +349,7 @@ export class CantonSendJournal {
     attemptId: string,
     ledgerErrorCode: string
   ): void {
-    this.withEntryLock(commandId, () => {
+    this.runUnderEntryLock(commandId, () => {
       const entry = this.requireEntryNotCommitted(commandId);
       if (
         entry.outcome.kind !== "pending" ||
@@ -352,7 +368,7 @@ export class CantonSendJournal {
   /** Before a retry submits: a new pending attempt; returns its id */
   recordPending(commandId: CantonSendCommandId): string {
     const attemptId = newSendAttemptId();
-    this.withEntryLock(commandId, () => {
+    this.runUnderEntryLock(commandId, () => {
       const entry = this.requireEntryNotCommitted(commandId);
       this.replaceEntry({ ...entry, outcome: { kind: "pending", attemptId } });
     });
@@ -360,13 +376,15 @@ export class CantonSendJournal {
   }
 
   /**
-   * Runs an outcome write while this process holds "<entry file>.lock" (created exclusively). Waits
-   * at most ENTRY_LOCK_ATTEMPTS_MAX x ENTRY_LOCK_WAIT_MS for a running writer; removes the lock of
-   * an exited writer.
+   * Runs `criticalSection` while this process holds "<entry file>.lock" (created exclusively, holding
+   * the process id). Waits at most ENTRY_LOCK_ATTEMPTS_MAX x ENTRY_LOCK_WAIT_MS for a running
+   * holder. The lock of an exited holder is stolen by a rename to "<lock>.stale.<own process id>":
+   * of concurrent stealers one rename succeeds. A stealer whose renamed file names another process
+   * took a fresh lock and links it back.
    */
-  private withEntryLock(
+  runUnderEntryLock(
     commandId: CantonSendCommandId,
-    writeOutcome: () => void
+    criticalSection: () => void
   ): void {
     const lockPath = `${this.entryPath(commandId)}.lock`;
     let holderProcessId = 0;
@@ -379,13 +397,8 @@ export class CantonSendJournal {
         holderProcessId = this.lockHolderProcessId(lockPath);
         // 0: the holder has not written its process id yet.
         if (holderProcessId === 0 || isProcessRunning(holderProcessId))
-          Atomics.wait(
-            new Int32Array(new SharedArrayBuffer(4)),
-            0,
-            0,
-            ENTRY_LOCK_WAIT_MS
-          );
-        else fs.rmSync(lockPath, { force: true });
+          pauseMs(ENTRY_LOCK_WAIT_MS);
+        else this.stealExitedHolderLock(lockPath, holderProcessId);
         continue;
       }
       try {
@@ -394,7 +407,7 @@ export class CantonSendJournal {
         fs.closeSync(descriptor);
       }
       try {
-        writeOutcome();
+        criticalSection();
       } finally {
         fs.rmSync(lockPath, { force: true });
       }
@@ -405,6 +418,35 @@ export class CantonSendJournal {
         ? `journal entry ${this.entryPath(commandId)} is locked by running process ${holderProcessId}`
         : `journal entry ${this.entryPath(commandId)} is locked; ${lockPath} holds no process id. Remove it when no ntt send runs`
     );
+  }
+
+  /** Removes the lock of `exitedHolderProcessId`; a fresh lock taken in between goes back in place */
+  private stealExitedHolderLock(
+    lockPath: string,
+    exitedHolderProcessId: number
+  ): void {
+    this.lockHooks.afterExitedHolderObserved?.();
+    const stalePath = `${lockPath}.stale.${process.pid}`;
+    try {
+      fs.renameSync(lockPath, stalePath);
+    } catch (err) {
+      // Another stealer renamed it first, or the holder released it.
+      if (isMissingFileError(err)) return;
+      throw err;
+    }
+    const renamedHolderProcessId = this.lockHolderProcessId(stalePath);
+    if (renamedHolderProcessId !== exitedHolderProcessId) {
+      try {
+        fs.linkSync(stalePath, lockPath);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "EEXIST")
+          throw new Error(
+            `the lock ${lockPath} of process ${renamedHolderProcessId} was taken while it was out of place (${stalePath}); stop every ntt send, then remove both files`
+          );
+        throw err;
+      }
+    }
+    fs.rmSync(stalePath, { force: true });
   }
 
   /** The process id in a lock file; 0 when it vanished or holds no process id */
@@ -511,7 +553,11 @@ export class CantonSendJournal {
       const filePath = path.join(this.directory, name);
       const writerProcessId = LOCK_FILE_PATTERN.test(name)
         ? this.lockHolderProcessId(filePath)
-        : Number(TEMPORARY_FILE_PATTERN.exec(name)?.[1] ?? Number.NaN);
+        : Number(
+            TEMPORARY_FILE_PATTERN.exec(name)?.[1] ??
+              STALE_LOCK_FILE_PATTERN.exec(name)?.[1] ??
+              Number.NaN
+          );
       if (Number.isNaN(writerProcessId)) continue;
       if (writerProcessId === 0 || isProcessRunning(writerProcessId))
         liveTemporaryFiles++;
@@ -539,12 +585,34 @@ export class CantonSendJournal {
     terminal.sort(byCreation);
     pending.sort(byCreation);
     const removeCount = Math.max(0, fileCount - this.entriesMax + 1);
-    if (terminal.length < removeCount)
+    this.lockHooks.afterTerminalEntriesListed?.();
+    let removed = 0;
+    for (const candidate of terminal) {
+      if (removed === removeCount) break;
+      if (this.removeEntryIfTerminal(candidate.commandId)) removed++;
+    }
+    if (removed < removeCount)
       throw new Error(
         `the Canton send journal ${this.directory} is full: ${pending.length} pending entries and ${liveTemporaryFiles} temporary files of running sends. Committed and rejected entries are removed automatically. Remove a pending entry only after the ledger shows a completion of its command id; until then its command can still commit. The oldest pending entry: ${pending.length > 0 ? this.entryPath(pending[0]!.commandId) : "none"}. Nothing has been submitted`
       );
-    for (const entry of terminal.slice(0, removeCount))
-      fs.rmSync(this.entryPath(entry.commandId), { force: true });
     this.syncDirectory();
+  }
+
+  /** Under the entry lock: removes the entry when it is still committed or rejected */
+  private removeEntryIfTerminal(commandId: CantonSendCommandId): boolean {
+    let removed = false;
+    try {
+      this.runUnderEntryLock(commandId, () => {
+        const entry = this.readEntry(commandId);
+        if (entry === undefined || entry.outcome.kind === "pending") return;
+        fs.rmSync(this.entryPath(commandId), { force: true });
+        removed = true;
+      });
+    } catch (err) {
+      console.log(
+        `  journal entry ${this.entryPath(commandId)} was not removed (${(err as Error).message})`
+      );
+    }
+    return removed;
   }
 }
