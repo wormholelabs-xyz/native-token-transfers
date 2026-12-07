@@ -199,12 +199,12 @@ func TestFlowsIgnoreStrangerContractsBeyondCap(t *testing.T) {
 	strangerTransferPreapprovals := strangerEntries(tailTransferPreapproval, strangerCount, func(index int) string {
 		return preapprovalArg(fmt.Sprintf("stranger::%d", index), lockUnlock.instrumentAdmin, lockUnlock.instrumentID)
 	})
-	strangerReplayNodes := strangerEntries(tailReplayNode, strangerCount, func(index int) string {
+	strangerReplayNodes := strangerEntries(tailGuardianGovernanceReplayNode, strangerCount, func(index int) string {
 		return replayNodeArg(lockUnlock.gg, fmt.Sprintf("other-namespace-%d", index), "")
 	})
 	ownReplayNodes := make([]string, 0, 16)
 	for _, prefix := range strings.Split("0123456789abcdef", "") {
-		ownReplayNodes = append(ownReplayNodes, acsContractJSONWithArg(testCoreTemplateID(tailReplayNode), testContractID("node-"+prefix), "bm9kZQ==", "sync1", replayNodeArg(lockUnlock.gg, lockUnlock.namespace, prefix)))
+		ownReplayNodes = append(ownReplayNodes, acsContractJSONWithArg(testCoreTemplateID(tailGuardianGovernanceReplayNode), testContractID("node-"+prefix), "bm9kZQ==", "sync1", replayNodeArg(lockUnlock.gg, lockUnlock.namespace, prefix)))
 	}
 	nineCustodianPreapprovals := make([]string, 0, 9)
 	for index := range 9 {
@@ -213,11 +213,11 @@ func TestFlowsIgnoreStrangerContractsBeyondCap(t *testing.T) {
 
 	mintFixtures := func(deposits ...string) flowFixtures {
 		return flowFixtures{
-			tailNttManager:         jsonArray(burnMint.managerJSON()),
-			tailCoreState:          jsonArray(burnMint.coreStateJSON()),
-			tailReplayNode:         jsonArray(burnMint.replayNodeJSON("")),
-			tailDepositPreapproval: jsonArray(deposits...),
-			tailCoinFactory:        jsonArray(burnMint.factoryJSON()),
+			tailNttManager:                   jsonArray(burnMint.managerJSON()),
+			tailCoreState:                    jsonArray(burnMint.coreStateJSON()),
+			tailGuardianGovernanceReplayNode: jsonArray(burnMint.replayNodeJSON("")),
+			tailDepositPreapproval:           jsonArray(deposits...),
+			tailCoinFactory:                  jsonArray(burnMint.factoryJSON()),
 		}
 	}
 	transferFixtures := func(preapprovals ...string) flowFixtures {
@@ -231,11 +231,11 @@ func TestFlowsIgnoreStrangerContractsBeyondCap(t *testing.T) {
 		}
 	}
 	releaseFixtures := flowFixtures{
-		tailNttManager:   jsonArray(lockUnlock.managerJSON()),
-		tailCoreState:    jsonArray(lockUnlock.coreStateJSON()),
-		tailReplayNode:   jsonArray(append(append([]string{}, strangerReplayNodes...), ownReplayNodes...)...),
-		tailLockedLedger: jsonArray(lockUnlock.ledgerJSON(nil)),
-		tailCoinFactory:  jsonArray(lockUnlock.factoryJSON()),
+		tailNttManager:                   jsonArray(lockUnlock.managerJSON()),
+		tailCoreState:                    jsonArray(lockUnlock.coreStateJSON()),
+		tailGuardianGovernanceReplayNode: jsonArray(append(append([]string{}, strangerReplayNodes...), ownReplayNodes...)...),
+		tailLockedLedger:                 jsonArray(lockUnlock.ledgerJSON(nil)),
+		tailCoinFactory:                  jsonArray(lockUnlock.factoryJSON()),
 	}
 	mintQuery := "manager=" + burnMint.managerAddr + "&digest=" + burnMint.digest + "&recipient=" + testRecipient
 

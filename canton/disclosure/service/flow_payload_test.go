@@ -55,11 +55,11 @@ func TestFlowEntriesCarryCreateArgumentVerbatim(t *testing.T) {
 	coreStateArg := `{"guardianGovernance":"` + b.gg + `","messageFee":"0.0000000000","guardianSetIndex":"0"}`
 	preapprovalPayload := preapprovalArg(testRecipient, b.instrumentAdmin, b.instrumentID)
 	fixtures := flowFixtures{
-		tailNttManager:   jsonArray(acsContractJSONWithArg("pkg:"+tailNttManager, "mgr-cid-1", "bWdy", "sync1", managerArg)),
-		tailCoreState:    jsonArray(acsContractJSONWithArg(testCoreTemplateID(tailCoreState), testContractID("cs-cid-1"), "Y3M=", "sync1", coreStateArg)),
-		tailReplayNode:   jsonArray(b.replayNodeJSON("")),
-		tailLockedLedger: jsonArray(b.ledgerJSON(&potCid)),
-		tailCoinFactory:  jsonArray(b.factoryJSON()),
+		tailNttManager:                   jsonArray(acsContractJSONWithArg("pkg:"+tailNttManager, "mgr-cid-1", "bWdy", "sync1", managerArg)),
+		tailCoreState:                    jsonArray(acsContractJSONWithArg(testCoreTemplateID(tailCoreState), testContractID("cs-cid-1"), "Y3M=", "sync1", coreStateArg)),
+		tailGuardianGovernanceReplayNode: jsonArray(b.replayNodeJSON("")),
+		tailLockedLedger:                 jsonArray(b.ledgerJSON(&potCid)),
+		tailCoinFactory:                  jsonArray(b.factoryJSON()),
 		// The pot is read by contract id. This event has no createArgument.
 		tailCoin:                jsonArray(acsContractJSON("pkg:"+tailCoin, potCid, "Y29pbg==", "sync1")),
 		tailTransferPreapproval: jsonArray(acsContractJSONWithArg("pkg:"+tailTransferPreapproval, "pre-cid-1", "cHJl", "sync1", preapprovalPayload)),

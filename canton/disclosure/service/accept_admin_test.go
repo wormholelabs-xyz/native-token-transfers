@@ -26,9 +26,9 @@ func TestHandleFlows_AcceptAdmin(t *testing.T) {
 			b := newBaseFixturesAdminedBy(tokenConfigBurnMint, tc.admin)
 			b.pendingAdmin = tc.pendingAdmin
 			fixtures := flowFixtures{
-				tailNttManager: jsonArray(b.managerJSON()),
-				tailCoreState:  jsonArray(b.coreStateJSON()),
-				tailReplayNode: jsonArray(b.replayNodeJSON("")),
+				tailNttManager:                   jsonArray(b.managerJSON()),
+				tailCoreState:                    jsonArray(b.coreStateJSON()),
+				tailGuardianGovernanceReplayNode: jsonArray(b.replayNodeJSON("")),
 			}
 			srv := newFlowTestServer(t, fixtures)
 			recorder := requestFlow(t, srv, "accept-admin", "manager="+b.managerAddr+"&digest="+b.digest)

@@ -16,21 +16,21 @@ func TestReaderPartiesPerTemplate(t *testing.T) {
 	burnMint := newBaseFixtures(tokenConfigBurnMint)
 	potContractID := "pot-cid-readers"
 	lockUnlockFixtures := flowFixtures{
-		tailNttManager:          jsonArray(lockUnlock.managerJSON()),
-		tailCoreState:           jsonArray(lockUnlock.coreStateJSON()),
-		tailReplayNode:          jsonArray(lockUnlock.replayNodeJSON("")),
-		tailLockedLedger:        jsonArray(lockUnlock.ledgerJSON(&potContractID)),
-		tailCoinFactory:         jsonArray(lockUnlock.factoryJSON()),
-		tailCoin:                jsonArray(acsContractJSONWithArg("pkg:"+tailCoin, potContractID, "cG90", "sync1", "{}")),
-		tailEmitter:             jsonArray(lockUnlock.emitterJSON()),
-		tailTransferPreapproval: jsonArray(lockUnlock.transferPreapprovalJSON(lockUnlock.reserveCustodian()), lockUnlock.transferPreapprovalJSON(lockUnlock.nttCustody)),
+		tailNttManager:                   jsonArray(lockUnlock.managerJSON()),
+		tailCoreState:                    jsonArray(lockUnlock.coreStateJSON()),
+		tailGuardianGovernanceReplayNode: jsonArray(lockUnlock.replayNodeJSON("")),
+		tailLockedLedger:                 jsonArray(lockUnlock.ledgerJSON(&potContractID)),
+		tailCoinFactory:                  jsonArray(lockUnlock.factoryJSON()),
+		tailCoin:                         jsonArray(acsContractJSONWithArg("pkg:"+tailCoin, potContractID, "cG90", "sync1", "{}")),
+		tailEmitter:                      jsonArray(lockUnlock.emitterJSON()),
+		tailTransferPreapproval:          jsonArray(lockUnlock.transferPreapprovalJSON(lockUnlock.reserveCustodian()), lockUnlock.transferPreapprovalJSON(lockUnlock.nttCustody)),
 	}
 	burnMintFixtures := flowFixtures{
-		tailNttManager:         jsonArray(burnMint.managerJSON()),
-		tailCoreState:          jsonArray(burnMint.coreStateJSON()),
-		tailReplayNode:         jsonArray(burnMint.replayNodeJSON("")),
-		tailCoinFactory:        jsonArray(burnMint.factoryJSON()),
-		tailDepositPreapproval: jsonArray(acsContractJSONWithArg("pkg:"+tailDepositPreapproval, "dep-1", "ZGVw", "sync1", preapprovalArg(testRecipient, burnMint.instrumentAdmin, burnMint.instrumentID))),
+		tailNttManager:                   jsonArray(burnMint.managerJSON()),
+		tailCoreState:                    jsonArray(burnMint.coreStateJSON()),
+		tailGuardianGovernanceReplayNode: jsonArray(burnMint.replayNodeJSON("")),
+		tailCoinFactory:                  jsonArray(burnMint.factoryJSON()),
+		tailDepositPreapproval:           jsonArray(acsContractJSONWithArg("pkg:"+tailDepositPreapproval, "dep-1", "ZGVw", "sync1", preapprovalArg(testRecipient, burnMint.instrumentAdmin, burnMint.instrumentID))),
 	}
 	registerFixtures := registerFlowFixtures(testGuardianGovernanceParty, testRegisterNextID, claimedRootsTreeRootJSON(testGuardianGovernanceParty),
 		nttGovernanceTrieRootJSON(testGuardianGovernanceParty))
@@ -71,7 +71,7 @@ func TestReaderPartiesPerTemplate(t *testing.T) {
 		{tailLockedLedger, []partyID{testGuardianGovernanceParty}},
 		{tailCoreState, []partyID{testGuardianGovernanceParty}},
 		{tailEmitter, []partyID{testGuardianGovernanceParty}},
-		{tailReplayNode, []partyID{testGuardianGovernanceParty}},
+		{tailGuardianGovernanceReplayNode, []partyID{testGuardianGovernanceParty}},
 		{tailNttGovernance, []partyID{testGuardianGovernanceParty}},
 		{tailEmitterRegistry, []partyID{testGuardianGovernanceParty}},
 		{tailCoinFactory, []partyID{testGuardianGovernanceParty}},

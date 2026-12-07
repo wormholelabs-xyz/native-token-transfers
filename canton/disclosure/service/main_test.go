@@ -556,9 +556,9 @@ func ledgerArg(managerAddress string, potCid *string) string {
 	return fmt.Sprintf(`{"managerAddress":{"tag":"NttManagerAddress","value":%q},"custodyHoldingCids":%s}`, managerAddress, tracked)
 }
 
-// replayNodeArg is a ReplayNode of an NTT trie: gg is both the consumer and the guardianGovernance.
+// replayNodeArg is a GuardianGovernanceReplayNode of an NTT trie of gg.
 func replayNodeArg(gg, namespace, prefix string) string {
-	return fmt.Sprintf(`{"consumer":%q,"guardianGovernance":%q,"namespace":%q,"prefix":{"tag":"DigestNibblePrefix","value":%q}}`, gg, gg, namespace, prefix)
+	return fmt.Sprintf(`{"guardianGovernance":%q,"namespace":%q,"prefix":{"tag":"DigestNibblePrefix","value":%q}}`, gg, namespace, prefix)
 }
 
 func guardianAnchorArg(gg string) string {
@@ -644,7 +644,7 @@ func (b baseFixtures) coreStateJSON() string {
 }
 
 func (b baseFixtures) replayNodeJSON(prefix string) string {
-	return acsContractJSONWithArg(testCoreTemplateID(tailReplayNode), testContractID("node-cid-1"), "bm9kZQ==", "sync1", replayNodeArg(b.gg, b.namespace, prefix))
+	return acsContractJSONWithArg(testCoreTemplateID(tailGuardianGovernanceReplayNode), testContractID("node-cid-1"), "bm9kZQ==", "sync1", replayNodeArg(b.gg, b.namespace, prefix))
 }
 
 func (b baseFixtures) factoryJSON() string {
@@ -1092,11 +1092,11 @@ func TestPendingAdminIsGuardianGovernance(t *testing.T) {
 func TestHandleFlows_Release_HappyPath_NoPotNoRecipient(t *testing.T) {
 	b := newBaseFixtures(tokenConfigLockUnlock)
 	fixtures := flowFixtures{
-		tailNttManager:   jsonArray(b.managerJSON()),
-		tailCoreState:    jsonArray(b.coreStateJSON()),
-		tailReplayNode:   jsonArray(b.replayNodeJSON("")),
-		tailLockedLedger: jsonArray(b.ledgerJSON(nil)),
-		tailCoinFactory:  jsonArray(b.factoryJSON()),
+		tailNttManager:                   jsonArray(b.managerJSON()),
+		tailCoreState:                    jsonArray(b.coreStateJSON()),
+		tailGuardianGovernanceReplayNode: jsonArray(b.replayNodeJSON("")),
+		tailLockedLedger:                 jsonArray(b.ledgerJSON(nil)),
+		tailCoinFactory:                  jsonArray(b.factoryJSON()),
 	}
 	srv := newFlowTestServer(t, fixtures)
 
@@ -1114,13 +1114,13 @@ func TestHandleFlows_Release_HappyPath_WithPotAndRecipient(t *testing.T) {
 	b := newBaseFixtures(tokenConfigLockUnlock)
 	potCid := "pot-cid-1"
 	fixtures := flowFixtures{
-		tailNttManager:          jsonArray(b.managerJSON()),
-		tailCoreState:           jsonArray(b.coreStateJSON()),
-		tailReplayNode:          jsonArray(b.replayNodeJSON("")),
-		tailLockedLedger:        jsonArray(b.ledgerJSON(&potCid)),
-		tailCoinFactory:         jsonArray(b.factoryJSON()),
-		tailCoin:                jsonArray(acsContractJSONWithArg("pkg:"+tailCoin, potCid, "Y29pbg==", "sync1", "{}")),
-		tailTransferPreapproval: jsonArray(acsContractJSONWithArg("pkg:"+tailTransferPreapproval, "pre-cid-1", "cHJl", "sync1", preapprovalArg(testRecipient, b.instrumentAdmin, b.instrumentID))),
+		tailNttManager:                   jsonArray(b.managerJSON()),
+		tailCoreState:                    jsonArray(b.coreStateJSON()),
+		tailGuardianGovernanceReplayNode: jsonArray(b.replayNodeJSON("")),
+		tailLockedLedger:                 jsonArray(b.ledgerJSON(&potCid)),
+		tailCoinFactory:                  jsonArray(b.factoryJSON()),
+		tailCoin:                         jsonArray(acsContractJSONWithArg("pkg:"+tailCoin, potCid, "Y29pbg==", "sync1", "{}")),
+		tailTransferPreapproval:          jsonArray(acsContractJSONWithArg("pkg:"+tailTransferPreapproval, "pre-cid-1", "cHJl", "sync1", preapprovalArg(testRecipient, b.instrumentAdmin, b.instrumentID))),
 	}
 	srv := newFlowTestServer(t, fixtures)
 
@@ -1171,12 +1171,12 @@ func TestHandleFlows_Release_DisclosesEveryTrackedCustodyHolding(t *testing.T) {
 				coins[index] = acsContractJSONWithArg("pkg:"+tailCoin, holdingCid, "Y29pbg==", "sync1", "{}")
 			}
 			srv := newFlowTestServer(t, flowFixtures{
-				tailNttManager:   jsonArray(b.managerJSON()),
-				tailCoreState:    jsonArray(b.coreStateJSON()),
-				tailReplayNode:   jsonArray(b.replayNodeJSON("")),
-				tailLockedLedger: jsonArray(trackedLedgerJSON(b, tc.tracked)),
-				tailCoinFactory:  jsonArray(b.factoryJSON()),
-				tailCoin:         jsonArray(coins...),
+				tailNttManager:                   jsonArray(b.managerJSON()),
+				tailCoreState:                    jsonArray(b.coreStateJSON()),
+				tailGuardianGovernanceReplayNode: jsonArray(b.replayNodeJSON("")),
+				tailLockedLedger:                 jsonArray(trackedLedgerJSON(b, tc.tracked)),
+				tailCoinFactory:                  jsonArray(b.factoryJSON()),
+				tailCoin:                         jsonArray(coins...),
 			})
 			rr := requestFlow(t, srv, "release", "manager="+b.managerAddr+"&digest="+b.digest)
 			require.Equal(t, tc.wantStatus, rr.Code, rr.Body.String())
@@ -1206,11 +1206,11 @@ func TestHandleFlows_Release_PotHintedNotVisible_Missing(t *testing.T) {
 	b := newBaseFixtures(tokenConfigLockUnlock)
 	potCid := "pot-cid-missing"
 	fixtures := flowFixtures{
-		tailNttManager:   jsonArray(b.managerJSON()),
-		tailCoreState:    jsonArray(b.coreStateJSON()),
-		tailReplayNode:   jsonArray(b.replayNodeJSON("")),
-		tailLockedLedger: jsonArray(b.ledgerJSON(&potCid)),
-		tailCoinFactory:  jsonArray(b.factoryJSON()),
+		tailNttManager:                   jsonArray(b.managerJSON()),
+		tailCoreState:                    jsonArray(b.coreStateJSON()),
+		tailGuardianGovernanceReplayNode: jsonArray(b.replayNodeJSON("")),
+		tailLockedLedger:                 jsonArray(b.ledgerJSON(&potCid)),
+		tailCoinFactory:                  jsonArray(b.factoryJSON()),
 	}
 	srv := newFlowTestServer(t, fixtures)
 
@@ -1223,11 +1223,11 @@ func TestHandleFlows_Release_PotHintedNotVisible_Missing(t *testing.T) {
 func TestHandleFlows_Release_RecipientPreapprovalAbsent_Missing(t *testing.T) {
 	b := newBaseFixtures(tokenConfigLockUnlock)
 	fixtures := flowFixtures{
-		tailNttManager:   jsonArray(b.managerJSON()),
-		tailCoreState:    jsonArray(b.coreStateJSON()),
-		tailReplayNode:   jsonArray(b.replayNodeJSON("")),
-		tailLockedLedger: jsonArray(b.ledgerJSON(nil)),
-		tailCoinFactory:  jsonArray(b.factoryJSON()),
+		tailNttManager:                   jsonArray(b.managerJSON()),
+		tailCoreState:                    jsonArray(b.coreStateJSON()),
+		tailGuardianGovernanceReplayNode: jsonArray(b.replayNodeJSON("")),
+		tailLockedLedger:                 jsonArray(b.ledgerJSON(nil)),
+		tailCoinFactory:                  jsonArray(b.factoryJSON()),
 	}
 	srv := newFlowTestServer(t, fixtures)
 
@@ -1270,9 +1270,9 @@ func TestHandleFlows_CoveringNode_TwoMatches_502(t *testing.T) {
 	fixtures := flowFixtures{
 		tailNttManager: jsonArray(b.managerJSON()),
 		tailCoreState:  jsonArray(b.coreStateJSON()),
-		tailReplayNode: jsonArray(
+		tailGuardianGovernanceReplayNode: jsonArray(
 			b.replayNodeJSON(""),
-			acsContractJSONWithArg(testCoreTemplateID(tailReplayNode), testContractID("node-cid-2"), "bm9kZQ==", "sync1", replayNodeArg(b.gg, b.namespace, "")),
+			acsContractJSONWithArg(testCoreTemplateID(tailGuardianGovernanceReplayNode), testContractID("node-cid-2"), "bm9kZQ==", "sync1", replayNodeArg(b.gg, b.namespace, "")),
 		),
 		tailLockedLedger: jsonArray(b.ledgerJSON(nil)),
 		tailCoinFactory:  jsonArray(b.factoryJSON()),
@@ -1289,11 +1289,11 @@ func TestHandleFlows_CoveringNode_TwoMatches_502(t *testing.T) {
 func TestHandleFlows_Mint_HappyPath(t *testing.T) {
 	b := newBaseFixtures(tokenConfigBurnMint)
 	fixtures := flowFixtures{
-		tailNttManager:         jsonArray(b.managerJSON()),
-		tailCoreState:          jsonArray(b.coreStateJSON()),
-		tailReplayNode:         jsonArray(b.replayNodeJSON("")),
-		tailDepositPreapproval: jsonArray(acsContractJSONWithArg("pkg:"+tailDepositPreapproval, "dep-cid-1", "ZGVw", "sync1", preapprovalArg(testRecipient, b.instrumentAdmin, b.instrumentID))),
-		tailCoinFactory:        jsonArray(b.factoryJSON()),
+		tailNttManager:                   jsonArray(b.managerJSON()),
+		tailCoreState:                    jsonArray(b.coreStateJSON()),
+		tailGuardianGovernanceReplayNode: jsonArray(b.replayNodeJSON("")),
+		tailDepositPreapproval:           jsonArray(acsContractJSONWithArg("pkg:"+tailDepositPreapproval, "dep-cid-1", "ZGVw", "sync1", preapprovalArg(testRecipient, b.instrumentAdmin, b.instrumentID))),
+		tailCoinFactory:                  jsonArray(b.factoryJSON()),
 	}
 	srv := newFlowTestServer(t, fixtures)
 	rr := requestFlow(t, srv, "mint", "manager="+b.managerAddr+"&digest="+b.digest+"&recipient="+testRecipient)
@@ -1307,9 +1307,9 @@ func TestHandleFlows_Mint_HappyPath(t *testing.T) {
 func TestHandleFlows_Mint_DepositPreapprovalAbsent_Error(t *testing.T) {
 	b := newBaseFixtures(tokenConfigBurnMint)
 	fixtures := flowFixtures{
-		tailNttManager: jsonArray(b.managerJSON()),
-		tailCoreState:  jsonArray(b.coreStateJSON()),
-		tailReplayNode: jsonArray(b.replayNodeJSON("")),
+		tailNttManager:                   jsonArray(b.managerJSON()),
+		tailCoreState:                    jsonArray(b.coreStateJSON()),
+		tailGuardianGovernanceReplayNode: jsonArray(b.replayNodeJSON("")),
 	}
 	srv := newFlowTestServer(t, fixtures)
 	rr := requestFlow(t, srv, "mint", "manager="+b.managerAddr+"&digest="+b.digest+"&recipient="+testRecipient)
@@ -1338,10 +1338,10 @@ func TestHandleFlows_Mint_WrongMode_409(t *testing.T) {
 func TestHandleFlows_SetPeer_HappyPath(t *testing.T) {
 	b := newBaseFixtures(tokenConfigLockUnlock)
 	fixtures := flowFixtures{
-		tailNttManager: jsonArray(b.managerJSON()),
-		tailCoreState:  jsonArray(b.coreStateJSON()),
-		tailEmitter:    jsonArray(b.emitterJSON()),
-		tailReplayNode: jsonArray(b.replayNodeJSON("")),
+		tailNttManager:                   jsonArray(b.managerJSON()),
+		tailCoreState:                    jsonArray(b.coreStateJSON()),
+		tailEmitter:                      jsonArray(b.emitterJSON()),
+		tailGuardianGovernanceReplayNode: jsonArray(b.replayNodeJSON("")),
 	}
 	srv := newFlowTestServer(t, fixtures)
 	rr := requestFlow(t, srv, "set-peer", "manager="+b.managerAddr+"&digest="+b.digest)
@@ -1355,9 +1355,9 @@ func TestHandleFlows_SetPeer_HappyPath(t *testing.T) {
 func TestHandleFlows_SetPeer_EmitterAbsent_500(t *testing.T) {
 	b := newBaseFixtures(tokenConfigLockUnlock)
 	fixtures := flowFixtures{
-		tailNttManager: jsonArray(b.managerJSON()),
-		tailCoreState:  jsonArray(b.coreStateJSON()),
-		tailReplayNode: jsonArray(b.replayNodeJSON("")),
+		tailNttManager:                   jsonArray(b.managerJSON()),
+		tailCoreState:                    jsonArray(b.coreStateJSON()),
+		tailGuardianGovernanceReplayNode: jsonArray(b.replayNodeJSON("")),
 	}
 	srv := newFlowTestServer(t, fixtures)
 	rr := requestFlow(t, srv, "set-peer", "manager="+b.managerAddr+"&digest="+b.digest)
@@ -1373,13 +1373,13 @@ func TestHandleFlows_AcceptAdmin_LockUnlock_WithPot(t *testing.T) {
 	b.pendingAdmin = b.gg
 	potCid := "pot-cid-2"
 	fixtures := flowFixtures{
-		tailNttManager:          jsonArray(b.managerJSON()),
-		tailCoreState:           jsonArray(b.coreStateJSON()),
-		tailReplayNode:          jsonArray(b.replayNodeJSON("")),
-		tailLockedLedger:        jsonArray(b.ledgerJSON(&potCid)),
-		tailCoin:                jsonArray(acsContractJSONWithArg("pkg:"+tailCoin, potCid, "Y29pbg==", "sync1", "{}")),
-		tailCoinFactory:         jsonArray(b.factoryJSON()),
-		tailTransferPreapproval: jsonArray(b.transferPreapprovalJSON(b.admin), b.transferPreapprovalJSON(b.gg), b.transferPreapprovalJSON(b.nttCustody)),
+		tailNttManager:                   jsonArray(b.managerJSON()),
+		tailCoreState:                    jsonArray(b.coreStateJSON()),
+		tailGuardianGovernanceReplayNode: jsonArray(b.replayNodeJSON("")),
+		tailLockedLedger:                 jsonArray(b.ledgerJSON(&potCid)),
+		tailCoin:                         jsonArray(acsContractJSONWithArg("pkg:"+tailCoin, potCid, "Y29pbg==", "sync1", "{}")),
+		tailCoinFactory:                  jsonArray(b.factoryJSON()),
+		tailTransferPreapproval:          jsonArray(b.transferPreapprovalJSON(b.admin), b.transferPreapprovalJSON(b.gg), b.transferPreapprovalJSON(b.nttCustody)),
 	}
 	srv := newFlowTestServer(t, fixtures)
 	rr := requestFlow(t, srv, "accept-admin", "manager="+b.managerAddr+"&digest="+b.digest)
@@ -1397,13 +1397,13 @@ func TestHandleFlows_AcceptAdmin_LockUnlock_NewCustodianPreapprovalAbsent_Missin
 	b.pendingAdmin = b.gg
 	potCid := "pot-cid-4"
 	fixtures := flowFixtures{
-		tailNttManager:          jsonArray(b.managerJSON()),
-		tailCoreState:           jsonArray(b.coreStateJSON()),
-		tailReplayNode:          jsonArray(b.replayNodeJSON("")),
-		tailLockedLedger:        jsonArray(b.ledgerJSON(&potCid)),
-		tailCoin:                jsonArray(acsContractJSONWithArg("pkg:"+tailCoin, potCid, "Y29pbg==", "sync1", "{}")),
-		tailCoinFactory:         jsonArray(b.factoryJSON()),
-		tailTransferPreapproval: jsonArray(b.transferPreapprovalJSON(b.gg)),
+		tailNttManager:                   jsonArray(b.managerJSON()),
+		tailCoreState:                    jsonArray(b.coreStateJSON()),
+		tailGuardianGovernanceReplayNode: jsonArray(b.replayNodeJSON("")),
+		tailLockedLedger:                 jsonArray(b.ledgerJSON(&potCid)),
+		tailCoin:                         jsonArray(acsContractJSONWithArg("pkg:"+tailCoin, potCid, "Y29pbg==", "sync1", "{}")),
+		tailCoinFactory:                  jsonArray(b.factoryJSON()),
+		tailTransferPreapproval:          jsonArray(b.transferPreapprovalJSON(b.gg)),
 	}
 	srv := newFlowTestServer(t, fixtures)
 	rr := requestFlow(t, srv, "accept-admin", "manager="+b.managerAddr+"&digest="+b.digest)
@@ -1417,11 +1417,11 @@ func TestHandleFlows_AcceptAdmin_LockUnlock_EmptyPot_NoNewCustodianPreapproval(t
 	b := newBaseFixtures(tokenConfigLockUnlock)
 	b.pendingAdmin = b.gg
 	fixtures := flowFixtures{
-		tailNttManager:          jsonArray(b.managerJSON()),
-		tailCoreState:           jsonArray(b.coreStateJSON()),
-		tailReplayNode:          jsonArray(b.replayNodeJSON("")),
-		tailLockedLedger:        jsonArray(b.ledgerJSON(nil)),
-		tailTransferPreapproval: jsonArray(b.transferPreapprovalJSON(b.nttCustody)),
+		tailNttManager:                   jsonArray(b.managerJSON()),
+		tailCoreState:                    jsonArray(b.coreStateJSON()),
+		tailGuardianGovernanceReplayNode: jsonArray(b.replayNodeJSON("")),
+		tailLockedLedger:                 jsonArray(b.ledgerJSON(nil)),
+		tailTransferPreapproval:          jsonArray(b.transferPreapprovalJSON(b.nttCustody)),
 	}
 	srv := newFlowTestServer(t, fixtures)
 	rr := requestFlow(t, srv, "accept-admin", "manager="+b.managerAddr+"&digest="+b.digest)
@@ -1437,9 +1437,9 @@ func TestHandleFlows_AcceptAdmin_BurnMint_NoLedger(t *testing.T) {
 	b := newBaseFixtures(tokenConfigBurnMint)
 	b.pendingAdmin = b.gg
 	fixtures := flowFixtures{
-		tailNttManager: jsonArray(b.managerJSON()),
-		tailCoreState:  jsonArray(b.coreStateJSON()),
-		tailReplayNode: jsonArray(b.replayNodeJSON("")),
+		tailNttManager:                   jsonArray(b.managerJSON()),
+		tailCoreState:                    jsonArray(b.coreStateJSON()),
+		tailGuardianGovernanceReplayNode: jsonArray(b.replayNodeJSON("")),
 	}
 	srv := newFlowTestServer(t, fixtures)
 	rr := requestFlow(t, srv, "accept-admin", "manager="+b.managerAddr+"&digest="+b.digest)
@@ -1533,35 +1533,35 @@ func nttGovernanceArg(gg, nextID string) string {
 
 // nttGovernanceTrieRootJSON is the unsplit governance replay trie of the NttGovernance fixture of gg.
 func nttGovernanceTrieRootJSON(gg string) string {
-	return acsContractJSONWithArg(testCoreTemplateID(tailReplayNode), testContractID("ntt-governance-root"), "Z292bm9kZQ==", "sync1",
+	return acsContractJSONWithArg(testCoreTemplateID(tailGuardianGovernanceReplayNode), testContractID("ntt-governance-root"), "Z292bm9kZQ==", "sync1",
 		replayNodeArg(gg, nttGovernanceReplayNamespacePrefix+testNttGovernanceRootIdentityHex, ""))
 }
 
-func claimedRootsNodeArg(consumer, guardianGovernance, namespace, prefix string) string {
-	return fmt.Sprintf(`{"consumer":%q,"guardianGovernance":%q,"namespace":%q,"prefix":{"tag":"DigestNibblePrefix","value":%q}}`,
-		consumer, guardianGovernance, namespace, prefix)
+func claimedRootsNodeArg(guardianGovernance, namespace, prefix string) string {
+	return fmt.Sprintf(`{"guardianGovernance":%q,"namespace":%q,"prefix":{"tag":"DigestNibblePrefix","value":%q}}`,
+		guardianGovernance, namespace, prefix)
 }
 
-// claimedRootsNodeJSON is a ReplayNode with contract id testContractID("claimed-" + contractIDSuffix).
-func claimedRootsNodeJSON(contractIDSuffix, consumer, guardianGovernance, namespace, prefix string) string {
-	return acsContractJSONWithArg(testCoreTemplateID(tailReplayNode), testContractID("claimed-"+contractIDSuffix), "Y2xhaW1lZA==", "sync1",
-		claimedRootsNodeArg(consumer, guardianGovernance, namespace, prefix))
+// claimedRootsNodeJSON is a GuardianGovernanceReplayNode with contract id testContractID("claimed-" + contractIDSuffix).
+func claimedRootsNodeJSON(contractIDSuffix, guardianGovernance, namespace, prefix string) string {
+	return acsContractJSONWithArg(testCoreTemplateID(tailGuardianGovernanceReplayNode), testContractID("claimed-"+contractIDSuffix), "Y2xhaW1lZA==", "sync1",
+		claimedRootsNodeArg(guardianGovernance, namespace, prefix))
 }
 
 // registerFlowFixtures is gg's four register anchors, NttGovernance with nextID, and replayNodes.
 func registerFlowFixtures(gg, nextID string, replayNodes ...string) flowFixtures {
 	return flowFixtures{
-		tailNttGovernance:      jsonArray(acsContractJSONWithArg("pkg:"+tailNttGovernance, "gov-cid-9", "Z292", "sync1", nttGovernanceArg(gg, nextID))),
-		tailEmitterRegistry:    jsonArray(acsContractJSONWithArg(testCoreTemplateID(tailEmitterRegistry), testContractID("emreg-cid-9"), "ZW1yZWc=", "sync1", guardianAnchorArg(gg))),
-		tailReplayRootRegistry: jsonArray(acsContractJSONWithArg(testCoreTemplateID(tailReplayRootRegistry), testContractID("rrreg-cid-9"), "cnJyZWc=", "sync1", guardianAnchorArg(gg))),
-		tailCoreState:          jsonArray(acsContractJSONWithArg(testCoreTemplateID(tailCoreState), testContractID("cs-cid-9"), "Y3M=", "sync1", guardianAnchorArg(gg))),
-		tailReplayNode:         jsonArray(replayNodes...),
+		tailNttGovernance:                jsonArray(acsContractJSONWithArg("pkg:"+tailNttGovernance, "gov-cid-9", "Z292", "sync1", nttGovernanceArg(gg, nextID))),
+		tailEmitterRegistry:              jsonArray(acsContractJSONWithArg(testCoreTemplateID(tailEmitterRegistry), testContractID("emreg-cid-9"), "ZW1yZWc=", "sync1", guardianAnchorArg(gg))),
+		tailReplayRootRegistry:           jsonArray(acsContractJSONWithArg(testCoreTemplateID(tailReplayRootRegistry), testContractID("rrreg-cid-9"), "cnJyZWc=", "sync1", guardianAnchorArg(gg))),
+		tailCoreState:                    jsonArray(acsContractJSONWithArg(testCoreTemplateID(tailCoreState), testContractID("cs-cid-9"), "Y3M=", "sync1", guardianAnchorArg(gg))),
+		tailGuardianGovernanceReplayNode: jsonArray(replayNodes...),
 	}
 }
 
 // claimedRootsTreeRootJSON is the unsplit claimed-roots tree of gg.
 func claimedRootsTreeRootJSON(gg string) string {
-	return claimedRootsNodeJSON("root", gg, gg, claimedRootsNamespace, "")
+	return claimedRootsNodeJSON("root", gg, claimedRootsNamespace, "")
 }
 
 // registerClaimResponse decodes the register-only fields of a flow response.
@@ -1623,7 +1623,7 @@ func TestHandleFlows_Register_ByVaa(t *testing.T) {
 // Without a node of the NTT governance trie of the root, the by-vaa register flow fails.
 func TestHandleFlows_Register_ByVaaWithoutTheGovernanceTrie(t *testing.T) {
 	const gg = testGuardianGovernanceParty
-	otherRootTrie := acsContractJSONWithArg(testCoreTemplateID(tailReplayNode), testContractID("other-root-governance"), "Z292bm9kZQ==", "sync1",
+	otherRootTrie := acsContractJSONWithArg(testCoreTemplateID(tailGuardianGovernanceReplayNode), testContractID("other-root-governance"), "Z292bm9kZQ==", "sync1",
 		replayNodeArg(gg, nttGovernanceReplayNamespacePrefix+strings.Repeat("2", 64), ""))
 	fixtures := registerFlowFixtures(gg, testRegisterNextID, claimedRootsTreeRootJSON(gg), otherRootTrie)
 	fixtures[tailCoinFactory] = jsonArray(acsContractJSONWithArg("pkg:"+tailCoinFactory, "canon-factory-cid", "ZmFjdA==", "sync1", coinFactoryArg(gg)))
@@ -1641,7 +1641,7 @@ func TestHandleFlows_Register_ClaimedRootsNode(t *testing.T) {
 	coveringNibble := pairDigest.claimedRootDigestHexText[:1]
 	splitChildren := make([]string, 0, 16)
 	for _, nibble := range "0123456789abcdef" {
-		splitChildren = append(splitChildren, claimedRootsNodeJSON("child-"+string(nibble), gg, gg, claimedRootsNamespace, string(nibble)))
+		splitChildren = append(splitChildren, claimedRootsNodeJSON("child-"+string(nibble), gg, claimedRootsNamespace, string(nibble)))
 	}
 	nextIDFour, err := parseNttManagerID("4", "NttGovernance nextId")
 	require.NoError(t, err)
@@ -1694,9 +1694,8 @@ func TestHandleFlows_Register_ClaimedRootsNode(t *testing.T) {
 			query: testRegisterClaimQuery(),
 			fixtures: registerFlowFixtures(gg, testRegisterNextID,
 				claimedRootsTreeRootJSON(gg),
-				claimedRootsNodeJSON("deployment-trie", gg, gg, testRegisterClaimNamespace, ""),
-				claimedRootsNodeJSON("rogue-anchor", gg, rogueGuardianGovernance, claimedRootsNamespace, ""),
-				claimedRootsNodeJSON("other-consumer", "other"+testPartyFingerprintSuffix, gg, claimedRootsNamespace, ""),
+				claimedRootsNodeJSON("deployment-trie", gg, testRegisterClaimNamespace, ""),
+				claimedRootsNodeJSON("rogue-anchor", rogueGuardianGovernance, claimedRootsNamespace, ""),
 			),
 			wantStatus:           http.StatusOK,
 			wantClaimedRootsNode: testContractID("claimed-root"),
@@ -1706,8 +1705,8 @@ func TestHandleFlows_Register_ClaimedRootsNode(t *testing.T) {
 			name:  "two trees of one gg are a fork",
 			query: testRegisterClaimQuery(),
 			fixtures: registerFlowFixtures(gg, testRegisterNextID,
-				claimedRootsNodeJSON("first-tree", gg, gg, claimedRootsNamespace, ""),
-				claimedRootsNodeJSON("second-tree", gg, gg, claimedRootsNamespace, ""),
+				claimedRootsNodeJSON("first-tree", gg, claimedRootsNamespace, ""),
+				claimedRootsNodeJSON("second-tree", gg, claimedRootsNamespace, ""),
 			),
 			wantStatus: http.StatusBadGateway,
 		},
@@ -2193,12 +2192,12 @@ func TestHandleFlows_Transfer_LockUnlock_CustodianPreapprovalIsReserveCustodians
 func TestHandleFlows_BurnMint_CommittedFactoryNotGuardianGovernance_500(t *testing.T) {
 	b := newBaseFixtures(tokenConfigBurnMint)
 	fixtures := flowFixtures{
-		tailNttManager:         jsonArray(b.managerJSON()),
-		tailEmitter:            jsonArray(b.emitterJSON()),
-		tailCoreState:          jsonArray(b.coreStateJSON()),
-		tailReplayNode:         jsonArray(b.replayNodeJSON("")),
-		tailDepositPreapproval: jsonArray(acsContractJSONWithArg("pkg:"+tailDepositPreapproval, "dep-cid-2", "ZGVw", "sync1", preapprovalArg(testRecipient, b.instrumentAdmin, b.instrumentID))),
-		tailCoinFactory:        jsonArray(acsContractJSONWithArg("pkg:"+tailCoinFactory, b.factoryCid, "ZmFjdA==", "sync1", coinFactoryArg("external-minter::1"))),
+		tailNttManager:                   jsonArray(b.managerJSON()),
+		tailEmitter:                      jsonArray(b.emitterJSON()),
+		tailCoreState:                    jsonArray(b.coreStateJSON()),
+		tailGuardianGovernanceReplayNode: jsonArray(b.replayNodeJSON("")),
+		tailDepositPreapproval:           jsonArray(acsContractJSONWithArg("pkg:"+tailDepositPreapproval, "dep-cid-2", "ZGVw", "sync1", preapprovalArg(testRecipient, b.instrumentAdmin, b.instrumentID))),
+		tailCoinFactory:                  jsonArray(acsContractJSONWithArg("pkg:"+tailCoinFactory, b.factoryCid, "ZmFjdA==", "sync1", coinFactoryArg("external-minter::1"))),
 	}
 	cases := []struct {
 		flow, query string
@@ -2284,12 +2283,12 @@ func TestHandleFlows_AmuletLockUnlock(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			fixtures := flowFixtures{
-				tailNttManager:   jsonArray(b.managerJSON()),
-				tailEmitter:      jsonArray(b.emitterJSON()),
-				tailCoreState:    jsonArray(b.coreStateJSON()),
-				tailReplayNode:   jsonArray(b.replayNodeJSON("")),
-				tailLockedLedger: jsonArray(b.ledgerJSON(&potCid)),
-				tailAmulet:       jsonArray(amuletPot),
+				tailNttManager:                   jsonArray(b.managerJSON()),
+				tailEmitter:                      jsonArray(b.emitterJSON()),
+				tailCoreState:                    jsonArray(b.coreStateJSON()),
+				tailGuardianGovernanceReplayNode: jsonArray(b.replayNodeJSON("")),
+				tailLockedLedger:                 jsonArray(b.ledgerJSON(&potCid)),
+				tailAmulet:                       jsonArray(amuletPot),
 			}
 			srv := newFlowTestServer(t, fixtures)
 			rr := requestFlow(t, srv, tc.flow, tc.query)
@@ -2317,11 +2316,11 @@ func TestHandleFlows_BurnMint_CanonicalCoinFactoryNotVisible_500(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.flow, func(t *testing.T) {
 			fixtures := flowFixtures{
-				tailNttManager:         jsonArray(b.managerJSON()),
-				tailEmitter:            jsonArray(b.emitterJSON()),
-				tailCoreState:          jsonArray(b.coreStateJSON()),
-				tailReplayNode:         jsonArray(b.replayNodeJSON("")),
-				tailDepositPreapproval: jsonArray(acsContractJSONWithArg("pkg:"+tailDepositPreapproval, "dep-cid-1", "ZGVw", "sync1", preapprovalArg(testRecipient, b.instrumentAdmin, b.instrumentID))),
+				tailNttManager:                   jsonArray(b.managerJSON()),
+				tailEmitter:                      jsonArray(b.emitterJSON()),
+				tailCoreState:                    jsonArray(b.coreStateJSON()),
+				tailGuardianGovernanceReplayNode: jsonArray(b.replayNodeJSON("")),
+				tailDepositPreapproval:           jsonArray(acsContractJSONWithArg("pkg:"+tailDepositPreapproval, "dep-cid-1", "ZGVw", "sync1", preapprovalArg(testRecipient, b.instrumentAdmin, b.instrumentID))),
 			}
 			srv := newFlowTestServer(t, fixtures)
 			rr := requestFlow(t, srv, tc.flow, tc.query)
