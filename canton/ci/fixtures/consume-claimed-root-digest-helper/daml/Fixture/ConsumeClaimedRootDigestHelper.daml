@@ -1,0 +1,19 @@
+-- Guard fixture: a choice that consumes a deployment pair digest into the
+-- claimed-roots node through the core helper, with no claim fee.
+module Fixture.ConsumeClaimedRootDigestHelper where
+
+import Wormhole.Core.Bytes (VaaDigest)
+import Wormhole.Core.Replay (GuardianGovernanceReplayNode)
+import Wormhole.Core.State (consumeClaimedRootDigest)
+
+template ConsumeClaimedRootDigestHelper with
+    guardianGovernance : Party
+  where
+    signatory guardianGovernance
+
+    choice ConsumeThroughClaimedRootHelper : ContractId GuardianGovernanceReplayNode
+      with
+        claimedRootsNodeCid : ContractId GuardianGovernanceReplayNode
+        pairDigest : VaaDigest
+      controller guardianGovernance
+      do consumeClaimedRootDigest guardianGovernance claimedRootsNodeCid pairDigest
