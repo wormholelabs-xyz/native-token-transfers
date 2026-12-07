@@ -202,6 +202,16 @@ async function runSend(sendArguments: SendArguments): Promise<void> {
         "  WARNING: raw bytes32 recipient. A wrong value strands the funds."
       )
     );
+  if (destinationChain === "Solana") {
+    const { checkSolanaSendRecipientIsWalletAuthorityOnChain } = await import(
+      "./solana.js"
+    );
+    await checkSolanaSendRecipientIsWalletAuthorityOnChain(
+      registry,
+      deployment,
+      resolved
+    );
+  }
   await confirmSubmit(
     {
       network: registry.network,

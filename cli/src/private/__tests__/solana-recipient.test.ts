@@ -10,6 +10,7 @@ import {
   checkSolanaSendRecipientIsWalletAuthority,
   classifySolanaRecipientAccount,
   type SolanaRecipientAddressReader,
+  type SolanaRecipientAccountKind,
   type SolanaRecipientAddressState,
 } from "../solana-recipient.js";
 import {
@@ -60,7 +61,7 @@ const ACCEPTED_WITH_NOTICE = "accepted with notice";
 const ADDRESS_STATE_CASES: [
   string,
   SolanaRecipientAddressState,
-  string,
+  SolanaRecipientAccountKind["kind"],
   typeof REFUSED | typeof ACCEPTED | typeof ACCEPTED_WITH_NOTICE,
 ][] = [
   [
