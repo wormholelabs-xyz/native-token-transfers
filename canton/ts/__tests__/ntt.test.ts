@@ -23,6 +23,7 @@ import {
 import { SANDBOX } from "./fixtures/sandbox.js";
 import {
   MANAGERS,
+  RECORDED_CORE_PACKAGE_ID,
   SETUP,
   collect,
   contractsOf,
@@ -754,7 +755,9 @@ describe("transfer", () => {
         fetch: fetchFunction,
         readAs: [SETUP.user],
       }),
-      contractsOf("locking"),
+      contractsOf("locking", {
+        corePackageIds: { current: RECORDED_CORE_PACKAGE_ID },
+      }),
       { flowSource: recordedFlowSource() }
     );
     await withReaders.getMessageId(updateId);
