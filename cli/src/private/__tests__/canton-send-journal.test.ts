@@ -390,3 +390,119 @@ describe("CantonSendJournal outcome compare-and-set", () => {
     expect(existsSync(lockPath)).toBe(false);
   });
 });
+
+describe("CantonSendJournal entry lock across processes", () => {
+  const modulePath = path.resolve(import.meta.dir, "../canton-send-journal.ts");
+
+  function spawnScript(script: string) {
+    return Bun.spawn([process.execPath, "-e", script], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  }
+
+  async function outputOf(child: ReturnType<typeof spawnScript>) {
+    await child.exited;
+    return (await new Response(child.stdout).text()).trim();
+  }
+
+  test("stealers of an exited writer's lock race each other and fresh locks: one critical section at a time", async () => {
+    const journal = journalOf();
+    journal.createEntry(entryOf(1));
+    const lockPath = `${journal.entryPath(commandIdOf(1))}.lock`;
+    const sectionLog = path.join(
+      journal.directory,
+      "..",
+      `${path.basename(journal.directory)}-sections.log`
+    );
+    directories.push(sectionLog);
+    writeFileSync(lockPath, String(2 ** 22 + 1));
+    const workers = Array.from({ length: 6 }, () =>
+      spawnScript(`import { appendFileSync } from "node:fs";
+import { CantonSendJournal, parseCantonSendCommandId } from ${JSON.stringify(modulePath)};
+const journal = new CantonSendJournal(${JSON.stringify(journal.directory)});
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+try {
+  journal.runUnderEntryLock(parseCantonSendCommandId(${JSON.stringify(commandIdOf(1))}), () => {
+    appendFileSync(${JSON.stringify(sectionLog)}, "enter " + process.pid + "\\n");
+    pause(15);
+    appendFileSync(${JSON.stringify(sectionLog)}, "leave " + process.pid + "\\n");
+  });
+  console.log("ran");
+} catch (err) { console.log("refused " + err.message); }`)
+    );
+    const outputs = await Promise.all(workers.map(outputOf));
+    expect(
+      outputs.every((line) => /^ran$|^refused .*is locked/.test(line))
+    ).toBe(true);
+    const ran = outputs.filter((line) => line === "ran").length;
+    expect(ran).toBeGreaterThanOrEqual(1);
+    const events = readFileSync(sectionLog, "utf8").trim().split("\n");
+    expect(events).toHaveLength(2 * ran);
+    for (let index = 0; index < events.length; index += 2) {
+      const [enterKind, enterProcess] = events[index]!.split(" ");
+      const [leaveKind, leaveProcess] = events[index + 1]!.split(" ");
+      expect(enterKind).toBe("enter");
+      expect(leaveKind).toBe("leave");
+      expect(leaveProcess).toBe(enterProcess);
+    }
+    expect(existsSync(lockPath)).toBe(false);
+    expect(
+      readdirSync(journal.directory).filter((name) => name.includes(".stale."))
+    ).toEqual([]);
+  });
+
+  test("an eviction racing recordPending: the entry that became pending under its lock survives", async () => {
+    const journal = journalOf(2);
+    journal.createEntry(entryOf(1));
+    journal.recordRejected(commandIdOf(1), FIRST_ATTEMPT_ID, "DAML_FAILURE");
+    journal.createEntry(entryOf(2));
+    const lockedSignal = path.join(
+      journal.directory,
+      "..",
+      `${path.basename(journal.directory)}-locked`
+    );
+    directories.push(lockedSignal);
+    const retryAttemptId = "00000000-0000-4000-8000-000000000002";
+    const pendingEntry = JSON.stringify({
+      ...entryOf(1),
+      outcome: { kind: "pending", attemptId: retryAttemptId },
+    });
+    // The child holds entry 1's lock, signals, waits, then writes the pending outcome a retry writes.
+    const retry = spawnScript(`import { writeFileSync } from "node:fs";
+import { CantonSendJournal, parseCantonSendCommandId } from ${JSON.stringify(modulePath)};
+const journal = new CantonSendJournal(${JSON.stringify(journal.directory)});
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const commandId = parseCantonSendCommandId(${JSON.stringify(commandIdOf(1))});
+journal.runUnderEntryLock(commandId, () => {
+  writeFileSync(${JSON.stringify(lockedSignal)}, "locked");
+  pause(150);
+  writeFileSync(journal.entryPath(commandId), ${JSON.stringify(pendingEntry)});
+});
+console.log("pending written");`);
+    const pause = (ms: number) =>
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    for (let wait = 0; wait < 200 && !existsSync(lockedSignal); wait++)
+      pause(10);
+    expect(existsSync(lockedSignal)).toBe(true);
+    expect(() => journal.createEntry(entryOf(3))).toThrow(/is full/);
+    expect(await outputOf(retry)).toBe("pending written");
+    expect(journal.readEntry(commandIdOf(1))!.outcome).toEqual({
+      kind: "pending",
+      attemptId: retryAttemptId,
+    });
+    expect(journal.readEntry(commandIdOf(3))).toBeUndefined();
+  });
+
+  test("leftover .stale files of exited stealers are removed; they count toward the bound until then", () => {
+    const journal = journalOf(2);
+    journal.createEntry(entryOf(1));
+    const deadStale = `${journal.entryPath(commandIdOf(9))}.lock.stale.${2 ** 22 + 1}`;
+    writeFileSync(deadStale, String(2 ** 22 + 1));
+    const liveStale = `${journal.entryPath(commandIdOf(8))}.lock.stale.${process.ppid}`;
+    writeFileSync(liveStale, String(2 ** 22 + 1));
+    expect(() => journal.createEntry(entryOf(2))).toThrow(/is full/);
+    expect(existsSync(deadStale)).toBe(false);
+    expect(existsSync(liveStale)).toBe(true);
+  });
+});
