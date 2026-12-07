@@ -10,7 +10,9 @@ import Splice.Api.Token.BurnMintV1 (BurnMintFactory)
 import Token.CIP0056.CoinFactory (CoinFactory (..))
 import Wormhole.Core.Bytes
 import Wormhole.Core.Fees (emptyExtraArgs)
-import Wormhole.Core.Replay (ConsumeDigest (..), ReplayNode (..), checkReplayNodeRecordsDigest, replayNodeSplitThreshold)
+import Wormhole.Core.Replay
+  ( ConsumeGuardianGovernanceDigest (..), GuardianGovernanceReplayNode (..), checkGuardianGovernanceReplayNodeRecordsDigest
+  , replayNodeSplitThreshold )
 import Wormhole.Core.Setup (defaultGovernanceContract, solanaGovernanceChainId)
 import Wormhole.Core.VAA (parseVAA)
 import Wormhole.Ntt.Governance
@@ -74,8 +76,8 @@ replayTrieSetup partyHintPrefix = do
   _ <- submit env.gg do createCmd CoinFactory with admin = env.gg
   forA_ (spreadDigestsUnder "" (replayNodeSplitThreshold + 1)) \digest -> do
     (coveringNodeCid, _) <- nttGovernanceNodeCovering env.gg testNttGovernanceRootIdentity digest
-    submit env.gg do exerciseCmd coveringNodeCid ConsumeDigest with digest
-  trieNodes <- filter (\(_, node) -> node.namespace == nttGovernanceNamespace) <$> query @ReplayNode env.gg
+    submit env.gg do exerciseCmd coveringNodeCid ConsumeGuardianGovernanceDigest with digest
+  trieNodes <- filter (\(_, node) -> node.namespace == nttGovernanceNamespace) <$> query @GuardianGovernanceReplayNode env.gg
   assertMsg "the NTT governance trie split" (length trieNodes > 1)
   pure env
 
@@ -91,7 +93,7 @@ checkNttGovernanceTrieRecords env vaaBytes = do
   let digest = (parseVAA vaaBytes).hash
   (coveringNodeCid, _) <- nttGovernanceNodeCovering env.gg testNttGovernanceRootIdentity digest
   Some coveringNode <- queryContractId env.gg coveringNodeCid
-  assertMsg ("NTT governance trie does not record " <> hexTextOf digest) (checkReplayNodeRecordsDigest coveringNode digest)
+  assertMsg ("NTT governance trie does not record " <> hexTextOf digest) (checkGuardianGovernanceReplayNodeRecordsDigest coveringNode digest)
 
 -- | After a history beyond the old capacity and a split, a registration applies, stays
 -- recorded, and its replay fails on the trie.
@@ -132,4 +134,4 @@ testFailedNttRegistrationConsumesNothing = do
   let digest = (parseVAA foreignBindingVaa).hash
   (coveringNodeCid, _) <- nttGovernanceNodeCovering env.gg testNttGovernanceRootIdentity digest
   Some coveringNode <- queryContractId env.gg coveringNodeCid
-  assertMsg "the failed registration consumed its digest" (not (checkReplayNodeRecordsDigest coveringNode digest))
+  assertMsg "the failed registration consumed its digest" (not (checkGuardianGovernanceReplayNodeRecordsDigest coveringNode digest))
