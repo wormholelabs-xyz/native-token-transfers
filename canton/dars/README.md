@@ -17,11 +17,30 @@ Developers work on it in `wormholelabs-xyz/wormhole` under `canton/core`. This
 repo does not build it. This repo uses it as a pinned artifact, as it uses the
 Splice interfaces below.
 
-Provenance: built from wormhole branch integration/canton (PR #160), commit
-`12b700a4`, version 0.14.0, SDK 3.7.3, LF target 2.3. The main package id is
-`019a56e725ea0f84f0a5de9aa48a07da7a056a4020c65276cc110f7a64e87e3a`.
+Provenance: built from wormhole branch canton/d2-gg-replay-node-template
+(PR #163), commit `6bebcf485`, version 0.15.0, SDK 3.7.3, LF target 2.3. The
+main package id is
+`1c9e2ffadec1637c8f908688643948a71527a58c00a41964fb0ca650acfb0225`.
 The sha256 of the DAR is
-`4d600d9fc4fdc2c3ea43debb7fc4ae36b5cff1b8415042bdfccc24a2a9d71e34`.
+`284d42c32c40a2d01d4d627fef7cefa1d40fbf4ff4314b1e3d8d742876b6067c`.
+
+Version 0.15.0 has no `upgrades:` baseline. It keeps each `gg` replay trie in
+the template `GuardianGovernanceReplayNode` (signatory `gg`, no `consumer`
+field): the claimed-roots tree, the core governance trie, each NTT governance
+trie and each NTT manager trie. A `ReplayNode` holds an integrator trie only.
+Version 0.15.0 has these changes for `ntt`:
+
+- `VerifyAndConsumeGuardianGovernanceVAA` (controller `gg`) consumes a VAA
+  digest into an NTT manager trie or an NTT governance trie.
+  `VerifyAndConsumeVAA` rejects `consumer = gg`.
+- `ClaimGuardianGovernanceReplayRoot` (controllers `gg` and the payer) claims
+  the root of an NTT trie. `ClaimReplayRoot` rejects `consumer = gg`.
+- Each `claimedRootsNodeCid` and `governanceReplayNodeCid` argument has the
+  type `ContractId GuardianGovernanceReplayNode`.
+- The core defines `nttManagerReplayNamespacePrefix` (`ntt:`) and
+  `nttGovernanceReplayNamespacePrefix` (`ntt-governance:`). A
+  `GuardianGovernanceReplayNode` namespace is a core namespace or one of these
+  prefixes and 64 lowercase hex digits.
 
 Version 0.14.0 adds `RetireEmitter`: the emitter owner archives an emitter. The
 address of a retired emitter can never be registered again. Version 0.14.0 has
@@ -186,7 +205,7 @@ interfaces. The V1 interface package ids are the same as the vendored
 
 | DAR                                                    | consumed by  | sha256                                                             |
 | ------------------------------------------------------ | ------------ | ------------------------------------------------------------------ |
-| `wormhole-core-0.14.0.dar`                             | each package | `4d600d9fc4fdc2c3ea43debb7fc4ae36b5cff1b8415042bdfccc24a2a9d71e34` |
+| `wormhole-core-0.15.0.dar`                             | each package | `284d42c32c40a2d01d4d627fef7cefa1d40fbf4ff4314b1e3d8d742876b6067c` |
 | `token-cip0056-0.2.0.dar`                              | each package | `fd193587c74f590bd6a1c782e56a351301e596f57ca3c4cb3dd180cfd3a19e02` |
 | `splice-api-token-metadata-v1-1.0.0.dar`               | each package | `455eb160cb5abd4ae9918a6fbb9dad471f721adda39f0e5c76feef08d05637fc` |
 | `splice-api-token-holding-v1-1.0.0.dar`                | each package | `ef75f8eb41a65810221784fdb78bb9dfac7cb22245aba14fa7cb7f69c34e0175` |

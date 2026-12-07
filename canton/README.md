@@ -78,6 +78,40 @@ One version number identifies one build. Do not use a version number again
 for a different build. Participants use the package name and version to put
 the upgrades of a package in order.
 
+### Version 0.12.0 is not upgrade-compatible
+
+Version 0.12.0 builds against core 0.15.0 (`1c9e2ffa...`, SDK 3.7.3) and has
+the package id
+`c6964fe35f223228822d389cd85b1384cf65f5ee9a01b5e7cc1849a5d307850e`.
+`wormhole-genesis` 0.8.0 builds against `ntt` 0.12.0 and core 0.15.0. It has
+the package id
+`7fcfcff4387461e4bd96f6e6175847f1e6cfde79b202c6147b3583ba2fdc062a`.
+
+Version 0.12.0 changes these values:
+
+- Core 0.15.0 keeps each `gg` replay trie in the template
+  `GuardianGovernanceReplayNode`: the claimed-roots tree, the core governance
+  trie, each NTT governance trie and each NTT manager trie. `gg` is its only
+  signatory, and it has no `consumer` field. A `ReplayNode` holds an
+  integrator trie only. Core 0.15.0 is not upgrade-compatible with core
+  0.14.0.
+- Registration claims the manager trie root with
+  `ClaimGuardianGovernanceReplayRoot`.
+- `RegisterManagerByVaa`, `Release`, `Mint` and each manager governance choice
+  consume the VAA digest with `VerifyAndConsumeGuardianGovernanceVAA`. Each
+  `replayNodeCid`, `governanceReplayNodeCid` and `claimedRootsNodeCid`
+  argument has the type `ContractId GuardianGovernanceReplayNode`.
+- The core defines both NTT namespace prefixes: `ntt:`
+  (`nttManagerReplayNamespacePrefix`) and `ntt-governance:`
+  (`nttGovernanceReplayNamespacePrefix`). NTT imports them.
+- A first genesis creates the three trie roots as
+  `GuardianGovernanceReplayNode` contracts. `GenesisRoots` holds their
+  contract ids.
+- The CI script `ci/check_dars_never_exercise_consume_digest.sh` has two more
+  rules. Only `wormhole-genesis` can create a `GuardianGovernanceReplayNode`.
+  Only `ntt` can exercise `VerifyAndConsumeGuardianGovernanceVAA` or
+  `ClaimGuardianGovernanceReplayRoot`.
+
 ### Version 0.11.0 is not upgrade-compatible
 
 Version 0.11.0 builds against core 0.14.0 (`019a56e7...`, SDK 3.7.3) and has
@@ -259,8 +293,8 @@ earlier `ntt` version cannot check a VAA or publish a message. Thus each
 deployment must move to the new versions. A re-genesis does not carry this
 state:
 
-- Core `ReplayNode`. The claimed-roots tree records each (`gg`, namespace)
-  pair. The trie of each deployment records each inbound VAA that the
+- Core `GuardianGovernanceReplayNode`. The claimed-roots tree records each
+  (`gg`, namespace) pair. The trie of each deployment records each inbound VAA that the
   deployment consumed.
 - Core `Emitter`. Each emitter holds its owner, its emitter id and its next
   sequence. The watcher derives the emitter address from the registrar, the
@@ -346,19 +380,22 @@ make a new `TransferFees` VAA only if they stop the transfer. The carried
 governance replay record rejects the earlier VAA.
 
 Vet no package whose code runs with `gg` authority and can create a
-`ReplayNode` or exercise `ClaimReplayRoot` with `consumer = gg`. The
-claimed-roots tree binds only `ClaimReplayRoot`. Such code can create a
-`ReplayNode` with `consumer = gg` in the namespace of a live deployment. That
-opens a second trie, so one inbound VAA can mint or release two times. Such
-code can also claim the pair of a future deployment first. Then that
-registration fails. NTT reserves the replay namespace prefix `ntt:`.
+`GuardianGovernanceReplayNode` or exercise
+`ClaimGuardianGovernanceReplayRoot` or
+`VerifyAndConsumeGuardianGovernanceVAA`. The claimed-roots tree binds only the
+claim choices. Such code can create a `GuardianGovernanceReplayNode` in the
+namespace of a live deployment. That opens a second trie, so one inbound VAA
+can mint or release two times. Such code can also claim the pair of a future
+deployment first. Then that registration fails. The core reserves the replay
+namespace prefixes `ntt:` and `ntt-governance:` for `gg` tries.
 
 ### Governance VAA replay
 
 `RegisterManagerByVaa` consumes the digest of each registration VAA in the
-governance replay trie of the `NttGovernance` root: consumer `gg`, namespace
-`ntt-governance:<rootIdentity>` (`nttGovernanceReplayNamespaceFor`). It calls
-`VerifyAndConsumeVAA` with the gg authority of the root. The trie keeps each
+governance replay trie of the `NttGovernance` root: a `gg` trie with the
+namespace `ntt-governance:<rootIdentity>` (`nttGovernanceReplayNamespaceFor`).
+It calls `VerifyAndConsumeGuardianGovernanceVAA` with the gg authority of the
+root. The trie keeps each
 digest, so each registration VAA applies once, in any timestamp order.
 
 A registration has no other replay protection. A second registration with
@@ -368,13 +405,14 @@ The first genesis creates the root of the trie and records its claim pair in
 the claimed-roots tree, so no claim creates a second root. A re-genesis keeps
 `rootIdentity`, so it keeps the trie and its history. Only
 `RegisterManagerByVaa` consumes into this namespace. Each other NTT
-`VerifyAndConsumeVAA` call passes the stored `manager.namespace`, which starts
-with `ntt:`. The disclosure service serves the covering node in the
+`VerifyAndConsumeGuardianGovernanceVAA` call passes the stored
+`manager.namespace`, which starts with `ntt:`. The disclosure service serves the covering node in the
 `register` flow with `by-vaa=true` and `vaa-digest`.
 
-`AcceptAdminTransferByVaa`, `SetPeerByVaa` and `SetFactoryByVaa` do not use
-this trie. Each of them consumes its VAA in the `gg` replay trie of the
-deployment (`VerifyAndConsumeVAA`). The trie keeps each digest, and the
+`AcceptAdminTransferByVaa`, `SetPeerByVaa`, `SetFactoryByVaa`,
+`SetPausedByVaa` and `ProposeAdminTransferByVaa` do not use this trie. Each of
+them consumes its VAA in the `gg` replay trie of the deployment
+(`VerifyAndConsumeGuardianGovernanceVAA`). The trie keeps each digest, and the
 `configEpoch` in the VAA must equal the current value.
 
 ### Genesis
@@ -413,16 +451,17 @@ governance emitter: chain 1, address
 
 It then creates these contracts:
 
-| Contract             | Signatories        |
-| -------------------- | ------------------ |
-| `CoreState`          | `gg`, `feeCustody` |
-| `EmitterRegistry`    | `gg`               |
-| `ReplayRootRegistry` | `gg`               |
-| `NttGovernance`      | `gg`, `nttCustody` |
-| `CoinFactory`        | `gg`               |
-| `ReplayNode`         | `gg`               |
+| Contract                       | Signatories        |
+| ------------------------------ | ------------------ |
+| `CoreState`                    | `gg`, `feeCustody` |
+| `EmitterRegistry`              | `gg`               |
+| `ReplayRootRegistry`           | `gg`               |
+| `NttGovernance`                | `gg`, `nttCustody` |
+| `CoinFactory`                  | `gg`               |
+| `GuardianGovernanceReplayNode` | `gg`               |
 
-A first genesis creates the `CoinFactory` and three `ReplayNode` roots:
+A first genesis creates the `CoinFactory` and three
+`GuardianGovernanceReplayNode` roots:
 
 - the claimed-roots tree (`mkInitialClaimedRootsNode gg [ntt governance namespace]`),
   namespace `wormhole-core:replay-roots`. It records the claim pairs of the
@@ -498,7 +537,7 @@ another digest definition needs a review before a re-genesis.
 
 The ledger cannot see whether a `gg` had roots before a `FirstGenesis`. Each
 guardian must check that no `CoreState`, no `EmitterRegistry`, no
-`NttGovernance` and no claimed-roots `ReplayNode` of the `gg` is active before
+`NttGovernance` and no claimed-roots `GuardianGovernanceReplayNode` of the `gg` is active before
 it accepts a `FirstGenesis`.
 
 ## Parties and the trust model
@@ -511,8 +550,8 @@ Three parties sign every `NttManager`, and each signature has one job:
   quorum's custody opt-in.
 - `guardianGovernance` (`gg`) is the guardians' k-of-n threshold party, the
   same party that anchors the core and receives message fees. It administers
-  burn/mint instruments, owns the deployment's transceiver `Emitter`, is the
-  replay-trie consumer for every deployment. When `gg` holds the admin role of
+  burn/mint instruments, owns the deployment's transceiver `Emitter`, and
+  signs the replay trie of every deployment. When `gg` holds the admin role of
   a deployment, its admin operations are governance actions.
 - `nttCustody` owns the lock/unlock reserve of each deployment whose admin
   role is with `gg`. It is a second quorum party (see "Custody party" below).
@@ -532,14 +571,14 @@ The stable identity of a deployment is a derived `namespace : Text`. The
 manager computes it once at registration and stores it:
 
 ```
-namespace = "ntt:" <> keccak256(tag ‖ lp(instrument.admin) ‖ lp(instrument.id) ‖ lp(registeringAdmin) ‖ managerId)
+namespace = nttManagerReplayNamespacePrefix ("ntt:") <> keccak256(tag ‖ lp(instrument.admin) ‖ lp(instrument.id) ‖ lp(registeringAdmin) ‖ managerId)
 ```
 
 `lp` is the 4-byte length prefix that all address preimages in this package
 use.
 
-The namespace sub-scopes the replay trie of `gg`. Inbound VAAs use
-`consumer = gg, namespace = mgr.namespace`. It never changes. Unlike a party,
+The namespace names a replay trie of `gg`. Inbound VAAs use
+`namespace = mgr.namespace`. It never changes. Unlike a party,
 it needs no ceremony to mint or safeguard. `gg` is a lifetime signatory of
 every manager. Thus the derived text rides along on the inherited authority of
 `gg`. The registering admin in the preimage binds the identity of the
@@ -664,8 +703,8 @@ one transaction does these actions:
 - It allocates a stable `managerId`.
 - It mints the transceiver `Emitter` of the deployment. `gg` owns the
   `Emitter`. `NttGovernance` gives the authority of `gg` as requester.
-- It claims the replay-trie root of the deployment (`consumer = gg`,
-  sub-scoped by the derived `namespace`).
+- It claims the replay-trie root of the deployment, a `gg` trie with the
+  derived `namespace` (`ClaimGuardianGovernanceReplayRoot`).
 - It creates the manager. A separate approval step does not exist.
 
 The caller supplies only the `admin` signature. The root supplies the
@@ -696,7 +735,7 @@ The service reads the `nextId` of the `NttGovernance` root. It calculates
 with `nextId` as `managerId`.
 
 The node covers `claimedRootDigest gg namespace` in the `gg` claimed-roots
-tree. `ClaimReplayRoot` records this digest. A second registration of one
+tree. `ClaimGuardianGovernanceReplayRoot` records this digest. A second registration of one
 pair fails with "digest already consumed". A wrong node fails with the core
 text. If a registration changes `nextId` first, get the node again.
 
@@ -971,8 +1010,8 @@ same checks, in this order:
    throwaway gg party lacks the signature of the real `gg`. It fails the pin
    (`TestNtt:testReceivePinsGuardianGovernance`).
 2. Check the guardian signatures of the VAA and consume its digest, in one
-   step, with the core `VerifyAndConsumeVAA`. The scope is `consumer = gg`,
-   sub-scoped to the derived `namespace` of the deployment. Thus each
+   step, with the core `VerifyAndConsumeGuardianGovernanceVAA`. The scope is
+   the `gg` trie with the derived `namespace` of the deployment. Thus each
    deployment consumes a VAA at most once, independently of each other
    deployment under the same `gg`. An admin handoff does not change the scope.
 3. Check that the VAA emitter is the configured peer transceiver for its source

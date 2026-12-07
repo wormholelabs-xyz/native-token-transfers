@@ -16,7 +16,7 @@ const (
 	coreLengthPrefixByteCount = 4
 )
 
-// replayNamespace is a replay namespace that ClaimReplayRoot accepts: valid UTF-8 of 1 to 128
+// replayNamespace is a replay namespace that the root claims accept: valid UTF-8 of 1 to 128
 // characters, other than claimedRootsNamespace. Only parseReplayNamespace builds one. The zero
 // value is an absent namespace.
 type replayNamespace struct{ replayNamespaceText string }

@@ -68,8 +68,8 @@ template NttGovernance
     -- registering admin ('nttInstrumentIdFor'), keeping it exclusive to one deployment.
     --
     -- Fee allocations fund the registries' onboarding fees; the core charges at
-    -- least 1 unit for each. INVARIANT: gg never pays fees; it is requester/consumer of the
-    -- nested 'RegisterEmitter'/'ClaimReplayRoot' for authority only, @admin@ is the
+    -- least 1 unit for each. INVARIANT: gg never pays fees; it is requester/controller of the
+    -- nested 'RegisterEmitter'/'ClaimGuardianGovernanceReplayRoot' for authority only, @admin@ is the
     -- co-controlling @payer@, so charges draw from the registering admin's allocations.
     --
     -- Consuming: concurrent registrations contend here and on the core anchors;
