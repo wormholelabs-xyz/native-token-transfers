@@ -230,21 +230,32 @@ Limits:
   deduplication period. Thus a retry does not rely on deduplication. It uses the send journal.
 - Before a Canton submit, the CLI writes a journal entry to
   `~/.ntt-cli/canton-send-journal/<command id>.json`. The entry holds the command id, the nonce, the
-  Ledger API user id, the party, the participant URL, the input holdings and the ledger end. The CLI
-  shows the entry path and the ledger end. After the commit, the entry also holds the update id.
+  Ledger API user id, the party, the participant URL, the input holdings, the ledger end and the
+  outcome. The CLI shows the entry path and the ledger end.
+- The outcome is `pending`, `committed` with the update id, or `rejected` with the ledger error code.
+  `rejected` applies only when the ledger refused the only submission of the entry.
 - A retry with `--transfer-nonce` reads the journal entry. The user id, the party and the participant
   must be the same as in the entry. The retry reads the completions of the command after the ledger end
   of the entry. It reads at most 50 pages of 100 completions. A successful completion stops the retry.
-  A pruned start offset or too many pages also stops the retry.
+- The completions must reach the ledger end of the participant. An empty page before the ledger end
+  stops the retry, because the participant can still read forward. A pruned start offset or too many
+  pages also stops the retry.
 - The retry then spends the input holdings of the entry. When the first command committed, it archived
   these holdings. Thus the retry fails, also after the deduplication period.
+- On a burning manager, the factory of `guardianGovernance` archives the input holdings. On a locking
+  manager, the CIP-0056 registry of the instrument archives them in `TransferFactory_Transfer`. The
+  NTT package checks the amounts and the change holdings, but not the archive of the inputs. Thus the
+  retry gate of a locking manager relies on the registry.
 - A `--transfer-nonce` without a journal entry stops. Examine the first submission on the ledger.
   Then use `--force-unjournaled-retry` to send with new input holdings.
-- The journal keeps at most 1024 entries. When it is full, the CLI removes the oldest committed entries.
-  When it has no committed entry to remove, the send stops. Then remove the entries of complete transfers.
+- A dry run with `--transfer-nonce` reads the journal entry and the completions. It writes nothing.
+- The journal keeps at most 1024 files, temporary files included. When it is full, the CLI removes
+  the oldest committed and rejected entries. When only pending entries remain, the send stops.
+  Remove a pending entry only after the ledger shows a completion of its command id.
 - A Canton submit waits up to 120 s. A timeout or a lost connection gives "result unknown" with the
   command id and the `--transfer-nonce` value. A rejection by the ledger gives "was rejected" with the
-  same values. `SUBMISSION_ALREADY_IN_FLIGHT` gives "result unknown".
+  same values. Only a known refusal code gives "was rejected", for example `DAML_FAILURE`. Other
+  codes give "result unknown", for example `SUBMISSION_ALREADY_IN_FLIGHT`.
 - `DUPLICATE_COMMAND` with `accepted` for the same command id gives "was already accepted". The CLI
   shows the completion offset, the update id and the sequence when the ledger gives them.
   Do not send this transfer again.

@@ -14,12 +14,19 @@ import {
   type TransferNonceU32,
 } from "./types.js";
 
-/** Entries kept at most; a full journal evicts the oldest committed entries, else refuses a new one */
+/**
+ * Entries and temporary files kept at most. A full journal removes the oldest committed or rejected
+ * entries; with too few of them it refuses a new entry.
+ */
 export const CANTON_SEND_JOURNAL_ENTRIES_MAX = 1024;
 const JOURNAL_ENTRY_MAX_BYTES = 16_384;
 const JOURNAL_ENTRY_VERSION = 1;
 const SEND_COMMAND_ID_PATTERN = /^ntt-private-send-[0-9a-f]{64}$/;
 const ENTRY_FILE_PATTERN = /^ntt-private-send-[0-9a-f]{64}\.json$/;
+/** "<entry file>.<writer process id>.tmp" */
+const TEMPORARY_FILE_PATTERN =
+  /^ntt-private-send-[0-9a-f]{64}\.json\.([1-9][0-9]{0,9})\.tmp$/;
+const LEDGER_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,127}$/;
 /** Ledger API UserIdString: at most 128 characters; no comma or parenthesis (a changeId separates on them) */
 const USER_ID_PATTERN = /^[a-zA-Z0-9@^$.!`\-#+'~_|:]{1,128}$/;
 const UPDATE_ID_PATTERN = /^[a-zA-Z0-9:._\-#/ ]{1,255}$/;
@@ -33,7 +40,7 @@ const ENTRY_FIELDS = [
   "inputHoldingCids",
   "ledgerEndBeforeSubmit",
   "createdAt",
-  "committedUpdateId",
+  "outcome",
 ] as const;
 
 declare const cantonSendCommandIdBrand: unique symbol;
@@ -61,9 +68,17 @@ export interface CantonSendJournalEntry {
   /** Participant ledger end read before the submit; completions of the command are after it */
   ledgerEndBeforeSubmit: number;
   createdAt: string;
-  /** Update id of the committed command, once known */
-  committedUpdateId: string | null;
+  outcome: CantonSendOutcome;
 }
+
+/**
+ * pending: a submission can still commit. committed: the ledger committed the command.
+ * rejected: the participant definitely refused the only submission; the command never committed.
+ */
+export type CantonSendOutcome =
+  | { kind: "pending" }
+  | { kind: "committed"; updateId: string }
+  | { kind: "rejected"; ledgerErrorCode: string };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -120,13 +135,43 @@ function parseCreatedAt(value: unknown): string {
   return value;
 }
 
-function parseCommittedUpdateId(value: unknown): string | null {
-  if (value === null) return null;
-  if (typeof value !== "string" || !UPDATE_ID_PATTERN.test(value))
-    throw new Error(
-      `journal entry committed update id ${JSON.stringify(value)} is invalid`
-    );
-  return value;
+function parseOutcome(value: unknown): CantonSendOutcome {
+  if (!isRecord(value))
+    throw new Error("journal entry outcome is not an object");
+  const fields = Object.keys(value).sort().join(",");
+  switch (value["kind"]) {
+    case "pending":
+      if (fields !== "kind")
+        throw new Error(`journal entry outcome pending has fields ${fields}`);
+      return { kind: "pending" };
+    case "committed": {
+      const updateId = value["updateId"];
+      if (fields !== "kind,updateId")
+        throw new Error(`journal entry outcome committed has fields ${fields}`);
+      if (typeof updateId !== "string" || !UPDATE_ID_PATTERN.test(updateId))
+        throw new Error(
+          `journal entry committed update id ${JSON.stringify(updateId)} is invalid`
+        );
+      return { kind: "committed", updateId };
+    }
+    case "rejected": {
+      const ledgerErrorCode = value["ledgerErrorCode"];
+      if (fields !== "kind,ledgerErrorCode")
+        throw new Error(`journal entry outcome rejected has fields ${fields}`);
+      if (
+        typeof ledgerErrorCode !== "string" ||
+        !LEDGER_ERROR_CODE_PATTERN.test(ledgerErrorCode)
+      )
+        throw new Error(
+          `journal entry ledger error code ${JSON.stringify(ledgerErrorCode)} is invalid`
+        );
+      return { kind: "rejected", ledgerErrorCode };
+    }
+    default:
+      throw new Error(
+        `journal entry outcome ${JSON.stringify(value["kind"])} is not pending, committed or rejected`
+      );
+  }
 }
 
 export function parseCantonSendJournalEntry(
@@ -148,7 +193,7 @@ export function parseCantonSendJournalEntry(
     inputHoldingCids: parseInputHoldingCids(json["inputHoldingCids"]),
     ledgerEndBeforeSubmit: parseLedgerEnd(json["ledgerEndBeforeSubmit"]),
     createdAt: parseCreatedAt(json["createdAt"]),
-    committedUpdateId: parseCommittedUpdateId(json["committedUpdateId"]),
+    outcome: parseOutcome(json["outcome"]),
   };
 }
 
@@ -156,6 +201,20 @@ export function defaultCantonSendJournalDirectory(
   homeDirectory: string
 ): string {
   return path.join(homeDirectory, ".ntt-cli", "canton-send-journal");
+}
+
+function isMissingFileError(err: unknown): boolean {
+  return (err as NodeJS.ErrnoException).code === "ENOENT";
+}
+
+/** True unless the process is known to have exited */
+function isProcessRunning(processId: number): boolean {
+  try {
+    process.kill(processId, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== "ESRCH";
+  }
 }
 
 export class CantonSendJournal {
@@ -179,20 +238,23 @@ export class CantonSendJournal {
     commandId: CantonSendCommandId
   ): CantonSendJournalEntry | undefined {
     const entryPath = this.entryPath(commandId);
-    let size: number;
+    let text: string;
     try {
-      size = fs.statSync(entryPath).size;
+      const size = fs.statSync(entryPath).size;
+      if (size > JOURNAL_ENTRY_MAX_BYTES)
+        throw new Error(
+          `journal entry ${entryPath} is larger than ${JOURNAL_ENTRY_MAX_BYTES} bytes`
+        );
+      text = fs.readFileSync(entryPath, "utf8");
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      if (isMissingFileError(err)) return undefined;
       throw err;
     }
-    if (size > JOURNAL_ENTRY_MAX_BYTES)
+    if (Buffer.byteLength(text) > JOURNAL_ENTRY_MAX_BYTES)
       throw new Error(
         `journal entry ${entryPath} is larger than ${JOURNAL_ENTRY_MAX_BYTES} bytes`
       );
-    const entry = parseCantonSendJournalEntry(
-      JSON.parse(fs.readFileSync(entryPath, "utf8"))
-    );
+    const entry = parseCantonSendJournalEntry(JSON.parse(text));
     if (entry.commandId !== commandId)
       throw new Error(
         `journal entry ${entryPath} holds command ${entry.commandId}`
@@ -200,42 +262,105 @@ export class CantonSendJournal {
     return entry;
   }
 
-  /** Writes a new entry and returns its path. Refuses a command id that has an entry. */
+  /**
+   * Writes a new entry and returns its path. The entry file appears by a hard link of a complete
+   * temporary file, so of concurrent creates of one command id exactly one succeeds.
+   */
   createEntry(entry: CantonSendJournalEntry): string {
     const checked = parseCantonSendJournalEntry(entry);
     const entryPath = this.entryPath(checked.commandId);
     fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });
-    if (fs.existsSync(entryPath))
-      throw new Error(
-        `command ${checked.commandId} already has a journal entry (${entryPath}); nothing has been submitted`
-      );
+    if (this.readEntry(checked.commandId) !== undefined)
+      throw this.existingEntryError(checked.commandId);
     this.makeRoomForOneEntry();
-    this.writeEntry(entryPath, checked, "create");
+    const temporaryPath = this.writeTemporaryFile(entryPath, checked);
+    try {
+      fs.linkSync(temporaryPath, entryPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST")
+        throw this.existingEntryError(checked.commandId);
+      throw err;
+    } finally {
+      fs.rmSync(temporaryPath, { force: true });
+    }
+    this.syncDirectory();
+    this.checkEntryReadsBack(checked);
     return entryPath;
   }
 
   recordCommitted(commandId: CantonSendCommandId, updateId: string): void {
-    const entry = this.readEntry(commandId);
-    if (entry === undefined)
-      throw new Error(`command ${commandId} has no journal entry`);
-    if (entry.committedUpdateId === updateId) return;
-    if (entry.committedUpdateId !== null)
+    const entry = this.requireEntry(commandId);
+    if (entry.outcome.kind === "committed") {
+      if (entry.outcome.updateId === updateId) return;
       throw new Error(
-        `journal entry of command ${commandId} records update ${entry.committedUpdateId}, not ${updateId}`
+        `journal entry of command ${commandId} records update ${entry.outcome.updateId}, not ${updateId}`
       );
-    this.writeEntry(
-      this.entryPath(commandId),
-      parseCantonSendJournalEntry({ ...entry, committedUpdateId: updateId }),
-      "replace"
+    }
+    this.replaceEntry({ ...entry, outcome: { kind: "committed", updateId } });
+  }
+
+  /** Only for the sole submission of an entry: a rejected entry is evictable */
+  recordRejected(
+    commandId: CantonSendCommandId,
+    ledgerErrorCode: string
+  ): void {
+    const entry = this.requireEntryNotCommitted(commandId);
+    this.replaceEntry({
+      ...entry,
+      outcome: { kind: "rejected", ledgerErrorCode },
+    });
+  }
+
+  /** Before a retry submits: the entry can commit again */
+  recordPending(commandId: CantonSendCommandId): void {
+    const entry = this.requireEntryNotCommitted(commandId);
+    if (entry.outcome.kind === "pending") return;
+    this.replaceEntry({ ...entry, outcome: { kind: "pending" } });
+  }
+
+  private existingEntryError(commandId: CantonSendCommandId): Error {
+    return new Error(
+      `command ${commandId} already has a journal entry (${this.entryPath(commandId)}); nothing has been submitted`
     );
   }
 
-  /** Writes a temporary file, then renames it over the entry: a reader sees the old or the new entry whole */
-  private writeEntry(
+  private requireEntry(commandId: CantonSendCommandId): CantonSendJournalEntry {
+    const entry = this.readEntry(commandId);
+    if (entry === undefined)
+      throw new Error(`command ${commandId} has no journal entry`);
+    return entry;
+  }
+
+  private requireEntryNotCommitted(
+    commandId: CantonSendCommandId
+  ): CantonSendJournalEntry {
+    const entry = this.requireEntry(commandId);
+    if (entry.outcome.kind === "committed")
+      throw new Error(
+        `journal entry of command ${commandId} is committed in update ${entry.outcome.updateId}`
+      );
+    return entry;
+  }
+
+  /** Renames a complete temporary file over the entry: a reader sees the old or the new entry whole */
+  private replaceEntry(entry: CantonSendJournalEntry): void {
+    const checked = parseCantonSendJournalEntry(entry);
+    const entryPath = this.entryPath(checked.commandId);
+    const temporaryPath = this.writeTemporaryFile(entryPath, checked);
+    try {
+      fs.renameSync(temporaryPath, entryPath);
+    } catch (err) {
+      fs.rmSync(temporaryPath, { force: true });
+      throw err;
+    }
+    this.syncDirectory();
+    this.checkEntryReadsBack(checked);
+  }
+
+  private writeTemporaryFile(
     entryPath: string,
-    entry: CantonSendJournalEntry,
-    entryWriteMode: "create" | "replace"
-  ): void {
+    entry: CantonSendJournalEntry
+  ): string {
     const text = `${JSON.stringify(entry, null, 2)}\n`;
     if (Buffer.byteLength(text) > JOURNAL_ENTRY_MAX_BYTES)
       throw new Error(
@@ -246,42 +371,75 @@ export class CantonSendJournal {
     try {
       fs.writeSync(descriptor, text);
       fs.fsyncSync(descriptor);
+    } catch (err) {
+      fs.closeSync(descriptor);
+      fs.rmSync(temporaryPath, { force: true });
+      throw err;
+    }
+    fs.closeSync(descriptor);
+    return temporaryPath;
+  }
+
+  /** fsync of the directory makes a link, rename or removal durable */
+  private syncDirectory(): void {
+    const descriptor = fs.openSync(this.directory, "r");
+    try {
+      fs.fsyncSync(descriptor);
     } finally {
       fs.closeSync(descriptor);
     }
-    if (entryWriteMode === "create" && fs.existsSync(entryPath)) {
-      fs.rmSync(temporaryPath);
-      throw new Error(`command ${entry.commandId} already has a journal entry`);
-    }
-    fs.renameSync(temporaryPath, entryPath);
+  }
+
+  private checkEntryReadsBack(entry: CantonSendJournalEntry): void {
     const readBack = this.readEntry(entry.commandId);
     if (JSON.stringify(readBack) !== JSON.stringify(entry))
       throw new Error(
-        `journal entry ${entryPath} did not read back as written`
+        `journal entry ${this.entryPath(entry.commandId)} did not read back as written`
       );
   }
 
-  /** Below entriesMax entries: removes the oldest committed entries, or refuses when too few are committed */
+  /**
+   * Below entriesMax files: removes temporary files of exited writers, then entries that vanished,
+   * then the oldest committed or rejected entries. Refuses when only pending entries and the
+   * temporary files of running writers remain.
+   */
   private makeRoomForOneEntry(): void {
-    const entryFiles = fs
-      .readdirSync(this.directory)
-      .filter((name) => ENTRY_FILE_PATTERN.test(name));
-    if (entryFiles.length < this.entriesMax) return;
-    const committed = entryFiles
-      .map((name) =>
-        this.readEntry(parseCantonSendCommandId(name.slice(0, -".json".length)))
-      )
-      .filter(
-        (entry): entry is CantonSendJournalEntry =>
-          entry !== undefined && entry.committedUpdateId !== null
-      )
-      .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
-    const removeCount = entryFiles.length - this.entriesMax + 1;
-    if (committed.length < removeCount)
+    const names = fs.readdirSync(this.directory);
+    let liveTemporaryFiles = 0;
+    for (const name of names) {
+      const writerProcessId = TEMPORARY_FILE_PATTERN.exec(name)?.[1];
+      if (writerProcessId === undefined) continue;
+      if (isProcessRunning(Number(writerProcessId))) liveTemporaryFiles++;
+      else fs.rmSync(path.join(this.directory, name), { force: true });
+    }
+    const commandIds = names
+      .filter((name) => ENTRY_FILE_PATTERN.test(name))
+      .map((name) => parseCantonSendCommandId(name.slice(0, -".json".length)));
+    let fileCount = commandIds.length + liveTemporaryFiles;
+    if (fileCount < this.entriesMax) return;
+    const pending: CantonSendJournalEntry[] = [];
+    const terminal: CantonSendJournalEntry[] = [];
+    for (const commandId of commandIds) {
+      const entry = this.readEntry(commandId);
+      if (entry === undefined) {
+        fs.rmSync(this.entryPath(commandId), { force: true });
+        fileCount--;
+      } else if (entry.outcome.kind === "pending") pending.push(entry);
+      else terminal.push(entry);
+    }
+    const byCreation = (
+      left: CantonSendJournalEntry,
+      right: CantonSendJournalEntry
+    ) => left.createdAt.localeCompare(right.createdAt);
+    terminal.sort(byCreation);
+    pending.sort(byCreation);
+    const removeCount = Math.max(0, fileCount - this.entriesMax + 1);
+    if (terminal.length < removeCount)
       throw new Error(
-        `the Canton send journal ${this.directory} is full: ${entryFiles.length - committed.length} uncommitted entries. Remove the entries of transfers that are complete; nothing has been submitted`
+        `the Canton send journal ${this.directory} is full: ${pending.length} pending entries and ${liveTemporaryFiles} temporary files of running sends. Committed and rejected entries are removed automatically. Remove a pending entry only after the ledger shows a completion of its command id; until then its command can still commit. The oldest pending entry: ${pending.length > 0 ? this.entryPath(pending[0]!.commandId) : "none"}. Nothing has been submitted`
       );
-    for (const entry of committed.slice(0, removeCount))
-      fs.rmSync(this.entryPath(entry.commandId));
+    for (const entry of terminal.slice(0, removeCount))
+      fs.rmSync(this.entryPath(entry.commandId), { force: true });
+    this.syncDirectory();
   }
 }

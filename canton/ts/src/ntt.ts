@@ -427,7 +427,10 @@ function parsePinnedInputHoldingCids(
  * unlocked and of the instrument, and together they cover `amountAtScale` (units of `scale` decimals).
  *
  * SECURITY: a retry pins the holdings of its first submission. A committed first command archived them, so the
- * retry stops here, and the ledger refuses it again if a holding was archived after this read.
+ * retry stops here, and the ledger refuses it again if a holding was archived after this read. Burning relies
+ * on BurnMintFactory_BurnMint of the gg-administered factory archiving the inputs. Locking relies on the
+ * CIP-0056 registry's TransferFactory_Transfer archiving every input holding: Cip56.daml checks the amounts
+ * and that no change holding reuses an input (checkSenderOutflowEqualsAmount); the archive of the inputs is the registry's.
  */
 export function checkPinnedInputHoldings(
   holdings: readonly CantonHolding[],
@@ -445,7 +448,7 @@ export function checkPinnedInputHoldings(
     );
     if (holding === undefined || holding.owner !== owner)
       throw new Error(
-        `pinned input holding ${holdingCid} is not an active holding of ${owner}. A committed earlier submission archives its input holdings; nothing has been submitted`
+        `pinned input holding ${holdingCid} is not an active holding of ${owner}: the first command committed, or the holding was spent elsewhere; the first command can no longer commit; nothing has been submitted`
       );
     if (!sameInstrument(holding.instrumentId, instrumentId))
       throw new Error(

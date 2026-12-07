@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   existsSync,
+  lstatSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -289,7 +290,11 @@ catch (err) { console.log("refused " + err.message); }`;
       journal.entryPath(commandIdOf(2))
     );
     journal.createEntry(entryOf(3));
-    expect(journal.readEntry(commandIdOf(1))).toBeUndefined();
+    // The vanished entry gives its place; the committed entry stays.
+    expect(() => lstatSync(journal.entryPath(commandIdOf(2)))).toThrow(
+      /ENOENT/
+    );
+    expect(journal.readEntry(commandIdOf(1))).toBeDefined();
     expect(journal.readEntry(commandIdOf(3))).toBeDefined();
   });
 

@@ -1285,6 +1285,7 @@ describe("cantonSend retry safety (F-39, F-37)", () => {
       deployment: "sbxburn",
       routes: {
         "/v2/state/active-contracts": [{ json: [replacement] }],
+        [COMPLETIONS]: [{ json: [checkpointAt(100)] }],
       },
     });
     context.journal.createEntry(journalEntry());

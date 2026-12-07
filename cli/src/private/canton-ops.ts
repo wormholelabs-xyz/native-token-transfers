@@ -173,15 +173,31 @@ function dryRunLine(
   return `  [dry-run] would submit command ${transaction.transaction.commandId} with ${transaction.transaction.disclosedContracts.length} disclosed contracts`;
 }
 
-/** Submits one transaction as the clients' party; returns the update id and the transaction */
+/**
+ * Submits one transaction as the clients' party; returns the update id and the transaction.
+ * onLedgerClientFailure receives each error of the ledger client's submit call, before the signer
+ * wraps it.
+ */
 async function submit(
   clients: CantonClients,
-  transaction: CantonUnsignedTransaction<Network, "Canton">
+  transaction: CantonUnsignedTransaction<Network, "Canton">,
+  onLedgerClientFailure: (err: unknown) => void = () => {}
 ): Promise<{ updateId: string; committed: JsTransaction | undefined }> {
   let committed: JsTransaction | undefined;
+  const observedLedger: CantonLedgerClient = Object.create(clients.ledger);
+  observedLedger.submitAndWaitForTransaction = async (...submitArguments) => {
+    try {
+      return await clients.ledger.submitAndWaitForTransaction(
+        ...submitArguments
+      );
+    } catch (err) {
+      onLedgerClientFailure(err);
+      throw err;
+    }
+  };
   const signer = new CantonLocalSigner(
     "Canton",
-    clients.ledger,
+    observedLedger,
     clients.partyId,
     {
       ...(clients.userId !== undefined ? { userId: clients.userId } : {}),
@@ -196,17 +212,26 @@ async function submit(
   return { updateId: updateId!, committed };
 }
 
-/** Ledger error codes of a 4xx answer that leave the result of a submission unknown */
-const RESULT_UNKNOWN_LEDGER_CODES: ReadonlySet<string> = new Set([
-  // Another submission of the command id is in flight; it can still commit.
-  "SUBMISSION_ALREADY_IN_FLIGHT",
-  // A duplicate that acceptedDuplicateOfCommand does not match: its earlier submission's result is unread.
-  "DUPLICATE_COMMAND",
+/**
+ * Ledger error codes that refuse this submission for good: interpretation, authorization and
+ * request validation failures, and contracts that are archived or locked. Any other code, such as
+ * SUBMISSION_ALREADY_IN_FLIGHT, DUPLICATE_COMMAND or a code added later, leaves the result unknown.
+ */
+const DEFINITE_REFUSAL_LEDGER_CODES: ReadonlySet<string> = new Set([
+  "DAML_FAILURE",
+  "DAML_AUTHORIZATION_ERROR",
+  "CONTRACT_NOT_FOUND",
+  "INACTIVE_CONTRACTS",
+  "LOCKED_CONTRACTS",
+  "INVALID_ARGUMENT",
+  "INVALID_FIELD",
+  "MISSING_FIELD",
+  "PERMISSION_DENIED",
 ]);
 
 /**
- * True when the participant answered a submission with a definite refusal: a 4xx status with a
- * ledger error code that is not in RESULT_UNKNOWN_LEDGER_CODES. Every other failed answer leaves
+ * True when the participant answered a submission with a definite refusal: a 4xx status other
+ * than 408 and 429 with a code in DEFINITE_REFUSAL_LEDGER_CODES. Every other failed answer leaves
  * the result unknown: a 5xx or 408 can come from the participant or a proxy while the command
  * still commits, a 429 is a refusal to answer, and a body with no error code is not the
  * participant's verdict.
@@ -219,7 +244,7 @@ export function isDefiniteLedgerRejection(err: unknown): boolean {
     err.status !== 408 &&
     err.status !== 429 &&
     err.code !== undefined &&
-    !RESULT_UNKNOWN_LEDGER_CODES.has(err.code)
+    DEFINITE_REFUSAL_LEDGER_CODES.has(err.code)
   );
 }
 
@@ -379,10 +404,11 @@ export async function searchCommandCompletions(
   ledger: CantonLedgerClient,
   query: CommandCompletionQuery
 ): Promise<CommandCompletionSearchResult> {
+  // Offsets up to prunedOffset are gone; the search reads only offsets after beginExclusive.
   const prunedOffset = await readParticipantPrunedOffset(ledger);
-  if (prunedOffset > 0 && prunedOffset >= query.beginExclusive)
+  if (prunedOffset > query.beginExclusive)
     throw new Error(
-      `the participant pruned up to offset ${prunedOffset}, at or after the search start ${query.beginExclusive}; the completions of command ${query.commandId} are not readable`
+      `the participant pruned up to offset ${prunedOffset}, after the search start ${query.beginExclusive}; the completions of command ${query.commandId} are not readable`
     );
   const searchEnd = await ledger.ledgerEnd();
   if (searchEnd < query.beginExclusive)
@@ -398,6 +424,9 @@ export async function searchCommandCompletions(
         failedCompletions,
         searchedTo: pageStart,
       };
+    // Deprecated since Canton 3.5, served by 3.7.3. Its successor /v2/commands/command-completions
+    // takes no user id: its pages hold every user's commands for the party, which the page bound
+    // covers less of. The participant deduplicates per user id, so the search is per user.
     const response = await ledger.request(
       "POST",
       `/v2/commands/completions?limit=${COMPLETIONS_PAGE_LIMIT}&stream_idle_timeout_ms=${COMPLETIONS_IDLE_TIMEOUT_MS}`,
@@ -413,13 +442,12 @@ export async function searchCommandCompletions(
       throw new Error(
         `the completions answer has ${response.length} elements, above the limit ${COMPLETIONS_PAGE_LIMIT}`
       );
-    // An empty page ended on the idle timeout: the stream reached the participant's ledger end.
+    // An empty page ended on the idle timeout, which can fire while the participant still reads
+    // forward from an old offset: it proves nothing about the offsets after pageStart.
     if (response.length === 0)
-      return {
-        kind: "not-committed",
-        failedCompletions,
-        searchedTo: searchEnd,
-      };
+      throw new Error(
+        `completions of command ${query.commandId} read to offset ${pageStart} of ledger end ${searchEnd}: not proven. The participant answered an empty page before its ledger end; try again later`
+      );
     let pageEnd = pageStart;
     for (const element of response) {
       const parsed = parseCompletionElement(element);
@@ -572,7 +600,8 @@ async function inputHoldingsOfRetry(
   commandId: CantonSendCommandId,
   userId: string,
   journal: CantonSendJournal,
-  allowUnjournaledRetry: boolean
+  allowUnjournaledRetry: boolean,
+  dryRun: boolean
 ): Promise<readonly string[] | undefined> {
   const journalPath = journal.entryPath(commandId);
   const entry = journal.readEntry(commandId);
@@ -600,12 +629,8 @@ async function inputHoldingsOfRetry(
     throw new Error(
       `journal entry ${journalPath} is of participant ${entry.participantUrl}, not ${participantUrl}. Retry on the first submission's participant; nothing has been submitted`
     );
-  if (entry.committedUpdateId !== null)
-    throw committedEarlierError(
-      commandId,
-      entry.committedUpdateId,
-      journalPath
-    );
+  if (entry.outcome.kind === "committed")
+    throw committedEarlierError(commandId, entry.outcome.updateId, journalPath);
   const search = await searchCommandCompletions(clients.ledger, {
     userId,
     partyId: clients.partyId,
@@ -613,7 +638,7 @@ async function inputHoldingsOfRetry(
     beginExclusive: entry.ledgerEndBeforeSubmit,
   });
   if (search.kind === "committed") {
-    journal.recordCommitted(commandId, search.updateId);
+    if (!dryRun) journal.recordCommitted(commandId, search.updateId);
     throw committedEarlierError(commandId, search.updateId, journalPath);
   }
   console.log(
@@ -658,15 +683,46 @@ async function describeAcceptedEarlier(
   }
 }
 
-/** The signer's result-unknown text claims an unbounded deduplication; the CLI advice replaces it */
-const SIGNER_DEDUPLICATION_CLAIM =
-  " Submitting the same command id again is deduplicated by the participant.";
+/**
+ * The cause of a failed submit as the CLI states it. A signer that saw no ledger answer wraps the
+ * ledger client's error in its own advice text; the CLI states the ledger client's error instead.
+ */
+function submitFailureCause(
+  signerError: unknown,
+  lastLedgerClientFailure: unknown
+): string {
+  const signerSawNoLedgerAnswer =
+    !(signerError instanceof CantonLedgerError) &&
+    !(signerError instanceof CantonTokenProviderError) &&
+    lastLedgerClientFailure instanceof Error &&
+    !(lastLedgerClientFailure instanceof CantonLedgerError) &&
+    !(lastLedgerClientFailure instanceof CantonTokenProviderError);
+  return signerSawNoLedgerAnswer
+    ? (lastLedgerClientFailure as Error).message
+    : (signerError as Error).message;
+}
+
+function recordRejectedInJournal(
+  journal: CantonSendJournal,
+  commandId: CantonSendCommandId,
+  ledgerErrorCode: string
+): void {
+  try {
+    journal.recordRejected(commandId, ledgerErrorCode);
+  } catch (err) {
+    console.log(
+      `  the journal entry ${journal.entryPath(commandId)} did not record the rejection (${(err as Error).message})`
+    );
+  }
+}
 
 /**
  * One NttManager Transfer as the clients' party. The command id derives from the user, manager,
  * amount, destination and nonce. Before the submit the journal records the command id, user,
  * participant, input holdings and ledger end; a retry pins those holdings, so it fails once the
- * first command committed, at any time. Returns undefined for a dry run (built, not submitted).
+ * first command committed, at any time. On a locking manager that gate relies on the CIP-0056
+ * registry archiving the inputs (see checkPinnedInputHoldings). Returns undefined for a dry run
+ * (built, not submitted).
  */
 export async function cantonSend(
   clients: CantonClients,
@@ -686,7 +742,8 @@ export async function cantonSend(
       commandId,
       userId,
       journal,
-      attempt.allowUnjournaledRetry
+      attempt.allowUnjournaledRetry,
+      options.dryRun
     );
   const journaled = pinnedInputHoldingCids !== undefined;
   if (!journaled && journal.readEntry(commandId) !== undefined)
@@ -751,21 +808,21 @@ export async function cantonSend(
       inputHoldingCids,
       ledgerEndBeforeSubmit,
       createdAt: new Date().toISOString(),
-      committedUpdateId: null,
+      outcome: { kind: "pending" },
     });
     console.log(
       `  journal ${journalPath}, ledger end ${ledgerEndBeforeSubmit}`
     );
-  }
+  } else journal.recordPending(commandId);
   let submitted: Awaited<ReturnType<typeof submit>>;
+  let lastLedgerClientFailure: unknown;
   try {
-    submitted = await submit(clients, transaction);
+    submitted = await submit(clients, transaction, (err) => {
+      lastLedgerClientFailure = err;
+    });
   } catch (err) {
     const retry = `Run the same send with --transfer-nonce ${input.transferNonce}: it reads the journal entry ${journalPath}, checks the completions of the command, and spends the same input holdings, which a committed first submission archived.`;
-    const message = (err as Error).message.replace(
-      SIGNER_DEDUPLICATION_CLAIM,
-      ""
-    );
+    const message = submitFailureCause(err, lastLedgerClientFailure);
     const failure = classifyCantonSubmitFailure(err, commandId);
     switch (failure.kind) {
       case "not-sent":
@@ -786,14 +843,19 @@ export async function cantonSend(
         );
       }
       case "rejected":
+        // Terminal only for the entry's sole submission: after a retry, an earlier submission can still commit.
+        if (!journaled)
+          recordRejectedInJournal(
+            journal,
+            commandId,
+            (err as CantonLedgerError).code!
+          );
         throw new Error(
           `Canton submit of command ${commandId} was rejected (${message}). ${retry}`
         );
       case "result-unknown":
         throw new Error(
-          /result unknown/.test(message)
-            ? `${message} ${retry}`
-            : `Canton submit of command ${commandId}: result unknown (${message}). ${retry}`
+          `Canton submit of command ${commandId}: result unknown (${message}). ${retry}`
         );
     }
   }
