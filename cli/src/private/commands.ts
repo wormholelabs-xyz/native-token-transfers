@@ -1,5 +1,6 @@
 // yargs registration for `ntt private list|send|redeem|release`: argument parsing and dispatch.
 import { randomInt } from "node:crypto";
+import { homedir } from "node:os";
 import * as readline from "node:readline/promises";
 import type { Argv } from "yargs";
 import {
@@ -18,7 +19,12 @@ import {
   cantonSend,
   parseCantonPreapprovalFlag,
   type CantonClients,
+  type CantonSendAttempt,
 } from "./canton-ops.js";
+import {
+  CantonSendJournal,
+  defaultCantonSendJournalDirectory,
+} from "./canton-send-journal.js";
 import {
   CHAIN_NAMES,
   loadRegistry,
@@ -178,6 +184,7 @@ export interface SendArguments {
   acceptUnchecksummedAddress: boolean;
   transferNonce?: string;
   custodianPreapproval?: string;
+  forceUnjournaledRetry: boolean;
   dryRun: boolean;
   yes: boolean;
   yesRecipient?: string;
@@ -214,6 +221,13 @@ export async function runSend(
     "--custodian-preapproval",
     sourceChain === "Canton"
   );
+  if (sendArguments.forceUnjournaledRetry && sourceChain !== "Canton")
+    throw new Error("--force-unjournaled-retry applies to a Canton send only");
+  if (
+    sendArguments.forceUnjournaledRetry &&
+    sendArguments.transferNonce === undefined
+  )
+    throw new Error("--force-unjournaled-retry needs --transfer-nonce");
   const source = chainLegIdentity(deployment, sourceChain);
   const destination = chainLegIdentity(deployment, destinationChain);
   const rawAmount = parseHumanAmount(sendArguments.amount, source.decimals);
@@ -271,6 +285,13 @@ export async function runSend(
   };
   let sequence: string | undefined;
   if (sourceChain === "Canton") {
+    const attempt: CantonSendAttempt =
+      sendArguments.transferNonce === undefined
+        ? { kind: "first-submission" }
+        : {
+            kind: "retry",
+            allowUnjournaledRetry: sendArguments.forceUnjournaledRetry,
+          };
     const transferNonce = parseTransferNonceU32(
       sendArguments.transferNonce ?? randomInt(0, TRANSFER_NONCE_U32_MAX)
     );
@@ -288,7 +309,13 @@ export async function runSend(
           ? { custodianPreapprovalContractId }
           : {}),
       },
-      options
+      {
+        ...options,
+        attempt,
+        journal: new CantonSendJournal(
+          defaultCantonSendJournalDirectory(homedir())
+        ),
+      }
     );
     if (result)
       console.log(
@@ -604,13 +631,20 @@ export function registerPrivateCommands(yargs: Argv): Argv {
             default: false,
           })
           .option("transfer-nonce", {
-            describe: "Canton transfer nonce (u32) of a transfer to retry",
+            describe:
+              "Canton transfer nonce (u32) of a transfer to retry; the retry reads its journal entry in ~/.ntt-cli/canton-send-journal",
             type: "string",
           })
           .option("custodian-preapproval", {
             describe:
               "contract id of the reserve custodian's TransferPreapproval (Canton lock/unlock send); the deployment publishes it",
             type: "string",
+          })
+          .option("force-unjournaled-retry", {
+            describe:
+              "retry a --transfer-nonce that has no journal entry, with fresh input holdings",
+            type: "boolean",
+            default: false,
           })
           .option("dry-run", DRY_RUN_OPTION)
           .option("yes", YES_OPTION)
@@ -629,6 +663,7 @@ export function registerPrivateCommands(yargs: Argv): Argv {
           acceptUnchecksummedAddress: argv["accept-unchecksummed-address"],
           transferNonce: argv["transfer-nonce"],
           custodianPreapproval: argv["custodian-preapproval"],
+          forceUnjournaledRetry: argv["force-unjournaled-retry"],
           dryRun: argv["dry-run"],
           yes: argv.yes,
           yesRecipient: argv["yes-recipient"],

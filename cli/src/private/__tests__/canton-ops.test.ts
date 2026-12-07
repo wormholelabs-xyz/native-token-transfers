@@ -415,14 +415,17 @@ describe("cantonSend", () => {
       updateId: SANDBOX.burnTransfer.transaction.updateId,
       sequence: expect.stringMatching(/^[0-9]+$/),
     });
-    // The flow is read for the registry manager from the registry's flow service URL.
+    // The flow is read for the registry manager from the registry's flow service URL: once to
+    // select the input holdings the journal records, once to build the command that spends them.
     const flows = context.flowRequests();
     expect(flows.map((request) => request.url.origin)).toEqual([
       FLOW_SERVICE_URL,
+      FLOW_SERVICE_URL,
     ]);
-    expect(Object.fromEntries(flows[0]!.url.searchParams)).toEqual({
-      manager: SETUP.burning.managerAddress,
-    });
+    for (const flow of flows)
+      expect(Object.fromEntries(flow.url.searchParams)).toEqual({
+        manager: SETUP.burning.managerAddress,
+      });
   });
 
   test("locking: the custodian's TransferPreapproval goes into extraArgs (the CoinFactory lock needs it)", async () => {

@@ -857,6 +857,31 @@ describe("transfer with pinned input holdings", () => {
     ).ExerciseCommand.choiceArgument["inputHoldingCids"];
   }
 
+  it("selectTransferInputHoldings returns the holdings an unpinned transfer spends", async () => {
+    const ledger = holdingsLedger(recorded);
+    const ntt = nttOf("burning", { ledgerFetch: ledger.fetchFunction });
+    const selected = await ntt.selectTransferInputHoldings(USER, 100_000_000n);
+    expect(selected).toEqual([BURN_HOLDING_CID]);
+    const [tx] = await collect(
+      ntt.transfer(USER, 100_000_000n, ETHEREUM_RECIPIENT, {
+        queue: false,
+        recipientManager: ETHEREUM_PEER_MANAGER,
+      })
+    );
+    expect(inputHoldingCidsOf(tx!.transaction)).toEqual(selected);
+  });
+
+  it("selectTransferInputHoldings refuses a configured tokenDecimals that is not the manager's, before reading holdings", async () => {
+    const ledger = holdingsLedger(recorded);
+    await expect(
+      nttOf("burning", {
+        ledgerFetch: ledger.fetchFunction,
+        overrides: { tokenDecimals: 10 },
+      }).selectTransferInputHoldings(USER, 100_000_000n)
+    ).rejects.toThrow(/the NttManager has tokenDecimals 8, the config 10/);
+    expect(ledger.requests).toHaveLength(0);
+  });
+
   it("spends exactly the pinned holdings, in the pinned order, with the unpinned command id", async () => {
     const second = holdingWith(() => {}, `00${"cd".repeat(33)}`);
     const { built } = await transferPinned(
@@ -935,7 +960,7 @@ describe("transfer with pinned input holdings", () => {
       () => recorded,
       [BURN_HOLDING_CID],
       300_000_000n,
-      /the pinned input holdings cover 2500000000 units of 10 decimals; 3000000000 needed/,
+      /the pinned input holdings cover 25000000000 units of 10 decimals; 30000000000 needed/,
     ],
     [
       "no holding",

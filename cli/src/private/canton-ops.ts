@@ -24,7 +24,9 @@ import type {
 } from "@wormhole-foundation/sdk-canton";
 import {
   CantonNtt,
+  acceptedDuplicateOfCommand,
   register as registerCantonNtt,
+  transferCommandId,
 } from "@wormhole-foundation/sdk-canton-ntt";
 import type {
   CantonNttContracts,
@@ -48,6 +50,11 @@ import {
   type TransferNonceU32,
 } from "./types.js";
 import type { ParsedTransferVaa } from "./vaa.js";
+import {
+  parseCantonSendCommandId,
+  type CantonSendCommandId,
+  type CantonSendJournal,
+} from "./canton-send-journal.js";
 
 // The NTT payload layouts (VAA decoding) and the Ntt protocol on Canton.
 registerCantonNtt();
@@ -189,11 +196,20 @@ async function submit(
   return { updateId: updateId!, committed };
 }
 
+/** Ledger error codes of a 4xx answer that leave the result of a submission unknown */
+const RESULT_UNKNOWN_LEDGER_CODES: ReadonlySet<string> = new Set([
+  // Another submission of the command id is in flight; it can still commit.
+  "SUBMISSION_ALREADY_IN_FLIGHT",
+  // A duplicate that acceptedDuplicateOfCommand does not match: its earlier submission's result is unread.
+  "DUPLICATE_COMMAND",
+]);
+
 /**
  * True when the participant answered a submission with a definite refusal: a 4xx status with a
- * ledger error code. Every other failed answer leaves the result unknown: a 5xx or 408 can come
- * from the participant or a proxy while the command still commits, a 429 is a refusal to answer,
- * and a body with no error code is not the participant's verdict.
+ * ledger error code that is not in RESULT_UNKNOWN_LEDGER_CODES. Every other failed answer leaves
+ * the result unknown: a 5xx or 408 can come from the participant or a proxy while the command
+ * still commits, a 429 is a refusal to answer, and a body with no error code is not the
+ * participant's verdict.
  */
 export function isDefiniteLedgerRejection(err: unknown): boolean {
   return (
@@ -202,7 +218,247 @@ export function isDefiniteLedgerRejection(err: unknown): boolean {
     err.status <= 499 &&
     err.status !== 408 &&
     err.status !== 429 &&
-    err.code !== undefined
+    err.code !== undefined &&
+    !RESULT_UNKNOWN_LEDGER_CODES.has(err.code)
+  );
+}
+
+/** What a failed submission of a send command says about the command */
+export type CantonSubmitFailure =
+  | { kind: "not-sent" }
+  | { kind: "accepted-earlier"; completionOffset: number | undefined }
+  | { kind: "rejected" }
+  | { kind: "result-unknown" };
+
+export function classifyCantonSubmitFailure(
+  err: unknown,
+  commandId: string
+): CantonSubmitFailure {
+  // The token provider failed before the request was sent.
+  if (err instanceof CantonTokenProviderError) return { kind: "not-sent" };
+  const acceptedDuplicate = acceptedDuplicateOfCommand(err, commandId);
+  if (acceptedDuplicate !== undefined)
+    return {
+      kind: "accepted-earlier",
+      completionOffset: acceptedDuplicate.completionOffset,
+    };
+  if (isDefiniteLedgerRejection(err)) return { kind: "rejected" };
+  return { kind: "result-unknown" };
+}
+
+/** Completions read per request; below the participant's http-list-max-elements-limit (default 1024) */
+const COMPLETIONS_PAGE_LIMIT = 100;
+const COMPLETIONS_PAGES_MAX = 50;
+/** A page ends after this much time without a new completion: the stream reached the ledger end */
+const COMPLETIONS_IDLE_TIMEOUT_MS = 1_000;
+const COMPLETION_STATUS_OK = 0;
+
+/** A search of a command's completions after an offset */
+export interface CommandCompletionQuery {
+  userId: string;
+  partyId: CantonPartyId;
+  commandId: string;
+  beginExclusive: number;
+}
+
+export type CommandCompletionSearchResult =
+  | { kind: "committed"; updateId: string; offset: number }
+  | { kind: "not-committed"; failedCompletions: number; searchedTo: number };
+
+interface CompletionOfCommand {
+  commandId: string;
+  userId: string;
+  actAs: readonly string[];
+  statusCode: number;
+  updateId: string | undefined;
+  offset: number;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseOffset(value: unknown, what: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1)
+    throw new Error(
+      `${what} ${JSON.stringify(value)} is not a positive offset`
+    );
+  return value;
+}
+
+/** One element of a completions response: a completion, an offset checkpoint, or empty */
+function parseCompletionElement(
+  element: unknown
+):
+  | { kind: "completion"; completion: CompletionOfCommand }
+  | { kind: "checkpoint"; offset: number }
+  | { kind: "empty" } {
+  const response = isRecord(element)
+    ? element["completionResponse"]
+    : undefined;
+  if (!isRecord(response))
+    throw new Error("a completions element has no completionResponse");
+  const variants = Object.keys(response);
+  if (variants.length !== 1)
+    throw new Error(
+      `a completionResponse has ${variants.length} variants, expected 1`
+    );
+  const variant = response[variants[0]!];
+  const value = isRecord(variant) ? variant["value"] : undefined;
+  switch (variants[0]) {
+    case "Empty":
+      return { kind: "empty" };
+    case "OffsetCheckpoint":
+      if (!isRecord(value)) throw new Error("an OffsetCheckpoint has no value");
+      return {
+        kind: "checkpoint",
+        offset: parseOffset(value["offset"], "checkpoint offset"),
+      };
+    case "Completion": {
+      if (!isRecord(value)) throw new Error("a Completion has no value");
+      const { commandId, userId, actAs, status, updateId } = value;
+      if (typeof commandId !== "string")
+        throw new Error("a Completion has no commandId");
+      if (typeof userId !== "string")
+        throw new Error("a Completion has no userId");
+      if (
+        !Array.isArray(actAs) ||
+        !actAs.every((party) => typeof party === "string")
+      )
+        throw new Error("a Completion has no actAs parties");
+      if (!isRecord(status) || !Number.isInteger(status["code"]))
+        throw new Error(`the Completion of ${commandId} has no status code`);
+      if (updateId !== undefined && typeof updateId !== "string")
+        throw new Error(
+          `the Completion of ${commandId} has an invalid updateId`
+        );
+      return {
+        kind: "completion",
+        completion: {
+          commandId,
+          userId,
+          actAs,
+          statusCode: status["code"] as number,
+          updateId: updateId === "" ? undefined : updateId,
+          offset: parseOffset(value["offset"], "completion offset"),
+        },
+      };
+    }
+    default:
+      throw new Error(`unknown completionResponse variant ${variants[0]}`);
+  }
+}
+
+/** GET /v2/state/latest-pruned-offsets: the participant's pruning offset, 0 when nothing is pruned */
+async function readParticipantPrunedOffset(
+  ledger: CantonLedgerClient
+): Promise<number> {
+  const response = await ledger.request(
+    "GET",
+    "/v2/state/latest-pruned-offsets"
+  );
+  if (!isRecord(response))
+    throw new Error("the latest-pruned-offsets answer is not an object");
+  const pruned = response["participantPrunedUpToInclusive"] ?? 0;
+  if (typeof pruned !== "number" || !Number.isSafeInteger(pruned) || pruned < 0)
+    throw new Error(
+      `participantPrunedUpToInclusive ${JSON.stringify(pruned)} is not an offset`
+    );
+  return pruned;
+}
+
+/**
+ * Searches the completions of the user and party after query.beginExclusive, up to a ledger end
+ * read at the start, in at most COMPLETIONS_PAGES_MAX pages. Every page is read, so a failed
+ * completion before a successful one of the same command id still finds the success.
+ *
+ * SECURITY: refuses, rather than answers "not committed", when the participant pruned past the
+ * start, when its ledger end is before the start, or when the pages run out before the ledger end.
+ */
+export async function searchCommandCompletions(
+  ledger: CantonLedgerClient,
+  query: CommandCompletionQuery
+): Promise<CommandCompletionSearchResult> {
+  const prunedOffset = await readParticipantPrunedOffset(ledger);
+  if (prunedOffset > 0 && prunedOffset >= query.beginExclusive)
+    throw new Error(
+      `the participant pruned up to offset ${prunedOffset}, at or after the search start ${query.beginExclusive}; the completions of command ${query.commandId} are not readable`
+    );
+  const searchEnd = await ledger.ledgerEnd();
+  if (searchEnd < query.beginExclusive)
+    throw new Error(
+      `the participant's ledger end ${searchEnd} is before the journal's ${query.beginExclusive}: another participant, or a reset ledger`
+    );
+  let pageStart = query.beginExclusive;
+  let failedCompletions = 0;
+  for (let page = 0; page < COMPLETIONS_PAGES_MAX; page++) {
+    if (pageStart >= searchEnd)
+      return {
+        kind: "not-committed",
+        failedCompletions,
+        searchedTo: pageStart,
+      };
+    const response = await ledger.request(
+      "POST",
+      `/v2/commands/completions?limit=${COMPLETIONS_PAGE_LIMIT}&stream_idle_timeout_ms=${COMPLETIONS_IDLE_TIMEOUT_MS}`,
+      {
+        userId: query.userId,
+        parties: [query.partyId],
+        beginExclusive: pageStart,
+      }
+    );
+    if (!Array.isArray(response))
+      throw new Error("the completions answer is not a list");
+    if (response.length > COMPLETIONS_PAGE_LIMIT)
+      throw new Error(
+        `the completions answer has ${response.length} elements, above the limit ${COMPLETIONS_PAGE_LIMIT}`
+      );
+    // An empty page ended on the idle timeout: the stream reached the participant's ledger end.
+    if (response.length === 0)
+      return {
+        kind: "not-committed",
+        failedCompletions,
+        searchedTo: searchEnd,
+      };
+    let pageEnd = pageStart;
+    for (const element of response) {
+      const parsed = parseCompletionElement(element);
+      if (parsed.kind === "empty") continue;
+      const offset =
+        parsed.kind === "checkpoint" ? parsed.offset : parsed.completion.offset;
+      if (offset <= pageStart)
+        throw new Error(
+          `completion offset ${offset} is not after ${pageStart}`
+        );
+      pageEnd = Math.max(pageEnd, offset);
+      if (parsed.kind !== "completion") continue;
+      const completion = parsed.completion;
+      if (
+        completion.commandId !== query.commandId ||
+        completion.userId !== query.userId ||
+        !completion.actAs.includes(query.partyId)
+      )
+        continue;
+      if (completion.statusCode !== COMPLETION_STATUS_OK) {
+        failedCompletions++;
+        continue;
+      }
+      if (completion.updateId === undefined)
+        throw new Error(
+          `the successful completion of command ${query.commandId} at offset ${completion.offset} has no update id`
+        );
+      return {
+        kind: "committed",
+        updateId: completion.updateId,
+        offset: completion.offset,
+      };
+    }
+    if (pageEnd === pageStart)
+      throw new Error(`the completions page after ${pageStart} has no offset`);
+    pageStart = pageEnd;
+  }
+  throw new Error(
+    `more than ${COMPLETIONS_PAGES_MAX} pages of completions after offset ${query.beginExclusive} (read to ${pageStart}, ledger end ${searchEnd}); the result of command ${query.commandId} is not known`
   );
 }
 
@@ -244,23 +500,209 @@ export interface CantonSendInput {
   custodianPreapprovalContractId?: CantonContractId;
 }
 
+/**
+ * A first submission takes a random nonce and fresh input holdings. A retry repeats a nonce and pins
+ * the input holdings of its journal entry; allowUnjournaledRetry also permits a retry with no entry.
+ */
+export type CantonSendAttempt =
+  | { kind: "first-submission" }
+  | { kind: "retry"; allowUnjournaledRetry: boolean };
+
+export interface CantonSendOptions {
+  dryRun: boolean;
+  attempt: CantonSendAttempt;
+  journal: CantonSendJournal;
+}
+
 export interface CantonSendResult {
   commandId: string;
   updateId: string;
   sequence?: string;
 }
 
+/** The Ledger API user id of the submissions: clients.userId, else the token's user */
+async function readSubmittingUserId(clients: CantonClients): Promise<string> {
+  if (clients.userId !== undefined) return clients.userId;
+  const response = await clients.ledger.request(
+    "GET",
+    "/v2/authenticated-user"
+  );
+  const user = isRecord(response) ? response["user"] : undefined;
+  const userId = isRecord(user) ? user["id"] : undefined;
+  if (typeof userId !== "string" || userId === "")
+    throw new Error("the participant did not name the token's user id");
+  return userId;
+}
+
+/** The command id of a send: transferCommandId over the fields the SDK hashes */
+function sendCommandIdOf(
+  clients: CantonClients,
+  input: CantonSendInput
+): CantonSendCommandId {
+  return parseCantonSendCommandId(
+    transferCommandId({
+      user: clients.partyId,
+      manager: cantonLeg(input.deployment).manager,
+      rawAmount: input.rawAmount,
+      recipientChainId: input.registry.chainIds[input.destinationChain],
+      recipient: input.recipient,
+      nonce: input.transferNonce,
+    })
+  );
+}
+
+function committedEarlierError(
+  commandId: string,
+  updateId: string,
+  journalPath: string
+): Error {
+  return new Error(
+    `Canton command ${commandId} committed earlier (update ${updateId}; journal ${journalPath}). Do not send it again; find its sequence from the update.`
+  );
+}
+
+/**
+ * The input holdings a retry pins: its journal entry's, after the entry matches this user, party
+ * and participant and the completions after its ledger end show no commit. Undefined for a retry
+ * without an entry that allowUnjournaledRetry permits.
+ */
+async function inputHoldingsOfRetry(
+  clients: CantonClients,
+  input: CantonSendInput,
+  commandId: CantonSendCommandId,
+  userId: string,
+  journal: CantonSendJournal,
+  allowUnjournaledRetry: boolean
+): Promise<readonly string[] | undefined> {
+  const journalPath = journal.entryPath(commandId);
+  const entry = journal.readEntry(commandId);
+  if (entry === undefined) {
+    if (!allowUnjournaledRetry)
+      throw new Error(
+        `no journal entry for command ${commandId} (${journalPath}): this CLI did not submit it, so it cannot pin the first submission's input holdings. A retry without them can transfer twice once the participant's deduplication period ends. Check the first submission on the ledger, then pass --force-unjournaled-retry to send anyway. Nothing has been submitted.`
+      );
+    return undefined;
+  }
+  if (entry.transferNonce !== input.transferNonce)
+    throw new Error(
+      `journal entry ${journalPath} has nonce ${entry.transferNonce}, not ${input.transferNonce}`
+    );
+  if (entry.partyId !== clients.partyId)
+    throw new Error(
+      `journal entry ${journalPath} is of party ${entry.partyId}, not ${clients.partyId}; nothing has been submitted`
+    );
+  if (entry.userId !== userId)
+    throw new Error(
+      `journal entry ${journalPath} is of user id ${entry.userId}, not ${userId}: the participant deduplicates per user id. Retry with the first submission's user; nothing has been submitted`
+    );
+  const participantUrl = clients.ledger.baseUrl.href;
+  if (entry.participantUrl !== participantUrl)
+    throw new Error(
+      `journal entry ${journalPath} is of participant ${entry.participantUrl}, not ${participantUrl}. Retry on the first submission's participant; nothing has been submitted`
+    );
+  if (entry.committedUpdateId !== null)
+    throw committedEarlierError(
+      commandId,
+      entry.committedUpdateId,
+      journalPath
+    );
+  const search = await searchCommandCompletions(clients.ledger, {
+    userId,
+    partyId: clients.partyId,
+    commandId,
+    beginExclusive: entry.ledgerEndBeforeSubmit,
+  });
+  if (search.kind === "committed") {
+    journal.recordCommitted(commandId, search.updateId);
+    throw committedEarlierError(commandId, search.updateId, journalPath);
+  }
+  console.log(
+    `  no successful completion of command ${commandId} from offset ${entry.ledgerEndBeforeSubmit} to ${search.searchedTo} (${search.failedCompletions} failed); retrying with the journal's input holdings`
+  );
+  return entry.inputHoldingCids;
+}
+
+/** The earlier submission's update and sequence, as far as the ledger answers */
+async function describeAcceptedEarlier(
+  clients: CantonClients,
+  ntt: CantonNtt<Network, "Canton">,
+  commandId: CantonSendCommandId,
+  userId: string,
+  journal: CantonSendJournal,
+  completionOffset: number | undefined
+): Promise<string> {
+  if (completionOffset === undefined)
+    return "the participant did not name its completion offset";
+  let search: CommandCompletionSearchResult;
+  try {
+    search = await searchCommandCompletions(clients.ledger, {
+      userId,
+      partyId: clients.partyId,
+      commandId,
+      beginExclusive: completionOffset - 1,
+    });
+  } catch (err) {
+    return `completion offset ${completionOffset}; its completion is not readable (${(err as Error).message})`;
+  }
+  if (search.kind !== "committed")
+    return `completion offset ${completionOffset}; no successful completion found there`;
+  journal.recordCommitted(commandId, search.updateId);
+  try {
+    const transaction = await clients.ledger.transactionById(search.updateId, [
+      clients.partyId,
+    ]);
+    const sequence = ntt.messageIdFromTransaction(transaction).sequence;
+    return `completion offset ${completionOffset}, update ${search.updateId}, sequence ${sequence}`;
+  } catch (err) {
+    return `completion offset ${completionOffset}, update ${search.updateId}; the sequence is not readable (${(err as Error).message})`;
+  }
+}
+
+/** The signer's result-unknown text claims an unbounded deduplication; the CLI advice replaces it */
+const SIGNER_DEDUPLICATION_CLAIM =
+  " Submitting the same command id again is deduplicated by the participant.";
+
 /**
  * One NttManager Transfer as the clients' party. The command id derives from the user, manager,
- * amount, destination and nonce, so a retry with the same
- * --transfer-nonce is deduplicated. Returns undefined for a dry run (built, not submitted).
+ * amount, destination and nonce. Before the submit the journal records the command id, user,
+ * participant, input holdings and ledger end; a retry pins those holdings, so it fails once the
+ * first command committed, at any time. Returns undefined for a dry run (built, not submitted).
  */
 export async function cantonSend(
   clients: CantonClients,
   input: CantonSendInput,
-  options: { dryRun: boolean }
+  options: CantonSendOptions
 ): Promise<CantonSendResult | undefined> {
+  const { journal, attempt } = options;
   const ntt = cantonNttFor(input.registry, input.deployment, clients);
+  const commandId = sendCommandIdOf(clients, input);
+  const journalPath = journal.entryPath(commandId);
+  const userId = await readSubmittingUserId(clients);
+  let pinnedInputHoldingCids: readonly string[] | undefined;
+  if (attempt.kind === "retry")
+    pinnedInputHoldingCids = await inputHoldingsOfRetry(
+      clients,
+      input,
+      commandId,
+      userId,
+      journal,
+      attempt.allowUnjournaledRetry
+    );
+  const journaled = pinnedInputHoldingCids !== undefined;
+  if (!journaled && journal.readEntry(commandId) !== undefined)
+    throw new Error(
+      `command ${commandId} already has a journal entry (${journalPath}); nothing has been submitted`
+    );
+  if (attempt.kind === "retry" && !journaled)
+    console.log(
+      `  no journal entry for command ${commandId}; --force-unjournaled-retry: fresh input holdings`
+    );
+  const inputHoldingCids =
+    pinnedInputHoldingCids ??
+    (await ntt.selectTransferInputHoldings(
+      new CantonAddress(clients.partyId),
+      input.rawAmount
+    ));
   const transaction = await onlyTransaction(
     ntt.transfer(
       new CantonAddress(clients.partyId),
@@ -285,40 +727,84 @@ export async function cantonSend(
                 input.custodianPreapprovalContractId,
             }
           : {}),
+        inputHoldingCids,
       }
     )
   );
-  const { commandId } = transaction.transaction;
+  if (transaction.transaction.commandId !== commandId)
+    throw new Error(
+      `the SDK built command ${transaction.transaction.commandId}, the CLI computed ${commandId}; nothing has been submitted`
+    );
   if (options.dryRun) {
     console.log(dryRunLine(transaction));
     return undefined;
+  }
+  if (!journaled) {
+    const ledgerEndBeforeSubmit = await clients.ledger.ledgerEnd();
+    journal.createEntry({
+      version: 1,
+      commandId,
+      transferNonce: input.transferNonce,
+      userId,
+      partyId: clients.partyId,
+      participantUrl: clients.ledger.baseUrl.href,
+      inputHoldingCids,
+      ledgerEndBeforeSubmit,
+      createdAt: new Date().toISOString(),
+      committedUpdateId: null,
+    });
+    console.log(
+      `  journal ${journalPath}, ledger end ${ledgerEndBeforeSubmit}`
+    );
   }
   let submitted: Awaited<ReturnType<typeof submit>>;
   try {
     submitted = await submit(clients, transaction);
   } catch (err) {
-    const retry = `Run the same send with --transfer-nonce ${input.transferNonce}: the command id is then the same, and the participant rejects a duplicate.`;
-    // The token provider failed before the request was sent: the result is known, nothing
-    // reached the participant.
-    if (err instanceof CantonTokenProviderError)
-      throw new Error(
-        `Canton command ${commandId} was not submitted (${err.message}). ${retry}`
-      );
-    if (isDefiniteLedgerRejection(err))
-      throw new Error(
-        `Canton submit of command ${commandId} was rejected (${(err as Error).message}). ${retry}`
-      );
-    // Anything else leaves the result unknown: no answer (the signer says so for a timeout or a
-    // reset), or an answer that is not a definite refusal (isDefiniteLedgerRejection). The
-    // command can still commit, so the only safe retry is the same command id.
-    const message = (err as Error).message;
-    throw new Error(
-      /result unknown/.test(message)
-        ? `${message} ${retry}`
-        : `Canton submit of command ${commandId}: result unknown (${message}). ${retry}`
+    const retry = `Run the same send with --transfer-nonce ${input.transferNonce}: it reads the journal entry ${journalPath}, checks the completions of the command, and spends the same input holdings, which a committed first submission archived.`;
+    const message = (err as Error).message.replace(
+      SIGNER_DEDUPLICATION_CLAIM,
+      ""
     );
+    const failure = classifyCantonSubmitFailure(err, commandId);
+    switch (failure.kind) {
+      case "not-sent":
+        throw new Error(
+          `Canton command ${commandId} was not submitted (${message}). ${retry}`
+        );
+      case "accepted-earlier": {
+        const earlier = await describeAcceptedEarlier(
+          clients,
+          ntt,
+          commandId,
+          userId,
+          journal,
+          failure.completionOffset
+        );
+        throw new Error(
+          `Canton command ${commandId} was already accepted by the participant (${earlier}). Do not send it again.`
+        );
+      }
+      case "rejected":
+        throw new Error(
+          `Canton submit of command ${commandId} was rejected (${message}). ${retry}`
+        );
+      case "result-unknown":
+        throw new Error(
+          /result unknown/.test(message)
+            ? `${message} ${retry}`
+            : `Canton submit of command ${commandId}: result unknown (${message}). ${retry}`
+        );
+    }
   }
   const { updateId, committed } = submitted;
+  try {
+    journal.recordCommitted(commandId, updateId);
+  } catch (err) {
+    console.log(
+      `  command ${commandId} committed (update ${updateId}); the journal entry ${journalPath} did not record it (${(err as Error).message})`
+    );
+  }
   try {
     if (!committed) throw new Error("the participant returned no transaction");
     const messageId = ntt.messageIdFromTransaction(committed);
