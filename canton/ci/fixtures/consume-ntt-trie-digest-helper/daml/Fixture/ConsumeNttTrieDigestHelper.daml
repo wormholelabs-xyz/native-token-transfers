@@ -1,0 +1,20 @@
+-- Guard fixture: a choice that consumes into an NTT guardianGovernance trie
+-- through the core helper, with no VAA check.
+module Fixture.ConsumeNttTrieDigestHelper where
+
+import Wormhole.Core.Bytes (VaaDigest)
+import Wormhole.Core.Replay (GuardianGovernanceReplayNode)
+import Wormhole.Core.State (consumeNttGuardianGovernanceTrieDigest)
+
+template ConsumeNttTrieDigestHelper with
+    guardianGovernance : Party
+  where
+    signatory guardianGovernance
+
+    choice ConsumeThroughNttTrieHelper : ContractId GuardianGovernanceReplayNode
+      with
+        namespace : Text
+        replayNodeCid : ContractId GuardianGovernanceReplayNode
+        digest : VaaDigest
+      controller guardianGovernance
+      do consumeNttGuardianGovernanceTrieDigest guardianGovernance namespace replayNodeCid digest

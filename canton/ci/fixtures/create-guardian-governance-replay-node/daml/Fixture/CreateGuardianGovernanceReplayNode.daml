@@ -1,0 +1,22 @@
+-- Guard fixture: a choice with guardianGovernance authority that creates a
+-- GuardianGovernanceReplayNode, a second root of a guardianGovernance trie.
+module Fixture.CreateGuardianGovernanceReplayNode where
+
+import DA.Set qualified as Set
+import Wormhole.Core.Bytes (parseHexTextOrAbort)
+import Wormhole.Core.Replay (GuardianGovernanceReplayNode (..))
+
+template CreateGuardianGovernanceReplayNode with
+    guardianGovernance : Party
+  where
+    signatory guardianGovernance
+
+    choice CreateSecondRoot : ContractId GuardianGovernanceReplayNode
+      with
+        namespace : Text
+      controller guardianGovernance
+      do create GuardianGovernanceReplayNode with
+           guardianGovernance
+           namespace
+           prefix = parseHexTextOrAbort ""
+           consumed = Set.empty
