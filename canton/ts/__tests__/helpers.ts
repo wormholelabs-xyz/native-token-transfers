@@ -63,35 +63,6 @@ export function mockFetch(routes: Record<string, MockReply[]>): {
 export const SETUP = SANDBOX.setup;
 export const MANAGERS = parseManagersResponse(SANDBOX.managers);
 
-/**
- * The ntt package the sandbox fixtures were recorded under, read from a recorded NttManager. The fixtures
- * predate ntt 0.11.0: until they are recorded again, it is not NTT_PACKAGE_ID, and tests over them pin it.
- */
-export const RECORDED_NTT_PACKAGE_ID = (() => {
-  const manager = (
-    SANDBOX.burnTransfer.flow as {
-      disclosures: Array<{ role: string; templateId: string }>;
-    }
-  ).disclosures.find((entry) => entry.role === "NttManager");
-  if (!manager) throw new Error("no NttManager in the recorded burn transfer");
-  return manager.templateId.split(":")[0]!;
-})();
-
-/**
- * The wormhole-core package the sandbox fixtures were recorded under, read from a recorded CoreState. The
- * fixtures predate core 0.14.0: until they are recorded again, it is not CORE_PACKAGE_ID, and tests over
- * them pin it.
- */
-export const RECORDED_CORE_PACKAGE_ID = (() => {
-  const coreState = (
-    SANDBOX.burnTransfer.flow as {
-      disclosures: Array<{ role: string; templateId: string }>;
-    }
-  ).disclosures.find((entry) => entry.role === "CoreState");
-  if (!coreState) throw new Error("no CoreState in the recorded burn transfer");
-  return coreState.templateId.split(":")[0]!;
-})();
-
 export type DeploymentName = "burning" | "locking" | "owned";
 
 export function contractsOf(
@@ -158,15 +129,7 @@ export function nttOf(
     "Devnet",
     "Canton",
     ledger,
-    contractsOf(
-      deployment,
-      {
-        nttPackageIds: { current: RECORDED_NTT_PACKAGE_ID },
-        corePackageIds: { current: RECORDED_CORE_PACKAGE_ID },
-        ...options.canton,
-      },
-      options.overrides
-    ),
+    contractsOf(deployment, options.canton, options.overrides),
     {
       flowSource: options.flowSource ?? recordedFlowSource(),
       rebuildDelayMs: 0,

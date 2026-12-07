@@ -616,18 +616,29 @@ describe("setOwner, retractAdminTransfer and acceptOwnership", () => {
   };
   const ownedAdmin = (activeContracts: unknown) =>
     nttOf("owned", { ledgerFetch: acsLedger(activeContracts).fetchFunction });
-  /** An acceptor over the recorded accept flow; it reads no active contract set */
-  const acceptor = (flow: unknown) =>
+  interface RecordedTransferFlow {
+    flowUrl: string;
+    flow: unknown;
+    managers: unknown;
+  }
+  /** An acceptor over a recorded transfer flow of the owned manager; it reads no active contract set */
+  const acceptor = (recorded: RecordedTransferFlow) =>
     nttOf("owned", {
       ledgerFetch: mockFetch({}).fetchFunction,
       flowSource: flowSourceOf(
-        [{ flowUrl: SANDBOX.accept.flowUrl, flow }],
-        SANDBOX.accept.managers
+        [{ flowUrl: recorded.flowUrl, flow: recorded.flow }],
+        recorded.managers
       ),
       canton: { reserveCustodian: undefined },
     });
-  const pendingToOther = () =>
-    withPendingAdmin(SANDBOX.accept.flow, SETUP.other);
+  /** Recorded after setOwner(SdkOther): the manager's pendingAdmin is SdkOther */
+  const pendingToOther = (): RecordedTransferFlow => SANDBOX.accept;
+  /** Recorded before setOwner: the manager has no pendingAdmin */
+  const withoutPendingAdmin = (): RecordedTransferFlow => SANDBOX.setOwner;
+  const pendingToUser = (): RecordedTransferFlow => ({
+    ...SANDBOX.setOwner,
+    flow: withPendingAdmin(SANDBOX.setOwner.flow, SETUP.user),
+  });
 
   it("proposes: ProposeAdminTransfer on the manager, by the admin", async () => {
     const { fetchFunction } = acsLedger(SANDBOX.setOwner.acs);
@@ -738,42 +749,41 @@ describe("setOwner, retractAdminTransfer and acceptOwnership", () => {
   });
 
   it("accepts: AcceptAdminTransfer on the manager as its pendingAdmin, with the anchored manager and ledger disclosed", async () => {
-    const flow = pendingToOther();
+    const recorded = pendingToOther();
     const [tx] = await collect(
-      acceptor(flow).acceptOwnership(party(SETUP.other), factory)
+      acceptor(recorded).acceptOwnership(party(SETUP.other), factory)
     );
-    const manager = entryOf(flow, "NttManager");
-    const { managerCid: _managerCid, ...recordedWithoutManagerCid } =
-      recordedAcceptArgument;
+    expect(tx!.transaction).toEqual(SANDBOX.accept.envelope);
+    const manager = entryOf(recorded.flow, "NttManager");
     expect(tx!.transaction.commands).toEqual([
       {
         ExerciseCommand: {
           templateId: manager.templateId,
           contractId: manager.contractId,
           choice: "AcceptAdminTransfer",
-          choiceArgument: {
-            ...recordedWithoutManagerCid,
-            newAdmin: SETUP.other,
-          },
+          choiceArgument: { ...recordedAcceptArgument, newAdmin: SETUP.other },
         },
       },
     ]);
     expect(
       tx!.transaction.disclosedContracts.map((entry) => entry.contractId)
-    ).toEqual([manager.contractId, entryOf(flow, "LockedLedger").contractId]);
+    ).toEqual([
+      manager.contractId,
+      entryOf(recorded.flow, "LockedLedger").contractId,
+    ]);
     expect(tx!.transaction.actAs).toEqual([SETUP.other]);
   });
 
   it.each([
     [
       "no pending transfer",
-      () => SANDBOX.accept.flow,
+      withoutPendingAdmin,
       () => SETUP.other,
       /NttManager .* has no pending admin transfer, so its pendingAdmin is not SdkOther.*; its admin SdkOwnedAdmin.* proposes one with setOwner\. Nothing has been submitted/,
     ],
     [
       "a transfer pending to another party",
-      () => withPendingAdmin(SANDBOX.accept.flow, SETUP.user),
+      pendingToUser,
       () => SETUP.other,
       /The pendingAdmin of NttManager .* is SdkUser.*, not SdkOther.*\. Nothing has been submitted/,
     ],
@@ -785,10 +795,13 @@ describe("setOwner, retractAdminTransfer and acceptOwnership", () => {
     ],
   ])(
     "refuses an acceptance with %s",
-    async (_case, flowOf, acceptingParty, expected) => {
+    async (_case, recordedFlow, acceptingParty, expected) => {
       await expect(
         collect(
-          acceptor(flowOf()).acceptOwnership(party(acceptingParty()), factory)
+          acceptor(recordedFlow()).acceptOwnership(
+            party(acceptingParty()),
+            factory
+          )
         )
       ).rejects.toThrow(expected);
     }
