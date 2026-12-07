@@ -78,7 +78,7 @@ function duplicateRejection(edit: (body: RejectionBody) => void = () => {}) {
 describe("redeemRejectionProvesDigestConsumed", () => {
   it("pins the recorded rejection texts of the replay assertion and the duplicate command id", () => {
     expect(MINT_DIGEST).toBe(
-      "e28ddac91c9b5d1c914b315231eec008620a33c70569084ea1c90a004ca5989b"
+      "646599a31314e270fcff3be6825d9bb6ee108bc261e78aa47d62ae3221858dc8"
     );
     const replay = JSON.parse(SANDBOX.mintReplayError) as RejectionBody;
     expect(replay.code).toBe("DAML_FAILURE");
@@ -89,7 +89,7 @@ describe("redeemRejectionProvesDigestConsumed", () => {
       "UNHANDLED_EXCEPTION/DA.Exception.AssertionFailed:AssertionFailed"
     );
     expect(replay.context["exercise_trace"]).toMatch(
-      /^ {4}in choice 019a56e7:Wormhole\.Core\.Replay:ReplayNode:ConsumeDigest on contract /
+      /^ {4}in choice 1c9e2ffa:Wormhole\.Core\.Replay:GuardianGovernanceReplayNode:ConsumeGuardianGovernanceDigest on contract /
     );
     expect(replay.context["commands"]).toContain(
       `commandId: '${redeemCommandId(MINT_DIGEST)}'`
@@ -117,7 +117,7 @@ describe("redeemRejectionProvesDigestConsumed", () => {
       RELEASE_DIGEST,
     ],
   ])(
-    "pins the recorded rejection of %s: the replay assertion of ConsumeDigest, proof for its digest only",
+    "pins the recorded rejection of %s: the replay assertion of ConsumeGuardianGovernanceDigest, proof for its digest only",
     (_caseName, recordedBody, digest, otherDigest) => {
       expect(digest).not.toBe(otherDigest);
       const body = JSON.parse(recordedBody()) as RejectionBody;
@@ -129,7 +129,7 @@ describe("redeemRejectionProvesDigestConsumed", () => {
         "UNHANDLED_EXCEPTION/DA.Exception.AssertionFailed:AssertionFailed"
       );
       expect(body.context["exercise_trace"]).toMatch(
-        /^ {4}in choice 019a56e7:Wormhole\.Core\.Replay:ReplayNode:ConsumeDigest on contract /
+        /^ {4}in choice 1c9e2ffa:Wormhole\.Core\.Replay:GuardianGovernanceReplayNode:ConsumeGuardianGovernanceDigest on contract /
       );
       expect(body.context["commands"]).toContain(
         `commandId: '${redeemCommandId(digest)}'`
@@ -213,19 +213,19 @@ describe("redeemRejectionProvesDigestConsumed", () => {
         replayRejection((body) => {
           body.context["exercise_trace"] = body.context[
             "exercise_trace"
-          ]!.replace("019a56e7:", "0badc0de:");
+          ]!.replace("1c9e2ffa:", "0badc0de:");
         }),
       MINT_DIGEST,
     ],
     [
-      "the replay assertion raised outside ConsumeDigest",
+      "the replay assertion raised outside ConsumeGuardianGovernanceDigest",
       () =>
         replayRejection((body) => {
           body.context["exercise_trace"] = body.context[
             "exercise_trace"
           ]!.replace(
-            "Wormhole.Core.Replay:ReplayNode:ConsumeDigest",
-            "Wormhole.Core.Replay:ReplayNode:Split"
+            "Wormhole.Core.Replay:GuardianGovernanceReplayNode:ConsumeGuardianGovernanceDigest",
+            "Wormhole.Core.Replay:GuardianGovernanceReplayNode:Split"
           );
         }),
       MINT_DIGEST,

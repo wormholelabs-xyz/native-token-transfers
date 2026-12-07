@@ -837,7 +837,7 @@ describe("redeem", () => {
     [
       "the served ReplayNode fails the anchor check",
       [replayNodeOfAnotherTrie()],
-      /; nothing has been submitted; the flow service returned a node that fails the anchor check \(the ReplayNode .* has namespace .*, not the NttManager's .*\)$/,
+      /; nothing has been submitted; the flow service returned a node that fails the anchor check \(the GuardianGovernanceReplayNode .* has namespace .*, not the NttManager's .*\)$/,
     ],
     [
       "the ReplayNode read fails",
