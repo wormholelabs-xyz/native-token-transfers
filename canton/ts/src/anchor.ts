@@ -47,7 +47,7 @@ import {
   TOKEN_CIP0056_TEMPLATES,
   decodeLockedLedger,
   decodeNttManager,
-  decodeReplayNode,
+  decodeGuardianGovernanceReplayNode,
   replayNodeRecordsDigest,
   trackedCustodyHoldingRole,
 } from "./nttContracts.js";
@@ -404,7 +404,7 @@ function roleSpecs(
       }
       break;
     case "set-peer":
-      // The governance flow (SetPeerByVaa); this client reads it for the covering ReplayNode.
+      // The governance flow (SetPeerByVaa); this client reads it for the covering GuardianGovernanceReplayNode.
       add(
         FLOW_ROLES.transceiverEmitter,
         true,
@@ -413,7 +413,7 @@ function roleSpecs(
       add(
         FLOW_ROLES.coveringReplayNode,
         true,
-        coreContract(FLOW_CORE_TEMPLATES.ReplayNode)
+        coreContract(FLOW_CORE_TEMPLATES.GuardianGovernanceReplayNode)
       );
       break;
     case "release":
@@ -423,7 +423,7 @@ function roleSpecs(
       add(
         FLOW_ROLES.coveringReplayNode,
         true,
-        coreContract(FLOW_CORE_TEMPLATES.ReplayNode)
+        coreContract(FLOW_CORE_TEMPLATES.GuardianGovernanceReplayNode)
       );
       if (flow === "release") {
         lockingEntries();
@@ -613,10 +613,10 @@ export function flowDisclosures(
 }
 
 /**
- * Whether the covering ReplayNode of a verified flow records a VAA digest as consumed. The create argument
- * is read from the blob and must be the node of this deployment's trie: consumer and guardianGovernance gg,
+ * Whether the covering GuardianGovernanceReplayNode of a verified flow records a VAA digest as consumed. The
+ * create argument is read from the blob and must be the node of this deployment's trie: guardianGovernance gg,
  * namespace the anchored manager's, and a prefix that starts the digest. Any layout difference throws
- * (decodeReplayNode).
+ * (decodeGuardianGovernanceReplayNode).
  *
  * SECURITY: the blob is parsed, not authenticated; unless a command discloses it, a hostile flow service can
  * serve a forged node. From an honest service true is final (a digest never leaves the trie); false is as fresh
@@ -633,7 +633,9 @@ export function flowReplayNodeRecordsDigest(
     );
   let node;
   try {
-    node = decodeReplayNode(envelopeOf(contract).createArgument);
+    node = decodeGuardianGovernanceReplayNode(
+      envelopeOf(contract).createArgument
+    );
   } catch (err) {
     if (err instanceof NttAnchorError) throw err;
     throw new NttAnchorError(
@@ -641,13 +643,13 @@ export function flowReplayNodeRecordsDigest(
     );
   }
   const gg = flow.manager.guardianGovernance;
-  if (node.consumer !== gg || node.guardianGovernance !== gg)
+  if (node.guardianGovernance !== gg)
     throw new NttAnchorError(
-      `the ReplayNode ${contract.contractId} is not in the trie of ${gg}`
+      `the GuardianGovernanceReplayNode ${contract.contractId} is not in the trie of ${gg}`
     );
   if (node.namespace !== flow.manager.namespace)
     throw new NttAnchorError(
-      `the ReplayNode ${contract.contractId} has namespace ${node.namespace.slice(0, 140)}, not the NttManager's ${flow.manager.namespace}`
+      `the GuardianGovernanceReplayNode ${contract.contractId} has namespace ${node.namespace.slice(0, 140)}, not the NttManager's ${flow.manager.namespace}`
     );
   try {
     return replayNodeRecordsDigest(node, digest);

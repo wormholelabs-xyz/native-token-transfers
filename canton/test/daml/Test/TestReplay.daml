@@ -68,10 +68,29 @@ coveringNode consumer namespace digest = do
     [one] -> pure one
     covering -> abort ("partition invariant violated: " <> show (length covering) <> " covering nodes")
 
+-- | The unique active node of @guardianGovernance@'s @namespace@ trie covering @digest@: a claimed-roots,
+-- governance or NTT manager trie. Aborts unless exactly one node covers.
+guardianGovernanceTrieNodeCovering
+  : Party -> Text -> VaaDigest -> Script (ContractId GuardianGovernanceReplayNode, GuardianGovernanceReplayNode)
+guardianGovernanceTrieNodeCovering guardianGovernance namespace digest = do
+  nodes <- query @GuardianGovernanceReplayNode guardianGovernance
+  let digestHex = hexTextOf digest
+  case filter (\(_, n) -> n.guardianGovernance == guardianGovernance && n.namespace == namespace && hexTextOf n.prefix `T.isPrefixOf` digestHex) nodes of
+    [one] -> pure one
+    covering -> abort ("partition invariant violated: " <> show (length covering) <> " covering " <> namespace <> " nodes")
+
 -- | 'coveringNode' plus the disclosure a non-stakeholder submitter attaches; @reader@ sees the node.
 coveringDisclosure : Party -> Party -> Text -> VaaDigest -> Script (ContractId ReplayNode, Disclosure)
 coveringDisclosure reader consumer namespace digest = do
   (coveringNodeCid, _) <- coveringNode consumer namespace digest
+  disc <- fromSome <$> queryDisclosure reader coveringNodeCid
+  pure (coveringNodeCid, disc)
+
+-- | 'guardianGovernanceTrieNodeCovering' plus the disclosure a non-stakeholder submitter attaches; @reader@ sees the node.
+guardianGovernanceTrieNodeDisclosure
+  : Party -> Party -> Text -> VaaDigest -> Script (ContractId GuardianGovernanceReplayNode, Disclosure)
+guardianGovernanceTrieNodeDisclosure reader guardianGovernance namespace digest = do
+  (coveringNodeCid, _) <- guardianGovernanceTrieNodeCovering guardianGovernance namespace digest
   disc <- fromSome <$> queryDisclosure reader coveringNodeCid
   pure (coveringNodeCid, disc)
 
@@ -288,7 +307,7 @@ testReplayNamespaceLengthBounds = do
         , (namespaceOfLength 129, False)
         ]
   forA_ namespaceCases \(namespace, isAccepted) -> do
-    ggNodes <- query @ReplayNode guardianGovernance
+    ggNodes <- query @GuardianGovernanceReplayNode guardianGovernance
     [(claimedRootsNodeCid, _)] <- pure (filter (\(_, node) -> node.namespace == claimedRootsNamespace) ggNodes)
     claimedRootsNodeDisclosure <- fromSome <$> queryDisclosure guardianGovernance claimedRootsNodeCid
     payment <- payOnboardingFee guardianGovernance consumer minimumClaimFee

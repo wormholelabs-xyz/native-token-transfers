@@ -42,18 +42,18 @@ func (parties readerPartiesByRole) partyFor(role readerRole) partyID {
 // SECURITY: each party reads only what its role needs. gg signs every core and NTT root,
 // including ReplayRootRegistry.
 var readerRolesByTail = map[string][]readerRole{
-	tailNttManager:          {readerGuardianGovernance},
-	tailLockedLedger:        {readerGuardianGovernance},
-	tailCoreState:           {readerGuardianGovernance},
-	tailEmitter:             {readerGuardianGovernance},
-	tailReplayNode:          {readerGuardianGovernance},
-	tailNttGovernance:       {readerGuardianGovernance},
-	tailEmitterRegistry:     {readerGuardianGovernance},
-	tailCoinFactory:         {readerGuardianGovernance},
-	tailDepositPreapproval:  {readerGuardianGovernance},
-	tailTransferPreapproval: {readerGuardianGovernance, readerNttCustody},
-	tailCoin:                {readerNttCustody},
-	tailReplayRootRegistry:  {readerGuardianGovernance},
+	tailNttManager:                   {readerGuardianGovernance},
+	tailLockedLedger:                 {readerGuardianGovernance},
+	tailCoreState:                    {readerGuardianGovernance},
+	tailEmitter:                      {readerGuardianGovernance},
+	tailGuardianGovernanceReplayNode: {readerGuardianGovernance},
+	tailNttGovernance:                {readerGuardianGovernance},
+	tailEmitterRegistry:              {readerGuardianGovernance},
+	tailCoinFactory:                  {readerGuardianGovernance},
+	tailDepositPreapproval:           {readerGuardianGovernance},
+	tailTransferPreapproval:          {readerGuardianGovernance, readerNttCustody},
+	tailCoin:                         {readerNttCustody},
+	tailReplayRootRegistry:           {readerGuardianGovernance},
 }
 
 func init() {

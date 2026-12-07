@@ -4,7 +4,7 @@
 set -euo pipefail
 
 readonly check="ci/check_dars_never_exercise_consume_digest.sh"
-readonly helper_fixture_source="ci/fixtures/consume-governance-digest-helper"
+readonly fixture_sources="ci/fixtures"
 
 fixture_dir="$(mktemp -d)"
 trap 'rm -rf "$fixture_dir"' EXIT
@@ -62,22 +62,29 @@ build_dar_with_consume_digest_dependency() {
   fi
 }
 
-# Fixture: a package whose choice calls the core helper consumeGovernanceDigest.
-build_dar_with_consume_governance_digest_helper() {
-  local fixture_dar="$1"
-  local package="$fixture_dir/helper-package"
-  cp -R "$helper_fixture_source" "$package"
+# Fixture: the Daml package in ci/fixtures/<fixture_name>, built as <package_name> 0.0.1 against the vendored core.
+build_fixture_dar() {
+  local fixture_name="$1" package_name="$2" fixture_dar="$3"
+  local package="$fixture_dir/package-$package_name-$fixture_name"
+  cp -R "$fixture_sources/$fixture_name" "$package"
   cat >"$package/daml.yaml" <<YAML
 sdk-version: $(sed -n 's/^sdk-version: //p' ntt/daml.yaml)
-name: consume-governance-digest-helper
+name: $package_name
 version: 0.0.1
 source: daml
 dependencies: [daml-prim, daml-stdlib]
 build-options: [--target=2.3]
 data-dependencies:
   - $PWD/$core_dar
+  - $PWD/dars/splice-api-token-metadata-v1-1.0.0.dar
+  - $PWD/dars/splice-api-token-holding-v1-1.0.0.dar
+  - $PWD/dars/splice-api-token-allocation-v1-1.0.0.dar
 YAML
-  (cd "$package" && dpm build -o "$fixture_dar" >/dev/null 2>&1)
+  if ! (cd "$package" && dpm build -o "$fixture_dar" >"$package/build.log" 2>&1); then
+    echo "error: fixture $fixture_name does not build" >&2
+    tail -n 20 "$package/build.log" >&2
+    exit 1
+  fi
 }
 
 failures=0
@@ -97,12 +104,28 @@ expect_exit() {
 
 readonly dependency_dar="$fixture_dir/ntt-with-consume-digest-dependency.dar"
 readonly unlisted_dependency_dar="$fixture_dir/ntt-with-unlisted-dalf.dar"
-readonly helper_dar="$fixture_dir/consume-governance-digest-helper.dar"
+readonly governance_digest_helper_dar="$fixture_dir/consume-governance-digest-helper.dar"
+readonly ntt_trie_digest_helper_dar="$fixture_dir/consume-ntt-trie-digest-helper.dar"
+readonly create_node_dar="$fixture_dir/create-guardian-governance-replay-node.dar"
+readonly create_node_as_ntt_dar="$fixture_dir/create-guardian-governance-replay-node-as-ntt.dar"
+readonly create_node_as_genesis_dar="$fixture_dir/create-guardian-governance-replay-node-as-genesis.dar"
+readonly verify_and_consume_dar="$fixture_dir/verify-and-consume-guardian-governance-vaa.dar"
+readonly verify_and_consume_as_ntt_dar="$fixture_dir/verify-and-consume-guardian-governance-vaa-as-ntt.dar"
+readonly verify_and_consume_as_genesis_dar="$fixture_dir/verify-and-consume-guardian-governance-vaa-as-genesis.dar"
+readonly claim_root_dar="$fixture_dir/claim-guardian-governance-replay-root.dar"
 readonly empty_dar="$fixture_dir/empty.dar"
 readonly corrupt_dar="$fixture_dir/corrupt.dar"
 build_dar_with_consume_digest_dependency "$dependency_dar" yes
 build_dar_with_consume_digest_dependency "$unlisted_dependency_dar" no
-build_dar_with_consume_governance_digest_helper "$helper_dar"
+build_fixture_dar consume-governance-digest-helper consume-governance-digest-helper "$governance_digest_helper_dar"
+build_fixture_dar consume-ntt-trie-digest-helper consume-ntt-trie-digest-helper "$ntt_trie_digest_helper_dar"
+build_fixture_dar create-guardian-governance-replay-node create-guardian-governance-replay-node "$create_node_dar"
+build_fixture_dar create-guardian-governance-replay-node ntt "$create_node_as_ntt_dar"
+build_fixture_dar create-guardian-governance-replay-node wormhole-genesis "$create_node_as_genesis_dar"
+build_fixture_dar verify-and-consume-guardian-governance-vaa verify-and-consume-guardian-governance-vaa "$verify_and_consume_dar"
+build_fixture_dar verify-and-consume-guardian-governance-vaa ntt "$verify_and_consume_as_ntt_dar"
+build_fixture_dar verify-and-consume-guardian-governance-vaa wormhole-genesis "$verify_and_consume_as_genesis_dar"
+build_fixture_dar claim-guardian-governance-replay-root claim-guardian-governance-replay-root "$claim_root_dar"
 : >"$empty_dar"
 head -c 65536 "$ntt_dar" >"$corrupt_dar"
 
@@ -111,7 +134,15 @@ expect_exit "wormhole-genesis" 0 "$genesis_dar"
 expect_exit "ntt-test exercises ConsumeDigest" 1 "$ntt_test_dar"
 expect_exit "ntt and ntt-test" 1 "$ntt_dar" "$ntt_test_dar"
 expect_exit "dependency package exercises ConsumeDigest" 1 "$dependency_dar"
-expect_exit "main package calls the core helper consumeGovernanceDigest" 1 "$helper_dar"
+expect_exit "main package calls the core helper consumeGovernanceDigest" 1 "$governance_digest_helper_dar"
+expect_exit "main package calls the core helper consumeNttGuardianGovernanceTrieDigest" 1 "$ntt_trie_digest_helper_dar"
+expect_exit "main package creates a GuardianGovernanceReplayNode" 1 "$create_node_dar"
+expect_exit "package named ntt creates a GuardianGovernanceReplayNode" 1 "$create_node_as_ntt_dar"
+expect_exit "package named wormhole-genesis creates a GuardianGovernanceReplayNode" 0 "$create_node_as_genesis_dar"
+expect_exit "main package exercises VerifyAndConsumeGuardianGovernanceVAA" 1 "$verify_and_consume_dar"
+expect_exit "package named ntt exercises VerifyAndConsumeGuardianGovernanceVAA" 0 "$verify_and_consume_as_ntt_dar"
+expect_exit "package named wormhole-genesis exercises VerifyAndConsumeGuardianGovernanceVAA" 1 "$verify_and_consume_as_genesis_dar"
+expect_exit "main package exercises ClaimGuardianGovernanceReplayRoot" 1 "$claim_root_dar"
 expect_exit "DALF missing from the manifest" 2 "$unlisted_dependency_dar"
 expect_exit "empty DAR" 2 "$empty_dar"
 expect_exit "corrupt DAR" 2 "$corrupt_dar"

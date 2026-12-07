@@ -27,7 +27,7 @@ import Token.CIP0056.CoinFactory (CoinFactory (..))
 import Token.CIP0056.CoinTransfer (TransferPreapproval (..), transferPreapprovalContextKey)
 import Wormhole.Core.Bytes
 import Wormhole.Core.Fees (emptyExtraArgs)
-import Wormhole.Core.Replay (ReplayNode)
+import Wormhole.Core.Replay (GuardianGovernanceReplayNode)
 import Wormhole.Core.GuardianSet (guardianAddressFromPublicKey)
 import Wormhole.Core.Setup
   ( GenesisGuardianSet (..), GenesisGuardian (..), RegistryParties (..), mkInitialClaimedRootsNode, mkInitialCoreState, mkInitialEmitterRegistry, mkInitialReplayRootRegistry
@@ -43,7 +43,7 @@ import Wormhole.Ntt.Manager
 import Wormhole.Ntt.Payload
 import Test.TestCore (registrationFeeAllocationsOf)
 import Test.TestNtt (ForgedHolding (..), MockTransferFactory (..), bytes32FromTail, burnMintInstrumentOf, cantonChainId, claimedRootsNodeForRegistration, coreRegistries, nttGovernanceNodeCovering, resolveEmitter, testNttGovernanceRootIdentity)
-import Test.TestReplay (coveringNode)
+import Test.TestReplay (guardianGovernanceTrieNodeCovering)
 
 ----------------------------------------------------------------------
 -- In-script guardian signing
@@ -416,10 +416,10 @@ inboundCallBy env executor recipient = InboundCall with
   executor, recipient
   replayNamespace = None
 
-replayNodeFor : RedTeamEnv -> NttManager -> InboundCall -> EncodedVaa -> Script (ContractId ReplayNode)
+replayNodeFor : RedTeamEnv -> NttManager -> InboundCall -> EncodedVaa -> Script (ContractId GuardianGovernanceReplayNode)
 replayNodeFor env mgr call vaaBytes = do
   let namespace = optional mgr.namespace identity call.replayNamespace
-  fst <$> coveringNode env.gg namespace (parseVAA vaaBytes).hash
+  fst <$> guardianGovernanceTrieNodeCovering env.gg namespace (parseVAA vaaBytes).hash
 
 releaseAttempt : RedTeamEnv -> ContractId NttManager -> InboundCall -> EncodedVaa -> Script (Either SubmitError ())
 releaseAttempt env managerCid call vaaBytes = do

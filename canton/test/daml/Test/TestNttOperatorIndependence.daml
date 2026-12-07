@@ -16,8 +16,8 @@ import Splice.Api.Token.TransferInstructionV1 (TransferFactory)
 import Token.CIP0056.CoinFactory (CoinFactory (..))
 import Wormhole.Core.Fees (emptyExtraArgs)
 import Wormhole.Core.Bytes (EncodedVaa, parseHexTextOrAbort)
-import Wormhole.Core.Replay (ReplayNode)
-import Wormhole.Core.State (ClaimReplayRoot (..), Emitter, minimumClaimFee)
+import Wormhole.Core.Replay (GuardianGovernanceReplayNode (..), ReplayNode)
+import Wormhole.Core.State (ClaimGuardianGovernanceReplayRoot (..), ClaimReplayRoot (..), Emitter, minimumClaimFee)
 import Wormhole.Core.VAA (parseVAA)
 import Wormhole.Ntt.Governance
 import Wormhole.Ntt.Ledger
@@ -26,7 +26,7 @@ import Wormhole.Ntt.Payload (NttGovernanceAction (..), RegistrationInitialAdmin 
 import Test.TestCore (claimedRootsNodeCovering, payOnboardingFeeThrough, registrationFeeAllocationsOf)
 import Test.TestNtt (bytes32FromTail, burnMintInstrumentOf, cantonChainId, claimedRootsNodeForRegistration, coreRegistries, nttGovernanceNodeCovering, resolveEmitter, testNttGovernanceRootIdentity)
 import Test.TestRedTeam
-import Test.TestReplay (coveringNode)
+import Test.TestReplay (guardianGovernanceTrieNodeCovering)
 
 ----------------------------------------------------------------------
 -- Helpers
@@ -77,9 +77,9 @@ registerManagerByVaaAs env admin vaaSequence =
   registerManagerByVaaAttempt env admin vaaSequence
     >>= either (\submitError -> abort ("RegisterManagerByVaa failed: " <> rejectionText submitError)) pure
 
-replayRootOf : RedTeamEnv -> NttManager -> Script ReplayNode
+replayRootOf : RedTeamEnv -> NttManager -> Script GuardianGovernanceReplayNode
 replayRootOf env manager = do
-  nodes <- query @ReplayNode env.gg
+  nodes <- query @GuardianGovernanceReplayNode env.gg
   case [ node | (_, node) <- nodes, node.namespace == manager.namespace, node.prefix == parseHexTextOrAbort "" ] of
     [root] -> pure root
     found -> abort ("expected one replay root, got " <> show (length found))
@@ -121,7 +121,7 @@ testNttTemplateSignatories = do
             [mintAdmin, gg, env.nttCustody] []
         , StakeholderCase "LockedLedger" (signatory ledger) (observer ledger) [gg] [lockAdmin]
         , StakeholderCase "transceiver Emitter" (signatory transceiverEmitter) (observer transceiverEmitter) [gg] []
-        , StakeholderCase "NTT ReplayNode root" (signatory replayRoot) (observer replayRoot) [gg] []
+        , StakeholderCase "NTT manager trie root" (signatory replayRoot) (observer replayRoot) [gg] []
         ]
   forA_ cases \stakeholderCase -> do
     assertMsg (stakeholderCase.templateName <> ": signatories " <> show stakeholderCase.actualSignatories)
@@ -132,7 +132,7 @@ testNttTemplateSignatories = do
   governance.nextId === 0
   transceiverEmitter.owner === gg
   transceiverEmitter.guardianGovernance === gg
-  replayRoot.consumer === gg
+  replayRoot.namespace === lockManager.namespace
   replayRoot.guardianGovernance === gg
   ledger.guardianGovernance === gg
   ledger.managerAddress === lockManager.managerAddress
@@ -241,7 +241,7 @@ testFormerOperatorHasNoNttPower = do
 
 -- | 'Mint' with an explicit replay node, submitted by @relayer@ alone.
 mintWithReplayNode
-  : RedTeamEnv -> ContractId NttManager -> Party -> Party -> ContractId ReplayNode -> EncodedVaa
+  : RedTeamEnv -> ContractId NttManager -> Party -> Party -> ContractId GuardianGovernanceReplayNode -> EncodedVaa
   -> Script (Either SubmitError ())
 mintWithReplayNode env managerCid relayer recipient replayNodeCid vaaBytes = do
   manager <- managerOf env managerCid
@@ -272,6 +272,21 @@ claimReplayRootAttempt env claimant consumer namespace = do
       expectedGuardianGovernance = env.gg
       claimedRootsNodeCid
 
+-- | 'ClaimGuardianGovernanceReplayRoot' of the gg trie @namespace@, submitted by @claimant@ alone.
+claimGuardianGovernanceReplayRootAttempt : RedTeamEnv -> Party -> Text -> Script (Either SubmitError (ContractId GuardianGovernanceReplayNode))
+claimGuardianGovernanceReplayRootAttempt env claimant namespace = do
+  (_, _, replayRootRegistryCid, _) <- coreRegistries env.gg
+  (claimedRootsNodeCid, _) <- claimedRootsNodeCovering env.gg env.gg namespace
+  claimFeePayment <- payOnboardingFeeThrough env.gg env.coreStateCid claimant minimumClaimFee
+  trySubmit (withReads env [claimant] []) do
+    exerciseCmd replayRootRegistryCid ClaimGuardianGovernanceReplayRoot with
+      namespace
+      payer = claimant
+      coreStateCid = claimFeePayment.coreStateCid
+      feeAllocation = claimFeePayment.feeAllocation
+      expectedGuardianGovernance = env.gg
+      claimedRootsNodeCid
+
 -- | The inbound paths consume in gg's trie under the manager's stored
 -- namespace ('nttNamespaceFor' at registration, from the root's fresh
 -- @nextId@). A second registration by the same admin gets another namespace
@@ -294,7 +309,7 @@ testInboundVaaRedeemsOncePerDeployment = do
   mintAttempt env firstManagerCid (inboundCallBy env relayer recipient) mintVaa >>= expectAccepted "first redemption"
   coinBalance env.gg recipient firstManager.instrumentId >>= (=== 0.5)
 
-  (secondManagerNodeCid, _) <- coveringNode env.gg secondManager.namespace mintVaaDigest
+  (secondManagerNodeCid, _) <- guardianGovernanceTrieNodeCovering env.gg secondManager.namespace mintVaaDigest
   checkAttacksRejected
     [ AttackCase "same VAA through the same deployment" "digest already consumed" $
         mintAttempt env firstManagerCid (inboundCallBy env relayer recipient) mintVaa
@@ -303,10 +318,11 @@ testInboundVaaRedeemsOncePerDeployment = do
     , AttackCase "same VAA through another deployment of the same admin" "wrong recipient manager" $
         mintAttempt env secondManagerCid (inboundCallBy env relayer recipient) mintVaa
     , AttackCase "second gg root in the deployment's namespace, claimed by the admin" "requires authorizers" $
-        discardResult (claimReplayRootAttempt env admin env.gg firstManager.namespace)
-    , AttackCase "same VAA with a root that the admin claims for itself in the deployment's namespace" "replay node consumer mismatch" $ do
-        adminRootCid <- claimReplayRootAttempt env admin admin firstManager.namespace
-          >>= either (\submitError -> abort ("admin root claim: " <> rejectionText submitError)) pure
-        mintWithReplayNode env firstManagerCid relayer recipient adminRootCid mintVaa
+        discardResult (claimGuardianGovernanceReplayRootAttempt env admin firstManager.namespace)
     ]
   coinBalance env.gg recipient firstManager.instrumentId >>= (=== 0.5)
+  -- An integrator root in the deployment namespace is a 'ReplayNode': 'Mint' takes only the manager trie.
+  _ <- claimReplayRootAttempt env admin admin firstManager.namespace
+    >>= either (\submitError -> abort ("admin root claim: " <> rejectionText submitError)) pure
+  managerTrieNodes <- filter (\(_, node) -> node.namespace == firstManager.namespace) <$> query @GuardianGovernanceReplayNode env.gg
+  length managerTrieNodes === 1

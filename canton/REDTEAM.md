@@ -119,7 +119,7 @@ The registry transfer body runs with the authority of the sender only.
 
 From `ntt` 0.10.0, `RegisterManagerByVaa` consumes each registration VAA digest in the governance replay trie of the `NttGovernance` root (namespace `ntt-governance:<rootIdentity>`).
 The trie keeps each digest, so a registration VAA applies once, in any timestamp order.
-Only `RegisterManagerByVaa` consumes into this namespace. Each other NTT `VerifyAndConsumeVAA` call passes the stored `manager.namespace`.
+Only `RegisterManagerByVaa` consumes into this namespace. Each other NTT `VerifyAndConsumeGuardianGovernanceVAA` call passes the stored `manager.namespace`.
 The first genesis records the claim pair of the namespace, so no claim creates a second root.
 Tests: `testNttRegistrationStaysRecordedAfterManyDigests`, `testNttRegistrationAppliesInAnyTimestampOrder`, `testFailedNttRegistrationConsumesNothing`, `testRegisterManagerByVaaReplayRejected`, `testRegisterManagerByVaaRequiresTheNttGovernanceTrie`, `testFirstGenesisRecordsTheGovernanceClaimPairs`, `testReGenesisReplacesEarlierRoots`.
 
@@ -170,15 +170,20 @@ The fee instrument admin is not `gg` and not `feeCustody`.
 
 Each inbound VAA path consumes the digest in the `gg` replay trie under the
 namespace that the manager stores. These paths are `Release`, `Mint`,
-`AcceptAdminTransferByVaa`, `SetPeerByVaa` and `SetFactoryByVaa`. The caller
-supplies the replay node. The core checks its consumer, its namespace and its
-`gg` against the manager. `RegisterManager` and `RegisterManagerByVaa`
+`AcceptAdminTransferByVaa`, `SetPeerByVaa`, `SetFactoryByVaa`,
+`SetPausedByVaa` and `ProposeAdminTransferByVaa`. Each calls
+`VerifyAndConsumeGuardianGovernanceVAA`. The caller supplies the replay node, a
+`GuardianGovernanceReplayNode`. The core checks its namespace and its `gg`
+against the manager. From core 0.15.0, an integrator `ReplayNode` has the type
+of another template, so no caller can pass one
+(`testInboundTransferConsumesOnlyIntoTheManagerTrie`). `RegisterManager` and `RegisterManagerByVaa`
 compute the namespace from the instrument, the registering admin and the
 `nextId` of the root. The caller cannot choose it. `nextId` increases by one
 for each registration, so each deployment of one root has its own namespace.
 
 Core 0.13.0 permits one root for each (consumer, namespace) pair.
-`ClaimReplayRoot` records the pair digest in the claimed-roots tree of `gg`.
+`ClaimGuardianGovernanceReplayRoot` records the pair digest in the
+claimed-roots tree of `gg`.
 A second claim of the pair fails with "digest already consumed". A second
 `NttGovernance` root of one `gg` at a used `nextId` computes a used namespace.
 Thus its registration fails, also for a lock/unlock `RegisterManager`
@@ -189,7 +194,8 @@ not cover the pair digest. The core rejects it with "replay node does not
 cover digest".
 
 This guarantee holds only in one core version. A breaking core version
-cannot fetch a `ReplayNode` or an `Emitter` of core 0.13.0. It also forces a
+cannot fetch a `GuardianGovernanceReplayNode` or an `Emitter` of an earlier
+core version. It also forces a
 breaking `ntt` version, so each `NttManager` and `LockedLedger` must move. A
 re-genesis carries none of these contracts. If a migration starts from empty
 contracts, these attacks become possible:
@@ -218,7 +224,7 @@ breaking core version must carry. It also states the guardian rule: do not
 vet a breaking core version on a `gg` host, and do not sign a re-genesis to
 it, before that `wormhole-genesis` version exists.
 
-The claimed-roots tree binds only `ClaimReplayRoot`. A second trie is
+The claimed-roots tree binds only the claim choices. A second trie is
 possible in these cases:
 
 - Each first genesis creates a tree. Two first geneses of one `gg` make two
@@ -229,12 +235,15 @@ possible in these cases:
   time in each tree
   (`testTwoFirstGenesesInOneTransactionMakeTwoClaimedRootsTrees`). The
   guardians must sign one first genesis for each `gg`.
-- Code outside `ntt` that runs with `gg` authority creates a `ReplayNode`
-  with `consumer = gg` in the namespace of a live deployment. One inbound VAA
-  can then mint or release two times. Such code can also create a second
-  claimed-roots node. The guardians vet no package whose `gg`-authorized code
-  can create a `ReplayNode` or exercise `ClaimReplayRoot` with
-  `consumer = gg`. The canonical `CoinFactory` package does not depend on
+- Code outside `ntt` that runs with `gg` authority creates a
+  `GuardianGovernanceReplayNode` in the namespace of a live deployment. One
+  inbound VAA can then mint or release two times. Such code can also create a
+  second claimed-roots node. The guardians vet no package whose
+  `gg`-authorized code can create a `GuardianGovernanceReplayNode` or exercise
+  `ClaimGuardianGovernanceReplayRoot` or
+  `VerifyAndConsumeGuardianGovernanceVAA`. The CI script
+  `ci/check_dars_never_exercise_consume_digest.sh` checks these rules for the
+  `ntt` and `wormhole-genesis` DARs. The canonical `CoinFactory` package does not depend on
   `wormhole-core`. Each `gg` host vets each new `token-cip0056` version.
 
 ## F2: a third-party relayer cannot deliver a release

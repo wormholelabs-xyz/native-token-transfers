@@ -43,7 +43,7 @@ import Test.TestCore (devnetGenesisGuardianSet, registrationFeeAllocationsOf)
 import Test.TestNtt
   ( claimedRootsNodeForRegistration, coreRegistries, coinsOwnedBy, nttCoinFactorySetup
   , resolveEmitter, testNttGovernanceRootIdentity )
-import Test.TestReplay (coveringDisclosure)
+import Test.TestReplay (guardianGovernanceTrieNodeDisclosure)
 
 -- | Canton's Wormhole chain id (sdk/vaa ChainIDCanton), which the guardian
 -- signs as the emitter chain of every Canton message.
@@ -195,13 +195,13 @@ tiltE2eReceive input = do
         depositPreapprovalCid = preCid
         extraArgs = emptyExtraArgs
 
-  (nodeCid, _) <- coveringDisclosure gg gg mgr.namespace digest
+  (nodeCid, _) <- guardianGovernanceTrieNodeDisclosure gg gg mgr.namespace digest
   _ <- submit asExecutor do mintWith nodeCid
 
   balance <- coinBalance gg p.recipient
   balance === input.expectedAmount
 
-  (freshNodeCid, _) <- coveringDisclosure gg gg mgr.namespace digest
+  (freshNodeCid, _) <- guardianGovernanceTrieNodeDisclosure gg gg mgr.namespace digest
   submitMustFail asExecutor do mintWith freshNodeCid
   pure balance
 

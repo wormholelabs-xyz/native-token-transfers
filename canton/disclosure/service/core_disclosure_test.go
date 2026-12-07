@@ -26,8 +26,8 @@ import (
 const (
 	testCoreDisclosureURL     = "http://127.0.0.1:7600"
 	testCoreActiveAtOffset    = 42
-	vendoredCoreDARPath       = "../../dars/wormhole-core-0.14.0.dar"
-	vendoredCoreDARMainPrefix = "wormhole-core-0.14.0-"
+	vendoredCoreDARPath       = "../../dars/wormhole-core-0.15.0.dar"
+	vendoredCoreDARMainPrefix = "wormhole-core-0.15.0-"
 )
 
 // testContractID is a valid Canton contract id that spells label in hex after the 00 version prefix.
@@ -42,10 +42,10 @@ func testCoreTemplateID(tail string) string {
 
 // coreServiceTemplateTails are the templates that the flows read from the core disclosure service.
 var coreServiceTemplateTails = map[string]bool{
-	tailCoreState:          true,
-	tailEmitterRegistry:    true,
-	tailReplayRootRegistry: true,
-	tailReplayNode:         true,
+	tailCoreState:                    true,
+	tailEmitterRegistry:              true,
+	tailReplayRootRegistry:           true,
+	tailGuardianGovernanceReplayNode: true,
 }
 
 // fixtureContract is one contract of a fixture array.
@@ -161,27 +161,27 @@ func fixtureCoreDisclosureHandlerOf(t *testing.T, fixtures flowFixtures, gg part
 			return
 		}
 		query := r.URL.Query()
-		var consumer partyID
 		var namespace, keyHex string
 		switch r.URL.Path {
 		case coreRouteReplayNode:
 			require.Len(t, query, 3)
-			consumer, namespace, keyHex = partyID(query.Get("consumer")), query.Get("namespace"), query.Get("digest")
+			require.Equal(t, gg, partyID(query.Get("consumer")))
+			namespace, keyHex = query.Get("namespace"), query.Get("digest")
 		case coreRouteClaimedRootsNode:
 			require.Len(t, query, 2)
 			claimNamespace, err := parseReplayNamespace(query.Get("namespace"))
 			require.NoError(t, err)
-			consumer, namespace = gg, claimedRootsNamespace
+			namespace = claimedRootsNamespace
 			keyHex = claimedRootDigest(partyID(query.Get("consumer")), claimNamespace).claimedRootDigestHexText
 		default:
 			writeCoreError(w, http.StatusNotFound, "not found")
 			return
 		}
 		var covering []fixtureContract
-		for _, contract := range fixtureContractsOf(t, fixtures, tailReplayNode) {
-			var node daReplayNode
+		for _, contract := range fixtureContractsOf(t, fixtures, tailGuardianGovernanceReplayNode) {
+			var node daGuardianGovernanceReplayNode
 			require.NoError(t, json.Unmarshal(contract.CreateArgument, &node))
-			if node.Consumer == consumer && node.GuardianGovernance == gg && node.Namespace == namespace &&
+			if node.GuardianGovernance == gg && node.Namespace == namespace &&
 				strings.HasPrefix(keyHex, node.Prefix.digestNibblePrefixHexText) {
 				covering = append(covering, contract)
 			}
@@ -238,19 +238,19 @@ func coreServiceFlowCases() []coreServiceFlowCase {
 	burnMintPendingToGuardianGovernance := burnMint
 	burnMintPendingToGuardianGovernance.pendingAdmin = burnMint.gg
 	digestQuery := func(b baseFixtures) string { return "manager=" + b.managerAddr + "&digest=" + b.digest }
-	nodeCoveringC := acsContractJSONWithArg(testCoreTemplateID(tailReplayNode), testContractID("node-c"), "bm9kZQ==", "sync1", replayNodeArg(lockUnlock.gg, lockUnlock.namespace, "c"))
-	nodeCoveringD := acsContractJSONWithArg(testCoreTemplateID(tailReplayNode), testContractID("node-d"), "bm9kZQ==", "sync1", replayNodeArg(lockUnlock.gg, lockUnlock.namespace, "d"))
-	otherNamespaceRoot := acsContractJSONWithArg(testCoreTemplateID(tailReplayNode), testContractID("node-other"), "bm9kZQ==", "sync1", replayNodeArg(lockUnlock.gg, "other-namespace", ""))
+	nodeCoveringC := acsContractJSONWithArg(testCoreTemplateID(tailGuardianGovernanceReplayNode), testContractID("node-c"), "bm9kZQ==", "sync1", replayNodeArg(lockUnlock.gg, lockUnlock.namespace, "c"))
+	nodeCoveringD := acsContractJSONWithArg(testCoreTemplateID(tailGuardianGovernanceReplayNode), testContractID("node-d"), "bm9kZQ==", "sync1", replayNodeArg(lockUnlock.gg, lockUnlock.namespace, "d"))
+	otherNamespaceRoot := acsContractJSONWithArg(testCoreTemplateID(tailGuardianGovernanceReplayNode), testContractID("node-other"), "bm9kZQ==", "sync1", replayNodeArg(lockUnlock.gg, "other-namespace", ""))
 	registerFixtures := registerFlowFixtures(testGuardianGovernanceParty, testRegisterNextID, claimedRootsTreeRootJSON(testGuardianGovernanceParty))
 	return []coreServiceFlowCase{
 		{
 			name: "release: CoreState and the covering ReplayNode of a split trie",
 			fixtures: flowFixtures{
-				tailNttManager:   jsonArray(lockUnlock.managerJSON()),
-				tailCoreState:    jsonArray(lockUnlock.coreStateJSON()),
-				tailReplayNode:   jsonArray(nodeCoveringC, nodeCoveringD, otherNamespaceRoot),
-				tailLockedLedger: jsonArray(lockUnlock.ledgerJSON(nil)),
-				tailCoinFactory:  jsonArray(lockUnlock.factoryJSON()),
+				tailNttManager:                   jsonArray(lockUnlock.managerJSON()),
+				tailCoreState:                    jsonArray(lockUnlock.coreStateJSON()),
+				tailGuardianGovernanceReplayNode: jsonArray(nodeCoveringC, nodeCoveringD, otherNamespaceRoot),
+				tailLockedLedger:                 jsonArray(lockUnlock.ledgerJSON(nil)),
+				tailCoinFactory:                  jsonArray(lockUnlock.factoryJSON()),
 			},
 			flow: "release", query: digestQuery(lockUnlock),
 			wantCoreRoutes: []string{coreRouteCoreState, coreRouteReplayNode},
@@ -259,11 +259,11 @@ func coreServiceFlowCases() []coreServiceFlowCase {
 		{
 			name: "mint",
 			fixtures: flowFixtures{
-				tailNttManager:         jsonArray(burnMint.managerJSON()),
-				tailCoreState:          jsonArray(burnMint.coreStateJSON()),
-				tailReplayNode:         jsonArray(burnMint.replayNodeJSON("")),
-				tailDepositPreapproval: jsonArray(acsContractJSONWithArg("pkg:"+tailDepositPreapproval, "dep-cid-1", "ZGVw", "sync1", preapprovalArg(testRecipient, burnMint.instrumentAdmin, burnMint.instrumentID))),
-				tailCoinFactory:        jsonArray(burnMint.factoryJSON()),
+				tailNttManager:                   jsonArray(burnMint.managerJSON()),
+				tailCoreState:                    jsonArray(burnMint.coreStateJSON()),
+				tailGuardianGovernanceReplayNode: jsonArray(burnMint.replayNodeJSON("")),
+				tailDepositPreapproval:           jsonArray(acsContractJSONWithArg("pkg:"+tailDepositPreapproval, "dep-cid-1", "ZGVw", "sync1", preapprovalArg(testRecipient, burnMint.instrumentAdmin, burnMint.instrumentID))),
+				tailCoinFactory:                  jsonArray(burnMint.factoryJSON()),
 			},
 			flow: "mint", query: digestQuery(burnMint) + "&recipient=" + testRecipient,
 			wantCoreRoutes: []string{coreRouteCoreState, coreRouteReplayNode},
@@ -272,10 +272,10 @@ func coreServiceFlowCases() []coreServiceFlowCase {
 		{
 			name: "set-peer",
 			fixtures: flowFixtures{
-				tailNttManager: jsonArray(lockUnlock.managerJSON()),
-				tailCoreState:  jsonArray(lockUnlock.coreStateJSON()),
-				tailEmitter:    jsonArray(lockUnlock.emitterJSON()),
-				tailReplayNode: jsonArray(lockUnlock.replayNodeJSON("")),
+				tailNttManager:                   jsonArray(lockUnlock.managerJSON()),
+				tailCoreState:                    jsonArray(lockUnlock.coreStateJSON()),
+				tailEmitter:                      jsonArray(lockUnlock.emitterJSON()),
+				tailGuardianGovernanceReplayNode: jsonArray(lockUnlock.replayNodeJSON("")),
 			},
 			flow: "set-peer", query: digestQuery(lockUnlock),
 			wantCoreRoutes: []string{coreRouteCoreState, coreRouteReplayNode},
@@ -284,9 +284,9 @@ func coreServiceFlowCases() []coreServiceFlowCase {
 		{
 			name: "accept-admin",
 			fixtures: flowFixtures{
-				tailNttManager: jsonArray(burnMintPendingToGuardianGovernance.managerJSON()),
-				tailCoreState:  jsonArray(burnMint.coreStateJSON()),
-				tailReplayNode: jsonArray(burnMint.replayNodeJSON("")),
+				tailNttManager:                   jsonArray(burnMintPendingToGuardianGovernance.managerJSON()),
+				tailCoreState:                    jsonArray(burnMint.coreStateJSON()),
+				tailGuardianGovernanceReplayNode: jsonArray(burnMint.replayNodeJSON("")),
 			},
 			flow: "accept-admin", query: digestQuery(burnMint),
 			wantCoreRoutes: []string{coreRouteCoreState, coreRouteReplayNode},
@@ -367,11 +367,11 @@ func requireCorePublicErrorWithLoggedDetail(t *testing.T, recorder *httptest.Res
 func releaseCoreFixtures() (baseFixtures, flowFixtures) {
 	b := newBaseFixtures(tokenConfigLockUnlock)
 	return b, flowFixtures{
-		tailNttManager:   jsonArray(b.managerJSON()),
-		tailCoreState:    jsonArray(b.coreStateJSON()),
-		tailReplayNode:   jsonArray(b.replayNodeJSON("")),
-		tailLockedLedger: jsonArray(b.ledgerJSON(nil)),
-		tailCoinFactory:  jsonArray(b.factoryJSON()),
+		tailNttManager:                   jsonArray(b.managerJSON()),
+		tailCoreState:                    jsonArray(b.coreStateJSON()),
+		tailGuardianGovernanceReplayNode: jsonArray(b.replayNodeJSON("")),
+		tailLockedLedger:                 jsonArray(b.ledgerJSON(nil)),
+		tailCoinFactory:                  jsonArray(b.factoryJSON()),
 	}
 }
 
@@ -401,8 +401,8 @@ func TestFlowsRejectBadCoreServiceAnswers(t *testing.T) {
 	b, fixtures := releaseCoreFixtures()
 	otherGuardianGovernance := "other" + testPartyFingerprintSuffix
 	otherGuardianGovernanceCoreState := acsContractJSONWithArg(testCoreTemplateID(tailCoreState), testContractID("cs-other-gg"), "Y3M=", "sync1", guardianAnchorArg(otherGuardianGovernance))
-	otherNamespaceNode := acsContractJSONWithArg(testCoreTemplateID(tailReplayNode), testContractID("node-other-ns"), "bm9kZQ==", "sync1", replayNodeArg(b.gg, "other-namespace", ""))
-	notCoveringNode := acsContractJSONWithArg(testCoreTemplateID(tailReplayNode), testContractID("node-ff"), "bm9kZQ==", "sync1", replayNodeArg(b.gg, b.namespace, "ff"))
+	otherNamespaceNode := acsContractJSONWithArg(testCoreTemplateID(tailGuardianGovernanceReplayNode), testContractID("node-other-ns"), "bm9kZQ==", "sync1", replayNodeArg(b.gg, "other-namespace", ""))
+	notCoveringNode := acsContractJSONWithArg(testCoreTemplateID(tailGuardianGovernanceReplayNode), testContractID("node-ff"), "bm9kZQ==", "sync1", replayNodeArg(b.gg, b.namespace, "ff"))
 	otherSynchronizerCoreState := acsContractJSONWithArg(testCoreTemplateID(tailCoreState), testContractID("cs-sync2"), "Y3M=", "sync2", guardianAnchorArg(b.gg))
 	otherPackageCoreState := acsContractJSONWithArg(strings.Repeat("ab", 32)+":"+tailCoreState, testContractID("cs-other-pkg"), "Y3M=", "sync1", guardianAnchorArg(b.gg))
 
@@ -436,7 +436,7 @@ func TestFlowsRejectBadCoreServiceAnswers(t *testing.T) {
 					fixtureHandler.ServeHTTP(w, r)
 					return
 				}
-				writeCoreAnswer(w, fixtureContractsOf(t, flowFixtures{tailReplayNode: jsonArray(contractJSON)}, tailReplayNode)[0])
+				writeCoreAnswer(w, fixtureContractsOf(t, flowFixtures{tailGuardianGovernanceReplayNode: jsonArray(contractJSON)}, tailGuardianGovernanceReplayNode)[0])
 			})
 		}
 	}
@@ -513,13 +513,13 @@ func TestFlowsRejectBadCoreServiceAnswers(t *testing.T) {
 		},
 		{
 			name:        "ReplayNode of another namespace",
-			fixtures:    withFixture(tailReplayNode, b.replayNodeJSON(""), otherNamespaceNode),
+			fixtures:    withFixture(tailGuardianGovernanceReplayNode, b.replayNodeJSON(""), otherNamespaceNode),
 			coreHandler: replayNodeAnswerOf(otherNamespaceNode),
 			wantStatus:  http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "namespace is",
 		},
 		{
 			name:        "ReplayNode that does not cover the digest",
-			fixtures:    withFixture(tailReplayNode, b.replayNodeJSON(""), notCoveringNode),
+			fixtures:    withFixture(tailGuardianGovernanceReplayNode, b.replayNodeJSON(""), notCoveringNode),
 			coreHandler: replayNodeAnswerOf(notCoveringNode),
 			wantStatus:  http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "does not cover",
 		},
@@ -628,30 +628,29 @@ func TestCoreLookupSendsTheRequestedKey(t *testing.T) {
 // Pure checks
 // ---------------------------------------------------------------------------
 
-func TestCheckReplayNodeCovers(t *testing.T) {
+func TestCheckGuardianGovernanceReplayNodeCovers(t *testing.T) {
 	const gg = partyID(testGuardianGovernanceParty)
 	const other = partyID("other" + testPartyFingerprintSuffix)
 	digest := vaaDigestHex{vaaDigestHexText: strings.Repeat("cd", 32)}
-	nodeOf := func(consumer, guardianGovernance partyID, namespace, prefix string) daReplayNode {
-		return daReplayNode{Consumer: consumer, GuardianGovernance: guardianGovernance, Namespace: namespace, Prefix: digestNibblePrefixValue{digestNibblePrefixHexText: prefix}}
+	nodeOf := func(guardianGovernance partyID, namespace, prefix string) daGuardianGovernanceReplayNode {
+		return daGuardianGovernanceReplayNode{GuardianGovernance: guardianGovernance, Namespace: namespace, Prefix: digestNibblePrefixValue{digestNibblePrefixHexText: prefix}}
 	}
 	cases := []struct {
 		name      string
-		node      daReplayNode
+		node      daGuardianGovernanceReplayNode
 		wantError string
 	}{
-		{"root covers", nodeOf(gg, gg, "ns", ""), ""},
-		{"one nibble covers", nodeOf(gg, gg, "ns", "c"), ""},
-		{"63 nibbles cover", nodeOf(gg, gg, "ns", digest.vaaDigestHexText[:63]), ""},
-		{"other nibble", nodeOf(gg, gg, "ns", "d"), "does not cover"},
-		{"other consumer", nodeOf(other, gg, "ns", ""), "consumer"},
-		{"other gg", nodeOf(gg, other, "ns", ""), "guardianGovernance"},
-		{"other namespace", nodeOf(gg, gg, "ns2", ""), "namespace"},
-		{"namespace prefix only", nodeOf(gg, gg, "n", ""), "namespace"},
+		{"root covers", nodeOf(gg, "ns", ""), ""},
+		{"one nibble covers", nodeOf(gg, "ns", "c"), ""},
+		{"63 nibbles cover", nodeOf(gg, "ns", digest.vaaDigestHexText[:63]), ""},
+		{"other nibble", nodeOf(gg, "ns", "d"), "does not cover"},
+		{"other gg", nodeOf(other, "ns", ""), "guardianGovernance"},
+		{"other namespace", nodeOf(gg, "ns2", ""), "namespace"},
+		{"namespace prefix only", nodeOf(gg, "n", ""), "namespace"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := checkReplayNodeCovers(tc.node, gg, gg, "ns", digest)
+			err := checkGuardianGovernanceReplayNodeCovers(tc.node, gg, "ns", digest)
 			if tc.wantError == "" {
 				assert.NoError(t, err)
 				return
@@ -661,7 +660,7 @@ func TestCheckReplayNodeCovers(t *testing.T) {
 		})
 	}
 	assert.Panics(t, func() {
-		_ = checkReplayNodeCovers(nodeOf(gg, gg, "ns", ""), gg, gg, "ns", vaaDigestHex{vaaDigestHexText: "cd"})
+		_ = checkGuardianGovernanceReplayNodeCovers(nodeOf(gg, "ns", ""), gg, "ns", vaaDigestHex{vaaDigestHexText: "cd"})
 	})
 }
 

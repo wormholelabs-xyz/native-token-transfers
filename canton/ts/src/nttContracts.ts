@@ -42,7 +42,8 @@ export const TOKEN_CIP0056_TEMPLATES = {
 export const FLOW_CORE_TEMPLATES = {
   CoreState: "Wormhole.Core.State:CoreState",
   Emitter: "Wormhole.Core.State:Emitter",
-  ReplayNode: "Wormhole.Core.Replay:ReplayNode",
+  GuardianGovernanceReplayNode:
+    "Wormhole.Core.Replay:GuardianGovernanceReplayNode",
 } as const;
 
 /** NttManager choices this client exercises */
@@ -400,14 +401,13 @@ export function decodeLockedLedger(json: unknown): LockedLedgerView {
   };
 }
 
-// The core's replay trie (Wormhole.Core.Replay:ReplayNode). NTT consumes every inbound VAA digest into the
-// trie of (consumer gg, namespace NttManager.namespace). A node holds the hex nibble prefix it covers and the
-// consumed digest suffixes below it: a digest is consumed when the covering node's prefix starts it and its
+// The core's guardianGovernance replay trie (Wormhole.Core.Replay:GuardianGovernanceReplayNode). NTT consumes every
+// inbound VAA digest into the gg trie of namespace NttManager.namespace. A node holds the hex nibble prefix it covers
+// and the consumed digest suffixes below it: a digest is consumed when the covering node's prefix starts it and its
 // remaining nibbles are in the set.
 
-/** The ReplayNode fields */
-export interface ReplayNodeView {
-  consumer: string;
+/** The GuardianGovernanceReplayNode fields */
+export interface GuardianGovernanceReplayNodeView {
   guardianGovernance: string;
   namespace: string;
   /** Lowercase hex nibbles, 0 to 63 of them ("" at the root) */
@@ -424,7 +424,7 @@ function replayLayoutError(
   value: LfValue
 ): never {
   throw new Error(
-    `ReplayNode layout: ${path} is ${value.kind}, expected ${expected}`
+    `GuardianGovernanceReplayNode layout: ${path} is ${value.kind}, expected ${expected}`
   );
 }
 
@@ -434,20 +434,22 @@ function nibbleText(value: LfValue, typeName: string, path: string): string {
     replayLayoutError(path, `a ${typeName} variant`, value);
   if (value.constructor !== typeName)
     throw new Error(
-      `ReplayNode layout: ${path} has constructor ${value.constructor.slice(0, 40)}, expected ${typeName}`
+      `GuardianGovernanceReplayNode layout: ${path} has constructor ${value.constructor.slice(0, 40)}, expected ${typeName}`
     );
   if (value.value.kind !== "text")
     replayLayoutError(`${path}.value`, "a Text", value.value);
   if (!NIBBLES.test(value.value.value))
-    throw new Error(`ReplayNode layout: ${path} is not lowercase hex nibbles`);
+    throw new Error(
+      `GuardianGovernanceReplayNode layout: ${path} is not lowercase hex nibbles`
+    );
   return value.value.value;
 }
 
 /**
- * Decodes the create argument of a ReplayNode read from its created event blob (blob.ts). Layout, field by
- * field (Replay.daml):
+ * Decodes the create argument of a GuardianGovernanceReplayNode read from its created event blob (blob.ts).
+ * Layout, field by field (Replay.daml):
  *
- *   consumer : Party, guardianGovernance : Party, namespace : Text,
+ *   guardianGovernance : Party, namespace : Text,
  *   prefix : DigestNibblePrefix, consumed : Set DigestNibbleSuffix
  *
  * A Daml Set is the record `Set { map : Map k () }` (DA.Set.Types); the JSON Ledger API writes it as
@@ -455,28 +457,29 @@ function nibbleText(value: LfValue, typeName: string, path: string): string {
  * extra field, another value kind, a constructor of another name, a non-unit set value, a repeated suffix, or a
  * suffix of the wrong width.
  */
-export function decodeReplayNode(createArgument: Uint8Array): ReplayNodeView {
+export function decodeGuardianGovernanceReplayNode(
+  createArgument: Uint8Array
+): GuardianGovernanceReplayNodeView {
   let value: LfValue;
   try {
     value = readValue(createArgument);
   } catch (err) {
-    throw new Error(`ReplayNode layout: ${(err as Error).message}`);
+    throw new Error(
+      `GuardianGovernanceReplayNode layout: ${(err as Error).message}`
+    );
   }
   if (value.kind !== "record")
-    replayLayoutError("ReplayNode", "a record", value);
-  if (value.fields.length !== 5)
+    replayLayoutError("GuardianGovernanceReplayNode", "a record", value);
+  if (value.fields.length !== 4)
     throw new Error(
-      `ReplayNode layout: ${value.fields.length} fields, expected 5`
+      `GuardianGovernanceReplayNode layout: ${value.fields.length} fields, expected 4`
     );
-  const [consumer, gg, namespace, prefix, consumed] = value.fields as [
-    LfValue,
+  const [gg, namespace, prefix, consumed] = value.fields as [
     LfValue,
     LfValue,
     LfValue,
     LfValue,
   ];
-  if (consumer.kind !== "party")
-    replayLayoutError("consumer", "a Party", consumer);
   if (gg.kind !== "party")
     replayLayoutError("guardianGovernance", "a Party", gg);
   if (namespace.kind !== "text")
@@ -484,13 +487,13 @@ export function decodeReplayNode(createArgument: Uint8Array): ReplayNodeView {
   const prefixHex = nibbleText(prefix, "DigestNibblePrefix", "prefix");
   if (prefixHex.length > 63)
     throw new Error(
-      `ReplayNode layout: the prefix has ${prefixHex.length} nibbles, at most 63`
+      `GuardianGovernanceReplayNode layout: the prefix has ${prefixHex.length} nibbles, at most 63`
     );
   if (consumed.kind !== "record")
     replayLayoutError("consumed", "a Set record", consumed);
   if (consumed.fields.length !== 1)
     throw new Error(
-      `ReplayNode layout: the consumed Set has ${consumed.fields.length} fields, expected 1 (map)`
+      `GuardianGovernanceReplayNode layout: the consumed Set has ${consumed.fields.length} fields, expected 1 (map)`
     );
   const map = consumed.fields[0]!;
   if (map.kind !== "map") replayLayoutError("consumed.map", "a Map", map);
@@ -501,14 +504,15 @@ export function decodeReplayNode(createArgument: Uint8Array): ReplayNodeView {
     if (unit.kind !== "unit") replayLayoutError(`${path}.value`, "unit", unit);
     if (suffix.length !== 64 - prefixHex.length)
       throw new Error(
-        `ReplayNode layout: ${path} has ${suffix.length} nibbles under a ${prefixHex.length}-nibble prefix`
+        `GuardianGovernanceReplayNode layout: ${path} has ${suffix.length} nibbles under a ${prefixHex.length}-nibble prefix`
       );
     if (suffixes.has(suffix))
-      throw new Error(`ReplayNode layout: ${path} repeats a suffix`);
+      throw new Error(
+        `GuardianGovernanceReplayNode layout: ${path} repeats a suffix`
+      );
     suffixes.add(suffix);
   });
   return {
-    consumer: consumer.value,
     guardianGovernance: gg.value,
     namespace: namespace.value,
     prefix: prefixHex,
@@ -517,11 +521,11 @@ export function decodeReplayNode(createArgument: Uint8Array): ReplayNodeView {
 }
 
 /**
- * Whether a node records a digest (checkReplayNodeRecordsDigest in Replay.daml). The node must
- * cover the digest: its prefix starts the digest.
+ * Whether a node records a digest (checkGuardianGovernanceReplayNodeRecordsDigest in Replay.daml). The node
+ * must cover the digest: its prefix starts the digest.
  */
 export function replayNodeRecordsDigest(
-  node: ReplayNodeView,
+  node: GuardianGovernanceReplayNodeView,
   digest: string
 ): boolean {
   if (!/^[0-9a-f]{64}$/.test(digest))
@@ -530,7 +534,7 @@ export function replayNodeRecordsDigest(
     );
   if (!digest.startsWith(node.prefix))
     throw new Error(
-      `The ReplayNode with prefix "${node.prefix}" does not cover digest ${digest}`
+      `The GuardianGovernanceReplayNode with prefix "${node.prefix}" does not cover digest ${digest}`
     );
   return node.consumed.has(digest.slice(node.prefix.length));
 }

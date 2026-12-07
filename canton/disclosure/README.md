@@ -97,7 +97,7 @@ On the Ledger API, the `ntt` and core packages encode each byte value as a
 variant: `{"tag": "<type>", "value": "<lowercase hex>"}`. The service reads
 these variants: the `NttManagerAddress` of `NttManager`, the
 `NttManagerAddress` of `LockedLedger`, and the `DigestNibblePrefix` of
-`ReplayNode`. A value with another tag, another width or uppercase hex
+`GuardianGovernanceReplayNode`. A value with another tag, another width or uppercase hex
 gives 500. `/v1/managers` also reads the `NttManagerAddress` and the
 `EmitterAddress` of each `NttManager` peer.
 
@@ -184,18 +184,23 @@ It reads the pot by its contract id.
 
 The flows get these core contracts from the core disclosure service:
 
-| Role                                | Route of the core disclosure service | Key that the service checks                                       |
-| ----------------------------------- | ------------------------------------ | ----------------------------------------------------------------- |
-| `CoreState`                         | `/v1/core-state`                     | `guardianGovernance`                                              |
-| `EmitterRegistry`                   | `/v1/emitter-registry`               | `guardianGovernance`                                              |
-| `ReplayRootRegistry`                | `/v1/replay-root-registry`           | `guardianGovernance`                                              |
-| `covering ReplayNode`               | `/v1/replay-node`                    | `consumer`, `guardianGovernance`, `namespace`, prefix of `digest` |
-| `covering claimed-roots ReplayNode` | `/v1/claimed-roots-node`             | `consumer`, `guardianGovernance`, `namespace`, prefix of digest   |
+| Role                                | Route of the core disclosure service | Key that the service checks                           |
+| ----------------------------------- | ------------------------------------ | ----------------------------------------------------- |
+| `CoreState`                         | `/v1/core-state`                     | `guardianGovernance`                                  |
+| `EmitterRegistry`                   | `/v1/emitter-registry`               | `guardianGovernance`                                  |
+| `ReplayRootRegistry`                | `/v1/replay-root-registry`           | `guardianGovernance`                                  |
+| `covering ReplayNode`               | `/v1/replay-node`                    | `guardianGovernance`, `namespace`, prefix of `digest` |
+| `covering claimed-roots ReplayNode` | `/v1/claimed-roots-node`             | `guardianGovernance`, `namespace`, prefix of digest   |
+
+From core 0.15.0, both replay roles hold a `GuardianGovernanceReplayNode`. The
+role names stay the same. The service sends `consumer=gg` to the core
+disclosure service.
 
 The core disclosure service is `guardiand canton-disclosure-service` in the
 wormhole repository. `--core-disclosure-url` gives its base URL. The service
 does not read these templates from the active contracts of the participant.
-Thus the number of `ReplayNode` contracts does not change the cost of a flow.
+Thus the number of `GuardianGovernanceReplayNode` contracts does not change
+the cost of a flow.
 
 The core disclosure service is not trusted. The service checks each answer:
 
@@ -408,7 +413,8 @@ The routes are public. The owner accepts this exposure by design:
   the entry holds the same data.
 - Each `NttManager` blob gives the admin, `gg`, `nttCustody`, the peers, the
   limits, and the pause state.
-- Each `ReplayNode` of a namespace gives the consumed VAA digests.
+- Each `GuardianGovernanceReplayNode` of a namespace gives the consumed VAA
+  digests.
 - The custody pot of a deployment gives the locked amount.
 - The `pendingAdmin` of each `NttManager` is visible.
 
@@ -416,10 +422,10 @@ The routes are public. The owner accepts this exposure by design:
 
 The service reads each template as one role only:
 
-| Role flag                     | Party                       | Templates                                                                                                                                                                                |
-| ----------------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--guardian-governance-party` | `gg` (`guardianGovernance`) | `NttManager`, `LockedLedger`, `CoreState`, `Emitter`, `ReplayNode`, `NttGovernance`, `EmitterRegistry`, `ReplayRootRegistry`, `CoinFactory`, `DepositPreapproval`, `TransferPreapproval` |
-| `--ntt-custody-party`         | `nttCustody`                | The custody pots, and `TransferPreapproval`                                                                                                                                              |
+| Role flag                     | Party                       | Templates                                                                                                                                                                                                  |
+| ----------------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--guardian-governance-party` | `gg` (`guardianGovernance`) | `NttManager`, `LockedLedger`, `CoreState`, `Emitter`, `GuardianGovernanceReplayNode`, `NttGovernance`, `EmitterRegistry`, `ReplayRootRegistry`, `CoinFactory`, `DepositPreapproval`, `TransferPreapproval` |
+| `--ntt-custody-party`         | `nttCustody`                | The custody pots, and `TransferPreapproval`                                                                                                                                                                |
 
 The registry API reads `NttManager`, `CoinFactory`, `Coin` and
 `TransferPreapproval` as `gg` only. `gg` is a stakeholder of each of these templates.
@@ -1151,9 +1157,11 @@ Each guardian operator must do these steps:
 3. Find out if the Splice validator automation vets new Amulet packages
    automatically. Check this on your validator.
 4. Vet no package whose code runs with `gg` authority and can create a
-   `ReplayNode` or exercise `ClaimReplayRoot` with `consumer = gg`. Such code
-   can open a second trie in the namespace of a live deployment. NTT reserves
-   the replay namespace prefix `ntt:`.
+   `GuardianGovernanceReplayNode` or exercise
+   `ClaimGuardianGovernanceReplayRoot` or
+   `VerifyAndConsumeGuardianGovernanceVAA`. Such code can open a second trie
+   in the namespace of a live deployment. The core reserves the replay
+   namespace prefixes `ntt:` and `ntt-governance:` for `gg` tries.
 
 ### The gateway user must not act as a quorum party
 

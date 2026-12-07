@@ -1,61 +1,94 @@
 #!/usr/bin/env bash
-# Fails when any package of a DAR exercises the wormhole-core choice
-# Wormhole.Core.Replay:ConsumeDigest, directly or through a core definition
-# that reaches the exercise. The scan covers the main package and every
-# dependency package in the DAR.
+# Fails when a package of a DAR reaches a wormhole-core replay-trie operation
+# that it must not reach, directly or through a core definition that reaches
+# it. The scan covers the main package and every dependency package in the DAR.
 #
-# SECURITY: NTT and genesis choices hold guardianGovernance authority. A
-# ConsumeDigest from one of them grows the guardianGovernance active contract
-# set and skips the VAA check and the claim fee (core Replay.daml, GROWTH).
-# Daml-LF exposes every core definition to other packages, so a core helper
-# such as Wormhole.Core.State:consumeGovernanceDigest is as dangerous as the
-# record.
+# SECURITY: NTT and genesis choices hold guardianGovernance authority. With it,
+# a package could grow a replay trie without a verified VAA or a claim fee
+# (core Replay.daml, GROWTH), or mint a second root of a guardianGovernance
+# trie. Daml-LF exposes every core definition to other packages, so a core
+# helper such as Wormhole.Core.State:consumeGovernanceDigest is as dangerous as
+# the choice record.
 #
-# The script computes, from the core package in each DAR, every top-level core
-# definition that reaches `exercise @Wormhole.Core.Replay:ReplayNode
-# ConsumeDigest`, transitively. A package-id-qualified reference to one of them
-# or to the ConsumeDigest record fails the DAR. Core refers to its own
-# definitions unqualified, so the core package passes. Template choices of core
+# Rules (operation: packages allowed to reach it):
+#   consume: exercise of ReplayNode ConsumeDigest or GuardianGovernanceReplayNode
+#     ConsumeGuardianGovernanceDigest: none.
+#   create: create of GuardianGovernanceReplayNode: wormhole-genesis (genesis trie roots).
+#   ntt-trie: exercise of CoreState VerifyAndConsumeGuardianGovernanceVAA or
+#     ReplayRootRegistry ClaimGuardianGovernanceReplayRoot: ntt.
+#
+# For each rule the script computes, from the core package in each DAR, every
+# top-level core definition that reaches the operation, transitively. A
+# package-id-qualified reference to one of them, to the choice record, or the
+# operation itself fails the DAR. Core refers to its own definitions
+# unqualified, so the core package passes. The other core template choices
 # are its API and stay allowed.
 #
 # Usage: check_dars_never_exercise_consume_digest.sh <dar>...
-# Exit 0: no DAR exercises ConsumeDigest. Exit 1: at least one does. Exit 2: usage or input error.
+# Exit 0: no DAR breaks a rule. Exit 1: at least one does. Exit 2: usage or input error.
 set -euo pipefail
 
-readonly consume_digest_choice_reference=':Wormhole\.Core\.Replay:ConsumeDigest'
-readonly core_state_reference=':Wormhole\.Core\.State:'
+readonly core_definition_reference=':Wormhole\.Core\.[A-Za-z]+:'
 readonly core_package_metadata='^metadata wormhole-core-'
 readonly max_dalfs_per_dar=512
 readonly max_reachability_rounds=4096
-# Known core helpers that reach the exercise. The computed set must contain
-# each; a miss means the inspect format changed and the computation is broken.
-readonly known_consuming_core_helpers=(
-  'Wormhole.Core.State:consumeGovernanceDigest'
-  'Wormhole.Core.State:createGovernanceOutcome'
+
+readonly rule_names=(consume create ntt-trie)
+# Core definition bodies, whitespace folded, that perform the operation; '|' separates seeds.
+readonly rule_core_seeds=(
+  'exercise @Wormhole.Core.Replay:ReplayNode ConsumeDigest |exercise @Wormhole.Core.Replay:GuardianGovernanceReplayNode ConsumeGuardianGovernanceDigest '
+  'create @Wormhole.Core.Replay:GuardianGovernanceReplayNode '
+  'exercise @Wormhole.Core.State:CoreState VerifyAndConsumeGuardianGovernanceVAA |exercise @Wormhole.Core.State:ReplayRootRegistry ClaimGuardianGovernanceReplayRoot '
+)
+# Extended regular expressions over a whitespace-folded non-core package: the operation or its choice record.
+readonly rule_package_patterns=(
+  ':Wormhole\.Core\.Replay:(ConsumeDigest|ConsumeGuardianGovernanceDigest)([^A-Za-z0-9_$]|$)|exercise @[0-9a-f]+:Wormhole\.Core\.Replay:(ReplayNode ConsumeDigest|GuardianGovernanceReplayNode ConsumeGuardianGovernanceDigest)([^A-Za-z0-9_$]|$)'
+  'create @[0-9a-f]+:Wormhole\.Core\.Replay:GuardianGovernanceReplayNode([^A-Za-z0-9_$]|$)'
+  ':Wormhole\.Core\.State:(VerifyAndConsumeGuardianGovernanceVAA|ClaimGuardianGovernanceReplayRoot)([^A-Za-z0-9_$]|$)|exercise @[0-9a-f]+:Wormhole\.Core\.State:(CoreState VerifyAndConsumeGuardianGovernanceVAA|ReplayRootRegistry ClaimGuardianGovernanceReplayRoot)([^A-Za-z0-9_$]|$)'
+)
+# Metadata line of the packages that a rule allows; empty allows none.
+readonly rule_allowed_package_metadata=(
+  ''
+  '^metadata wormhole-genesis-[0-9]'
+  '^metadata ntt-[0-9]'
+)
+# Known core definitions that reach each rule's operation. The computed set must
+# contain each; a miss means the inspect format changed and the computation is broken.
+readonly known_reaching_core_definitions=(
+  'consume Wormhole.Core.State:consumeGovernanceDigest'
+  'consume Wormhole.Core.State:createGovernanceOutcome'
+  'consume Wormhole.Core.State:consumeClaimedRootDigest'
+  'consume Wormhole.Core.State:consumeClaimedRootDigestAndChargeClaimFee'
+  'consume Wormhole.Core.State:consumeNttGuardianGovernanceTrieDigest'
+  'create Wormhole.Core.Replay:$fHasCreateGuardianGovernanceReplayNode'
+  'ntt-trie Wormhole.Core.State:$fHasExerciseCoreStateVerifyAndConsumeGuardianGovernanceVAA(,)'
+  'ntt-trie Wormhole.Core.State:$fHasExerciseReplayRootRegistryClaimGuardianGovernanceReplayRootContractId'
 )
 
 # Prints Module:name of each top-level def of a core inspect output that
-# reaches the ConsumeDigest exercise. Seed: a def whose body, with whitespace
-# runs and line breaks folded to one space, holds the exercise. Exit 3 when no
-# fixpoint within the bound.
+# reaches one of the seeds. Seed: a def whose body, with whitespace runs and
+# line breaks folded to one space, holds a seed. Exit 3 when no fixpoint
+# within the bound.
 # shellcheck disable=SC2016 # awk program, no shell expansion
-readonly consuming_core_definitions_awk='
+readonly reaching_core_definitions_awk='
+BEGIN { seed_count = split(seeds, seed_list, "|") }
 /^module / { module = $2; current = ""; next }
 /^def / { current = module ":" $2; definitions[current] = 1; next }
 /^[^ ]/ { current = ""; next }
 current != "" {
   body[current] = body[current] " " $0
   line = $0
-  while (match(line, /Wormhole\.Core\.[A-Za-z0-9_.]+:[A-Za-z0-9_$\047]+(\(\))?/)) {
+  while (match(line, /Wormhole\.Core\.[A-Za-z0-9_.]+:[A-Za-z0-9_$\047]+(\([,]*\))?/)) {
     references[current, ++reference_count[current]] = substr(line, RSTART, RLENGTH)
     line = substr(line, RSTART + RLENGTH)
   }
 }
 END {
   for (definition in body) {
-    folded = body[definition]
+    folded = body[definition] " "
     gsub(/[ \t]+/, " ", folded)
-    if (index(folded, "exercise @Wormhole.Core.Replay:ReplayNode ConsumeDigest ") > 0) reaching[definition] = 1
+    for (i = 1; i <= seed_count; i++)
+      if (index(folded, seed_list[i]) > 0) reaching[definition] = 1
   }
   grew = 1
   for (round = 1; round <= max_rounds && grew; round++) {
@@ -124,7 +157,7 @@ for dar in "$@"; do
     input_error "$dar holds $dalf_count DALFs, its manifest lists $(wc -l <"$dar_work/manifest_dalfs" | tr -d ' '), or the paths differ"
 
   main_package_lf="$(dpm damlc inspect "$dar" 2>"$dar_work/stderr")" || input_error "damlc inspect fails on $dar: $(stderr_tail "$dar_work/stderr")"
-  grep -q "$core_state_reference" <<<"$main_package_lf" || input_error "the main package of $dar references no wormhole-core template"
+  grep -qE "$core_definition_reference" <<<"$main_package_lf" || input_error "the main package of $dar references no wormhole-core definition"
 
   unzip -q "$dar" '*.dalf' -d "$dar_work/dalfs" 2>"$dar_work/stderr" || input_error "unzip cannot extract the DALFs of $dar: $(stderr_tail "$dar_work/stderr")"
   dalfs=()
@@ -145,31 +178,44 @@ for dar in "$@"; do
   done
   ((${#core_lf_files[@]} == 1)) || input_error "$dar holds ${#core_lf_files[@]} wormhole-core packages, expected 1"
 
-  awk -v max_rounds="$max_reachability_rounds" "$consuming_core_definitions_awk" "${core_lf_files[0]}" |
-    sort >"$dar_work/consuming_core_definitions" ||
-    input_error "the core reachability computation for $dar ends without a fixpoint"
-  for helper in "${known_consuming_core_helpers[@]}"; do
-    grep -qxF "$helper" "$dar_work/consuming_core_definitions" ||
-      input_error "the computed core definitions of $dar lack $helper; check the damlc inspect format"
+  for rule_index in "${!rule_names[@]}"; do
+    rule="${rule_names[rule_index]}"
+    awk -v max_rounds="$max_reachability_rounds" -v seeds="${rule_core_seeds[rule_index]}" "$reaching_core_definitions_awk" "${core_lf_files[0]}" |
+      sort >"$dar_work/reaching_core_definitions.$rule" ||
+      input_error "the $rule reachability computation for $dar ends without a fixpoint"
+    sed 's/^/:/' "$dar_work/reaching_core_definitions.$rule" >"$dar_work/forbidden_references.$rule"
   done
-  sed 's/^/:/' "$dar_work/consuming_core_definitions" >"$dar_work/forbidden_references"
+  for known_definition in "${known_reaching_core_definitions[@]}"; do
+    rule="${known_definition%% *}"
+    grep -qxF "${known_definition#* }" "$dar_work/reaching_core_definitions.$rule" ||
+      input_error "the computed $rule core definitions of $dar lack ${known_definition#* }; check the damlc inspect format"
+  done
 
   dar_status=0
   dalf_index=0
   for dalf in "${dalfs[@]}"; do
     dalf_index=$((dalf_index + 1))
     lf_file="$dar_work/lf/$dalf_index"
-    if grep -q "$consume_digest_choice_reference" "$lf_file"; then
-      echo "FAIL: package $(basename "$dalf") of $dar exercises Wormhole.Core.Replay:ConsumeDigest" >&2
-      dar_status=1
-    fi
-    if forbidden="$(grep -oF -f "$dar_work/forbidden_references" "$lf_file" | sort -u | tr '\n' ' ')" && [[ -n "$forbidden" ]]; then
-      echo "FAIL: package $(basename "$dalf") of $dar references core definitions that exercise ConsumeDigest: $forbidden" >&2
-      dar_status=1
-    fi
+    grep -q "$core_package_metadata" "$lf_file" && continue
+    tr -s '[:space:]' ' ' <"$lf_file" >"$lf_file.folded"
+    for rule_index in "${!rule_names[@]}"; do
+      rule="${rule_names[rule_index]}"
+      allowed_metadata="${rule_allowed_package_metadata[rule_index]}"
+      if [[ -n "$allowed_metadata" ]] && grep -qE "$allowed_metadata" "$lf_file"; then
+        continue
+      fi
+      if grep -qE "${rule_package_patterns[rule_index]}" "$lf_file.folded"; then
+        echo "FAIL: package $(basename "$dalf") of $dar reaches the $rule operation" >&2
+        dar_status=1
+      fi
+      if forbidden="$(grep -oF -f "$dar_work/forbidden_references.$rule" "$lf_file" | sort -u | tr '\n' ' ')" && [[ -n "$forbidden" ]]; then
+        echo "FAIL: package $(basename "$dalf") of $dar references core definitions that reach the $rule operation: $forbidden" >&2
+        dar_status=1
+      fi
+    done
   done
   if ((dar_status == 0)); then
-    echo "ok: no package of $dar ($dalf_count DALFs) exercises Wormhole.Core.Replay:ConsumeDigest ($(wc -l <"$dar_work/consuming_core_definitions" | tr -d ' ') core definitions checked)"
+    echo "ok: no package of $dar ($dalf_count DALFs) breaks a rule ($(cat "$dar_work"/reaching_core_definitions.* | wc -l | tr -d ' ') core definitions checked)"
   else
     status=1
   fi

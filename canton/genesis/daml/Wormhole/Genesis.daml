@@ -30,7 +30,7 @@ import Token.CIP0056.CoinFactory (CoinFactory (..))
 import Wormhole.Core.Bytes (EmitterAddress, checkHexValueIsWellFormed, hexTextOf)
 import Wormhole.Core.GuardianSet
   ( attachedPublicKeyCount, checkGuardianSetMembersAreWellFormed, numGuardians )
-import Wormhole.Core.Replay (ReplayNode (..), claimedRootsNamespace, coreGovernanceReplayNamespace)
+import Wormhole.Core.Replay (GuardianGovernanceReplayNode (..), claimedRootsNamespace, coreGovernanceReplayNamespace)
 import Wormhole.Core.Setup
   ( GenesisGuardianSet (..), RegistryParties (..), cantonChainId, guardianSetMemberOfGenesisGuardian
   , mkInitialClaimedRootsNode, mkInitialCoreGovernanceReplayNode, mkInitialCoreState, mkInitialEmitterRegistry
@@ -86,9 +86,9 @@ data GenesisRoots = GenesisRoots with
     replayRootRegistryCid : ContractId ReplayRootRegistry
     nttGovernanceCid      : ContractId NttGovernance
     coinFactoryCid        : ContractId CoinFactory
-    claimedRootsNodeCid   : Optional (ContractId ReplayNode)  -- the claimed-roots tree root; a first genesis only
-    coreGovernanceReplayNodeCid : Optional (ContractId ReplayNode)  -- the core governance trie root; a first genesis only
-    nttGovernanceReplayNodeCid  : Optional (ContractId ReplayNode)  -- the NTT governance trie root; a first genesis only
+    claimedRootsNodeCid   : Optional (ContractId GuardianGovernanceReplayNode)  -- the claimed-roots tree root; a first genesis only
+    coreGovernanceReplayNodeCid : Optional (ContractId GuardianGovernanceReplayNode)  -- the core governance trie root; a first genesis only
+    nttGovernanceReplayNodeCid  : Optional (ContractId GuardianGovernanceReplayNode)  -- the NTT governance trie root; a first genesis only
   deriving (Eq, Show)
 
 -- | Guardian set state and root identity of the new roots: from the parameters at a
@@ -248,7 +248,7 @@ expectedNttGovernanceOf parameters lineage = NttGovernance with
   rootIdentity = lineage.rootIdentity
 
 -- | The claimed-roots tree root of a first genesis: it records the core and NTT governance claim pairs.
-expectedClaimedRootsNodeOf : Party -> NttGovernanceRootIdentity -> ReplayNode
+expectedClaimedRootsNodeOf : Party -> NttGovernanceRootIdentity -> GuardianGovernanceReplayNode
 expectedClaimedRootsNodeOf gg rootIdentity = mkInitialClaimedRootsNode gg [nttGovernanceReplayNamespaceFor rootIdentity]
 
 -- | The earlier 'CoinFactory', checked to be administered by gg.
@@ -341,28 +341,27 @@ checkGenesisRootsMatchParameters parameters lineage roots = do
             Some createdCid -> pure createdCid
             None -> abort ("genesis: a first genesis has no " <> rootName)
       claimedRootsNodeCid <- requireCreated "claimed-roots node" roots.claimedRootsNodeCid
-      checkInitialReplayNode "claimed-roots ReplayNode" gg claimedRootsNamespace
+      checkInitialReplayNode "claimed-roots GuardianGovernanceReplayNode" gg claimedRootsNamespace
         (expectedClaimedRootsNodeOf gg lineage.rootIdentity) claimedRootsNodeCid
       coreGovernanceReplayNodeCid <- requireCreated "core governance trie root" roots.coreGovernanceReplayNodeCid
-      checkInitialReplayNode "core governance ReplayNode" gg coreGovernanceReplayNamespace
+      checkInitialReplayNode "core governance GuardianGovernanceReplayNode" gg coreGovernanceReplayNamespace
         (mkInitialCoreGovernanceReplayNode gg) coreGovernanceReplayNodeCid
       nttGovernanceReplayNodeCid <- requireCreated "NTT governance trie root" roots.nttGovernanceReplayNodeCid
       let nttGovernanceNamespace = nttGovernanceReplayNamespaceFor lineage.rootIdentity
-      checkInitialReplayNode "NTT governance ReplayNode" gg nttGovernanceNamespace
+      checkInitialReplayNode "NTT governance GuardianGovernanceReplayNode" gg nttGovernanceNamespace
         (mkInitialGovernanceReplayNode gg nttGovernanceNamespace) nttGovernanceReplayNodeCid
     ReGenesisReplacing _ -> do
       assertMsg "genesis: a re-genesis created a claimed-roots node" (isNone roots.claimedRootsNodeCid)
       assertMsg "genesis: a re-genesis created a core governance trie root" (isNone roots.coreGovernanceReplayNodeCid)
       assertMsg "genesis: a re-genesis created an NTT governance trie root" (isNone roots.nttGovernanceReplayNodeCid)
 
--- | A trie root of a first genesis: gg alone signs, consumer gg, @namespace@, the
--- empty prefix, and equal to @expectedNode@.
-checkInitialReplayNode : Text -> Party -> Text -> ReplayNode -> ContractId ReplayNode -> Update ()
+-- | A trie root of a first genesis: gg alone signs, @namespace@, the empty prefix, and equal
+-- to @expectedNode@.
+checkInitialReplayNode : Text -> Party -> Text -> GuardianGovernanceReplayNode -> ContractId GuardianGovernanceReplayNode -> Update ()
 checkInitialReplayNode nodeName gg namespace expectedNode replayNodeCid = do
   replayNode <- fetch replayNodeCid
   checkSignatoriesAre nodeName [gg] (signatory replayNode)
   assertMsg ("genesis: " <> nodeName <> " has observers") (null (observer replayNode))
-  assertMsg ("genesis: " <> nodeName <> " consumer") (replayNode.consumer == gg)
   assertMsg ("genesis: " <> nodeName <> " guardianGovernance") (replayNode.guardianGovernance == gg)
   assertMsg ("genesis: " <> nodeName <> " namespace") (replayNode.namespace == namespace)
   assertMsg ("genesis: " <> nodeName <> " prefix") (hexTextOf replayNode.prefix == "")

@@ -67,7 +67,7 @@ jobs:
           fi
 
       # NTT and genesis choices hold guardianGovernance authority; see the script header.
-      - name: ntt and wormhole-genesis never exercise ConsumeDigest
+      - name: ntt and wormhole-genesis pass the replay-trie guard
         run: |
           set -euo pipefail
           shopt -s nullglob

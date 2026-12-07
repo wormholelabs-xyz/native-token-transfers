@@ -9,7 +9,7 @@ import {
   encodeWholeNumberDecimal,
   proposeAdminTransferArgument,
   retractAdminTransferArgument,
-  decodeReplayNode,
+  decodeGuardianGovernanceReplayNode,
   replayNodeRecordsDigest,
   setPausedArgument,
   setPeerArgument,
@@ -376,7 +376,7 @@ const lf = (() => {
   return value;
 })();
 
-interface ReplayNodeInput {
+interface GuardianGovernanceReplayNodeInput {
   prefix?: string;
   suffixes?: string[];
   setValue?: number[];
@@ -385,7 +385,9 @@ interface ReplayNodeInput {
   setFields?: number;
 }
 
-function replayNodeBytes(input: ReplayNodeInput = {}): Uint8Array {
+function guardianGovernanceReplayNodeBytes(
+  input: GuardianGovernanceReplayNodeInput = {}
+): Uint8Array {
   const prefix = input.prefix ?? "";
   const set = lf.record([
     lf.map(
@@ -402,7 +404,6 @@ function replayNodeBytes(input: ReplayNodeInput = {}): Uint8Array {
   return new Uint8Array(
     lf.record([
       lf.party("gg::1220aa"),
-      lf.party("gg::1220aa"),
       lf.text("ntt:namespace"),
       lf.variant("DigestNibblePrefix", lf.text(prefix)),
       set,
@@ -411,24 +412,22 @@ function replayNodeBytes(input: ReplayNodeInput = {}): Uint8Array {
   );
 }
 
-describe("ReplayNode layout (wormhole-core 0.14.0)", () => {
+describe("GuardianGovernanceReplayNode layout (wormhole-core 0.15.0)", () => {
   const digest = "7e".repeat(32);
 
   it("reads the recorded covering node: the redeemed digest is in its consumed set", () => {
     const entry = SANDBOX.executed.after.flow.disclosures.find(
       (disclosure) => disclosure.role === "covering ReplayNode"
     )!;
-    const node = decodeReplayNode(
+    const node = decodeGuardianGovernanceReplayNode(
       readCreatedEventBlob(entry.createdEventBlob).createArgument
     );
     // The served payload, as the JSON Ledger API writes a Set: {"map": [[key, {}], ...]}.
     const served = entry.createArgument as unknown as {
-      consumer: string;
       namespace: string;
       prefix: { value: string };
       consumed: { map: Array<[{ tag: string; value: string }, unknown]> };
     };
-    expect(node.consumer).toBe(served.consumer);
     expect(node.guardianGovernance).toBe(SETUP.guardianGovernance);
     expect(node.namespace).toBe(served.namespace);
     expect(node.prefix).toBe(served.prefix.value);
@@ -445,7 +444,7 @@ describe("ReplayNode layout (wormhole-core 0.14.0)", () => {
     )!;
     expect(
       replayNodeRecordsDigest(
-        decodeReplayNode(
+        decodeGuardianGovernanceReplayNode(
           readCreatedEventBlob(before.createdEventBlob).createArgument
         ),
         executedDigest
@@ -454,8 +453,11 @@ describe("ReplayNode layout (wormhole-core 0.14.0)", () => {
   });
 
   it("stores a digest below the node's prefix: the suffix is the rest of the nibbles", () => {
-    const node = decodeReplayNode(
-      replayNodeBytes({ prefix: "7e", suffixes: ["7e".repeat(31)] })
+    const node = decodeGuardianGovernanceReplayNode(
+      guardianGovernanceReplayNodeBytes({
+        prefix: "7e",
+        suffixes: ["7e".repeat(31)],
+      })
     );
     expect(replayNodeRecordsDigest(node, digest)).toBe(true);
     expect(replayNodeRecordsDigest(node, `7e${"00".repeat(31)}`)).toBe(false);
@@ -467,8 +469,8 @@ describe("ReplayNode layout (wormhole-core 0.14.0)", () => {
     );
   });
 
-  it.each<[string, ReplayNodeInput, RegExp]>([
-    ["an extra field", { extraField: true }, /6 fields, expected 5/],
+  it.each<[string, GuardianGovernanceReplayNodeInput, RegExp]>([
+    ["an extra field", { extraField: true }, /5 fields, expected 4/],
     ["a Set with two fields", { setFields: 2 }, /Set has 2 fields/],
     [
       "a set value that is not unit",
@@ -497,16 +499,22 @@ describe("ReplayNode layout (wormhole-core 0.14.0)", () => {
     ],
     ["a 64-nibble prefix", { prefix: "7e".repeat(32) }, /at most 63/],
   ])("refuses %s", (_name, input, pattern) => {
-    expect(() => decodeReplayNode(replayNodeBytes(input))).toThrow(pattern);
+    expect(() =>
+      decodeGuardianGovernanceReplayNode(
+        guardianGovernanceReplayNodeBytes(input)
+      )
+    ).toThrow(pattern);
   });
 
   it("refuses a value that is not a record, and bytes that are not a Value", () => {
-    expect(() => decodeReplayNode(new Uint8Array(lf.text("x")))).toThrow(
-      /ReplayNode layout: ReplayNode is text, expected a record/
+    expect(() =>
+      decodeGuardianGovernanceReplayNode(new Uint8Array(lf.text("x")))
+    ).toThrow(
+      /GuardianGovernanceReplayNode layout: GuardianGovernanceReplayNode is text, expected a record/
     );
-    expect(() => decodeReplayNode(new Uint8Array([0xff]))).toThrow(
-      /ReplayNode layout/
-    );
+    expect(() =>
+      decodeGuardianGovernanceReplayNode(new Uint8Array([0xff]))
+    ).toThrow(/GuardianGovernanceReplayNode layout/);
   });
 });
 

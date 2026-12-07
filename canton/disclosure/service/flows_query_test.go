@@ -117,11 +117,11 @@ func TestParseFlowRequestRejectsBeforeUpstream(t *testing.T) {
 
 	t.Run("valid release", func(t *testing.T) {
 		fixtures := flowFixtures{
-			tailNttManager:   jsonArray(b.managerJSON()),
-			tailCoreState:    jsonArray(b.coreStateJSON()),
-			tailReplayNode:   jsonArray(b.replayNodeJSON("")),
-			tailLockedLedger: jsonArray(b.ledgerJSON(nil)),
-			tailCoinFactory:  jsonArray(b.factoryJSON()),
+			tailNttManager:                   jsonArray(b.managerJSON()),
+			tailCoreState:                    jsonArray(b.coreStateJSON()),
+			tailGuardianGovernanceReplayNode: jsonArray(b.replayNodeJSON("")),
+			tailLockedLedger:                 jsonArray(b.ledgerJSON(nil)),
+			tailCoinFactory:                  jsonArray(b.factoryJSON()),
 		}
 		srv, counter := newCountedFlowTestServer(t, fixtures)
 		recorder := requestFlow(t, srv, "release", validManagerDigest)

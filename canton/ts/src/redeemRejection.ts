@@ -9,12 +9,12 @@ const REDEEM_REJECTION_BODY_MAX_CHARS = 65_536;
 const REPLAY_ASSERTION_CODE = "DAML_FAILURE";
 const REPLAY_ASSERTION_ERROR_ID =
   "UNHANDLED_EXCEPTION/DA.Exception.AssertionFailed:AssertionFailed";
-/** The core's assertion in ReplayNode.ConsumeDigest (Wormhole.Core.Replay) */
+/** The core's assertion in GuardianGovernanceReplayNode.ConsumeGuardianGovernanceDigest (Wormhole.Core.Replay) */
 const REPLAY_ASSERTION_CAUSE =
   "Interpretation error: Error: User failure: UNHANDLED_EXCEPTION/DA.Exception.AssertionFailed:AssertionFailed (error category 9): digest already consumed";
 /** First line of the exercise trace: the 8-hex-character package id prefix, then the choice */
 const REPLAY_ASSERTION_TRACE =
-  /^ {4}in choice ([0-9a-f]{8}):Wormhole\.Core\.Replay:ReplayNode:ConsumeDigest on contract [0-9a-f]+ /;
+  /^ {4}in choice ([0-9a-f]{8}):Wormhole\.Core\.Replay:GuardianGovernanceReplayNode:ConsumeGuardianGovernanceDigest on contract [0-9a-f]+ /;
 
 const DUPLICATE_COMMAND_CODE = "DUPLICATE_COMMAND";
 const DUPLICATE_COMMAND_CAUSE = "Command submission already exists.";
@@ -89,7 +89,8 @@ function isDuplicateOfAcceptedCommand(
 
 /**
  * True when `rejection`, thrown by a Canton signer for the redeem of `digest`, is the participant's answer that
- * the digest is consumed: the core replay assertion in ReplayNode.ConsumeDigest of a pinned core package, or a
+ * the digest is consumed: the core replay assertion in GuardianGovernanceReplayNode.ConsumeGuardianGovernanceDigest
+ * of a pinned core package, or a
  * duplicate of an accepted command with the digest's redeem command id. Release and Mint consume the digest in
  * the delivering transaction, so either answer means the transfer completed.
  *

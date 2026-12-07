@@ -23,9 +23,9 @@
 -- NTT cannot verify that a foreign factory's burn happened.
 --
 -- The deployment identity is a derived @namespace : Text@ ('nttNamespaceFor') from
--- the registering admin, instrument and manager id. It sub-scopes gg's replay trie
--- ('VerifyAndConsumeVAA' runs with @consumer = guardianGovernance@, @namespace =
--- manager.namespace@) and is fixed. gg is a lifetime signatory of every manager, so
+-- the registering admin, instrument and manager id. It names the manager's
+-- guardianGovernance replay trie ('VerifyAndConsumeGuardianGovernanceVAA' runs with
+-- @namespace = manager.namespace@) and is fixed. gg is a lifetime signatory of every manager, so
 -- the derived text rides on gg's inherited authority. Manager and transceiver
 -- addresses bind to the registering admin at creation and are stored, so they
 -- survive 'TransferAdmin' ('nttManagerAddressFor').
@@ -88,10 +88,10 @@ import Splice.Api.Token.BurnMintV1
 import Splice.Api.Token.TransferInstructionV1 qualified as TIV1
 import Token.CIP0056.CoinFactory (CoinFactory)
 import Wormhole.Core.Bytes
-import Wormhole.Core.Replay (ReplayNode)
+import Wormhole.Core.Replay (GuardianGovernanceReplayNode, nttManagerReplayNamespacePrefix)
 import Wormhole.Core.State
   ( Emitter, CoreState, WormholeMessage
-  , GetGuardianGovernance (..), VerifyAndConsumeVAA (..), PublishMessage (..) )
+  , GetGuardianGovernance (..), VerifyAndConsumeGuardianGovernanceVAA (..), PublishMessage (..) )
 import Wormhole.Core.VAA (VAA)
 import Wormhole.Ntt.Amount
 import Wormhole.Ntt.Bytes
@@ -205,12 +205,11 @@ checkVaaIsCurrentSetGovernance coreState vaa = do
 -- in the manager's own replay namespace under gg; the VAA must be current-set
 -- core governance. Shared by every manager choice that relays a governance VAA.
 verifyAndConsumeManagerGovernanceVaa
-  : NttManager -> ContractId CoreState -> ContractId ReplayNode -> EncodedVaa -> Update VAA
+  : NttManager -> ContractId CoreState -> ContractId GuardianGovernanceReplayNode -> EncodedVaa -> Update VAA
 verifyAndConsumeManagerGovernanceVaa manager coreStateCid replayNodeCid vaaBytes = do
   committedCoreState <- requireCommittedCoreState manager.guardianGovernance coreStateCid
-  (vaa, _node) <- exercise coreStateCid VerifyAndConsumeVAA with
+  (vaa, _node) <- exercise coreStateCid VerifyAndConsumeGuardianGovernanceVAA with
     encodedVAA = vaaBytes
-    consumer = manager.guardianGovernance
     namespace = manager.namespace
     replayNodeCid
   checkVaaIsCurrentSetGovernance committedCoreState vaa
@@ -336,13 +335,13 @@ nttNamespaceTag = "wormhole:ntt-namespace:v1"
 -- | Text form of 'nttNamespaceFor', split out for test vectors.
 nttNamespaceFromText : Text -> Text -> Text -> Int -> Text
 nttNamespaceFromText instrumentAdminText instrumentIdText adminText managerId =
-  "ntt:" <> hexTextOf (keccak256Bytes (utf8Bytes nttNamespaceTag
+  nttManagerReplayNamespacePrefix <> hexTextOf (keccak256Bytes (utf8Bytes nttNamespaceTag
     <> unLenPrefixed (lenPrefixed (utf8Bytes instrumentAdminText))
     <> unLenPrefixed (lenPrefixed (utf8Bytes instrumentIdText))
     <> unLenPrefixed (lenPrefixed (utf8Bytes adminText))
     <> intToBytesN managerId 8))
 
--- | Replay-trie sub-scope committed at registration: @"ntt:" <>
+-- | Replay-trie namespace committed at registration: @'nttManagerReplayNamespacePrefix' <>
 -- keccak256(tag ‖ instrument.admin ‖ instrument.id ‖ registering-admin ‖ managerId)@
 -- (68 chars, under the core's 128-char bound). The registering admin binds identity
 -- to the creator ('TransferAdmin' never recomputes it); @managerId@ keeps one
@@ -496,16 +495,15 @@ verifyInboundTransfer
   :  NttManager
   -> Party                    -- ^ executor (relayer, no authority)
   -> ContractId CoreState
-  -> ContractId ReplayNode
+  -> ContractId GuardianGovernanceReplayNode
   -> EncodedVaa
   -> Party                    -- ^ recipient, bound against the VAA
   -> Update NativeTokenTransfer
 verifyInboundTransfer manager executor coreStateCid replayNodeCid vaaBytes recipient = do
   checkVaaArgumentIsWellFormed vaaBytes
   pinCommittedCoreState executor manager.guardianGovernance coreStateCid
-  (vaa, _node) <- exercise coreStateCid VerifyAndConsumeVAA with
+  (vaa, _node) <- exercise coreStateCid VerifyAndConsumeGuardianGovernanceVAA with
     encodedVAA = vaaBytes
-    consumer = manager.guardianGovernance
     namespace = manager.namespace
     replayNodeCid
   let peer = fromSomeNote ("ntt: no peer for source chain " <> show vaa.emitterChain)
@@ -633,7 +631,7 @@ template NttManager
       with
         executor      : Party
         coreStateCid  : ContractId CoreState
-        replayNodeCid : ContractId ReplayNode
+        replayNodeCid : ContractId GuardianGovernanceReplayNode
         vaaBytes      : EncodedVaa
       controller executor
       do
@@ -790,7 +788,7 @@ template NttManager
       with
         executor      : Party
         coreStateCid  : ContractId CoreState
-        replayNodeCid : ContractId ReplayNode
+        replayNodeCid : ContractId GuardianGovernanceReplayNode
         vaaBytes      : EncodedVaa
         ledgerCid     : Optional (ContractId LockedLedger)  -- required for lock/unlock
         extraArgs     : ExtraArgs
@@ -827,7 +825,7 @@ template NttManager
       with
         executor      : Party
         coreStateCid  : ContractId CoreState
-        replayNodeCid : ContractId ReplayNode
+        replayNodeCid : ContractId GuardianGovernanceReplayNode
         vaaBytes      : EncodedVaa
       controller executor
       do
@@ -849,7 +847,7 @@ template NttManager
       with
         executor              : Party
         coreStateCid          : ContractId CoreState
-        replayNodeCid         : ContractId ReplayNode
+        replayNodeCid         : ContractId GuardianGovernanceReplayNode
         vaaBytes              : EncodedVaa
         transceiverEmitterCid : ContractId Emitter
         consistencyLevel      : Int
@@ -891,7 +889,7 @@ template NttManager
         executor      : Party
         newFactory    : NttFactory
         coreStateCid  : ContractId CoreState
-        replayNodeCid : ContractId ReplayNode
+        replayNodeCid : ContractId GuardianGovernanceReplayNode
         vaaBytes      : EncodedVaa
         extraArgs     : ExtraArgs
       controller executor
@@ -1067,7 +1065,7 @@ template NttManager
       with
         executor         : Party
         coreStateCid     : ContractId CoreState
-        replayNodeCid    : ContractId ReplayNode
+        replayNodeCid    : ContractId GuardianGovernanceReplayNode
         vaaBytes         : EncodedVaa
         recipient        : Party
         ledgerCid        : ContractId LockedLedger
@@ -1230,7 +1228,7 @@ template NttManager
       with
         executor              : Party
         coreStateCid          : ContractId CoreState
-        replayNodeCid         : ContractId ReplayNode
+        replayNodeCid         : ContractId GuardianGovernanceReplayNode
         vaaBytes              : EncodedVaa
         recipient             : Party
         depositPreapprovalCid : ContractId DepositPreapproval

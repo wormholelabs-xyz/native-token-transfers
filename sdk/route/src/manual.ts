@@ -544,7 +544,7 @@ export class NttManualRoute<N extends Network>
       yield receipt;
     }
 
-    // Into Canton, getIsApproved and getIsExecuted read a ReplayNode blob that the flow service can
+    // Into Canton, getIsApproved and getIsExecuted read a GuardianGovernanceReplayNode blob that the flow service can
     // forge: the state advances only on the committed redeem that complete records.
     if (NttRoute.isCanton(receipt.to)) {
       if (isRedeemed(receipt) && recordsCommittedRedeem(receipt))

@@ -24,19 +24,19 @@ import (
 
 // Template tails this handler fetches. Each is a key of flowTemplateByTail.
 const (
-	tailNttManager          = "Wormhole.Ntt.Manager:NttManager"
-	tailLockedLedger        = "Wormhole.Ntt.Ledger:LockedLedger"
-	tailDepositPreapproval  = "Wormhole.Ntt.Deposit:DepositPreapproval"
-	tailNttGovernance       = "Wormhole.Ntt.Governance:NttGovernance"
-	tailCoreState           = "Wormhole.Core.State:CoreState"
-	tailEmitter             = "Wormhole.Core.State:Emitter"
-	tailEmitterRegistry     = "Wormhole.Core.State:EmitterRegistry"
-	tailReplayRootRegistry  = "Wormhole.Core.State:ReplayRootRegistry"
-	tailReplayNode          = "Wormhole.Core.Replay:ReplayNode"
-	tailCoinFactory         = "Token.CIP0056.CoinFactory:CoinFactory"
-	tailCoin                = "Token.CIP0056.Coin:Coin"
-	tailTransferPreapproval = "Token.CIP0056.CoinTransfer:TransferPreapproval"
-	tailAmulet              = "Splice.Amulet:Amulet"
+	tailNttManager                   = "Wormhole.Ntt.Manager:NttManager"
+	tailLockedLedger                 = "Wormhole.Ntt.Ledger:LockedLedger"
+	tailDepositPreapproval           = "Wormhole.Ntt.Deposit:DepositPreapproval"
+	tailNttGovernance                = "Wormhole.Ntt.Governance:NttGovernance"
+	tailCoreState                    = "Wormhole.Core.State:CoreState"
+	tailEmitter                      = "Wormhole.Core.State:Emitter"
+	tailEmitterRegistry              = "Wormhole.Core.State:EmitterRegistry"
+	tailReplayRootRegistry           = "Wormhole.Core.State:ReplayRootRegistry"
+	tailGuardianGovernanceReplayNode = "Wormhole.Core.Replay:GuardianGovernanceReplayNode"
+	tailCoinFactory                  = "Token.CIP0056.CoinFactory:CoinFactory"
+	tailCoin                         = "Token.CIP0056.Coin:Coin"
+	tailTransferPreapproval          = "Token.CIP0056.CoinTransfer:TransferPreapproval"
+	tailAmulet                       = "Splice.Amulet:Amulet"
 )
 
 // Role labels: one per set member, served to clients on each disclosure entry.
@@ -114,8 +114,7 @@ type daLockedLedger struct {
 	CustodyHoldingCids []string               `json:"custodyHoldingCids"`
 }
 
-type daReplayNode struct {
-	Consumer           partyID                 `json:"consumer"`
+type daGuardianGovernanceReplayNode struct {
 	GuardianGovernance partyID                 `json:"guardianGovernance"`
 	Namespace          string                  `json:"namespace"`
 	Prefix             digestNibblePrefixValue `json:"prefix"`
@@ -435,23 +434,20 @@ func findGuardianAnchor[T guardianAnchored](entries []decodedEntry[T], guardianG
 	}
 }
 
-// checkReplayNodeCovers requires node to be the node of the (consumer, namespace) trie of gg whose prefix covers key.
-func checkReplayNodeCovers(node daReplayNode, consumer, guardianGovernance partyID, namespace string, key replayTrieKey) error {
+// checkGuardianGovernanceReplayNodeCovers requires node to be the node of the namespace trie of gg whose prefix covers key.
+func checkGuardianGovernanceReplayNodeCovers(node daGuardianGovernanceReplayNode, guardianGovernance partyID, namespace string, key replayTrieKey) error {
 	keyHex := key.replayTrieKeyHex()
 	if len(keyHex) != 64 {
 		panic(fmt.Sprintf("disclosure-service: replay trie key has %d characters, expected 64", len(keyHex)))
 	}
-	if node.Consumer != consumer {
-		return fmt.Errorf("ReplayNode consumer is %s, expected %s", node.Consumer, consumer)
-	}
 	if node.GuardianGovernance != guardianGovernance {
-		return fmt.Errorf("ReplayNode guardianGovernance is %s, expected %s", node.GuardianGovernance, guardianGovernance)
+		return fmt.Errorf("GuardianGovernanceReplayNode guardianGovernance is %s, expected %s", node.GuardianGovernance, guardianGovernance)
 	}
 	if node.Namespace != namespace {
-		return fmt.Errorf("ReplayNode namespace is %q, expected %q", node.Namespace, namespace)
+		return fmt.Errorf("GuardianGovernanceReplayNode namespace is %q, expected %q", node.Namespace, namespace)
 	}
 	if !strings.HasPrefix(keyHex, node.Prefix.digestNibblePrefixHexText) {
-		return fmt.Errorf("ReplayNode prefix %q does not cover %s", node.Prefix.digestNibblePrefixHexText, keyHex)
+		return fmt.Errorf("GuardianGovernanceReplayNode prefix %q does not cover %s", node.Prefix.digestNibblePrefixHexText, keyHex)
 	}
 	return nil
 }
@@ -625,18 +621,18 @@ func (srv *server) fetchCoreState(ctx context.Context, guardianGovernance partyI
 	return srv.fetchCoreSingleton(ctx, coreStateLookup(), guardianGovernance)
 }
 
-// fetchCoveringNode reads the node of the (gg, namespace) trie that covers digest. NTT consumes as gg.
-func (srv *server) fetchCoveringNode(ctx context.Context, guardianGovernance partyID, namespace string, digest vaaDigestHex) (decodedEntry[daReplayNode], error) {
-	return fetchCoreContract(ctx, srv, coveringReplayNodeLookup(guardianGovernance, namespace, digest), func(node daReplayNode) error {
-		return checkReplayNodeCovers(node, guardianGovernance, guardianGovernance, namespace, digest)
+// fetchCoveringNode reads the node of the gg namespace trie that covers digest.
+func (srv *server) fetchCoveringNode(ctx context.Context, guardianGovernance partyID, namespace string, digest vaaDigestHex) (decodedEntry[daGuardianGovernanceReplayNode], error) {
+	return fetchCoreContract(ctx, srv, coveringReplayNodeLookup(guardianGovernance, namespace, digest), func(node daGuardianGovernanceReplayNode) error {
+		return checkGuardianGovernanceReplayNodeCovers(node, guardianGovernance, namespace, digest)
 	})
 }
 
 // fetchCoveringClaimedRootsNode reads the node of the gg claimed-roots tree that covers the (gg, claimNamespace) digest.
-func (srv *server) fetchCoveringClaimedRootsNode(ctx context.Context, guardianGovernance partyID, claimNamespace replayNamespace) (decodedEntry[daReplayNode], error) {
+func (srv *server) fetchCoveringClaimedRootsNode(ctx context.Context, guardianGovernance partyID, claimNamespace replayNamespace) (decodedEntry[daGuardianGovernanceReplayNode], error) {
 	pairDigest := claimedRootDigest(guardianGovernance, claimNamespace)
-	return fetchCoreContract(ctx, srv, claimedRootsNodeLookup(guardianGovernance, claimNamespace), func(node daReplayNode) error {
-		return checkReplayNodeCovers(node, guardianGovernance, guardianGovernance, claimedRootsNamespace, pairDigest)
+	return fetchCoreContract(ctx, srv, claimedRootsNodeLookup(guardianGovernance, claimNamespace), func(node daGuardianGovernanceReplayNode) error {
+		return checkGuardianGovernanceReplayNodeCovers(node, guardianGovernance, claimedRootsNamespace, pairDigest)
 	})
 }
 

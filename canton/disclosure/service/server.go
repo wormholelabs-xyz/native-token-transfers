@@ -21,18 +21,18 @@ import (
 // The JSON Ledger API v2 returns HTTP 400 for an unqualified "Module:Entity" template filter.
 // The package name is each DAR's own "name:" field.
 var flowTemplateByTail = map[string]string{
-	tailNttManager:          "#ntt:Wormhole.Ntt.Manager:NttManager",
-	tailLockedLedger:        "#ntt:Wormhole.Ntt.Ledger:LockedLedger",
-	tailDepositPreapproval:  "#ntt:Wormhole.Ntt.Deposit:DepositPreapproval",
-	tailNttGovernance:       "#ntt:Wormhole.Ntt.Governance:NttGovernance",
-	tailCoreState:           "#wormhole-core:Wormhole.Core.State:CoreState",
-	tailEmitter:             "#wormhole-core:Wormhole.Core.State:Emitter",
-	tailEmitterRegistry:     "#wormhole-core:Wormhole.Core.State:EmitterRegistry",
-	tailReplayRootRegistry:  "#wormhole-core:Wormhole.Core.State:ReplayRootRegistry",
-	tailReplayNode:          "#wormhole-core:Wormhole.Core.Replay:ReplayNode",
-	tailCoinFactory:         "#token-cip0056:Token.CIP0056.CoinFactory:CoinFactory",
-	tailCoin:                "#token-cip0056:Token.CIP0056.Coin:Coin",
-	tailTransferPreapproval: "#token-cip0056:Token.CIP0056.CoinTransfer:TransferPreapproval",
+	tailNttManager:                   "#ntt:Wormhole.Ntt.Manager:NttManager",
+	tailLockedLedger:                 "#ntt:Wormhole.Ntt.Ledger:LockedLedger",
+	tailDepositPreapproval:           "#ntt:Wormhole.Ntt.Deposit:DepositPreapproval",
+	tailNttGovernance:                "#ntt:Wormhole.Ntt.Governance:NttGovernance",
+	tailCoreState:                    "#wormhole-core:Wormhole.Core.State:CoreState",
+	tailEmitter:                      "#wormhole-core:Wormhole.Core.State:Emitter",
+	tailEmitterRegistry:              "#wormhole-core:Wormhole.Core.State:EmitterRegistry",
+	tailReplayRootRegistry:           "#wormhole-core:Wormhole.Core.State:ReplayRootRegistry",
+	tailGuardianGovernanceReplayNode: "#wormhole-core:Wormhole.Core.Replay:GuardianGovernanceReplayNode",
+	tailCoinFactory:                  "#token-cip0056:Token.CIP0056.CoinFactory:CoinFactory",
+	tailCoin:                         "#token-cip0056:Token.CIP0056.Coin:Coin",
+	tailTransferPreapproval:          "#token-cip0056:Token.CIP0056.CoinTransfer:TransferPreapproval",
 }
 
 // custodyPotHoldingTemplateByTail is each template a custody pot can have. The service reads a

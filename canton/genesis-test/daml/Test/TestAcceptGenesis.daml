@@ -23,7 +23,9 @@ import Wormhole.Core.Bytes
 import Wormhole.Core.Fees (emptyExtraArgs, feeToDecimal)
 import Wormhole.Core.Governance (coreModule)
 import Wormhole.Core.GuardianSet (GuardianSetMember (..), guardianAddressFromPublicKey)
-import Wormhole.Core.Replay (ConsumeDigest (..), ReplayNode (..), checkReplayNodeRecordsDigest, claimedRootDigest, claimedRootsNamespace, coreGovernanceReplayNamespace)
+import Wormhole.Core.Replay
+  ( ConsumeGuardianGovernanceDigest (..), GuardianGovernanceReplayNode (..), ReplayNode, checkGuardianGovernanceReplayNodeRecordsDigest
+  , claimedRootDigest, claimedRootsNamespace, coreGovernanceReplayNamespace, nttGovernanceReplayNamespacePrefix )
 import Wormhole.Core.Setup
   ( GenesisGuardian (..), GenesisGuardianSet (..), defaultGovernanceContract, mkInitialClaimedRootsNode
   , mkInitialCoreGovernanceReplayNode, mkInitialCoreState, mkInitialGovernanceReplayNode, solanaGovernanceChainId )
@@ -254,7 +256,7 @@ testAcceptGenesisCreatesEveryRoot = do
         , StakeholderCase "ReplayRootRegistry" (signatory replayRootRegistry) (observer replayRootRegistry) [gg]
         , StakeholderCase "NttGovernance" (signatory nttGovernance) (observer nttGovernance) [gg, parties.nttCustody]
         , StakeholderCase "CoinFactory" (signatory coinFactory) (observer coinFactory) [gg]
-        , StakeholderCase "claimed-roots ReplayNode" (signatory claimedRootsNode) (observer claimedRootsNode) [gg]
+        , StakeholderCase "claimed-roots GuardianGovernanceReplayNode" (signatory claimedRootsNode) (observer claimedRootsNode) [gg]
         ]
   forA_ cases \stakeholderCase -> do
     assertMsg (stakeholderCase.templateName <> ": signatories " <> show stakeholderCase.actualSignatories)
@@ -284,25 +286,26 @@ testAcceptGenesisCreatesEveryRoot = do
   coinFactory.admin === gg
   let nttGovernanceNamespace = nttGovernanceReplayNamespaceFor nttGovernance.rootIdentity
   claimedRootsNode === mkInitialClaimedRootsNode gg [nttGovernanceNamespace]
-  claimedRootsNode.consumer === gg
   claimedRootsNode.guardianGovernance === gg
   claimedRootsNode.namespace === claimedRootsNamespace
   hexTextOf claimedRootsNode.prefix === ""
   Set.size claimedRootsNode.consumed === 2
   forA_ [coreGovernanceReplayNamespace, nttGovernanceNamespace] \governanceNamespace ->
     assertMsg ("claimed-roots root records " <> governanceNamespace)
-      (checkReplayNodeRecordsDigest claimedRootsNode (claimedRootDigest gg governanceNamespace))
+      (checkGuardianGovernanceReplayNodeRecordsDigest claimedRootsNode (claimedRootDigest gg governanceNamespace))
   Some coreGovernanceReplayNode <- queryContractId gg (fromSome roots.coreGovernanceReplayNodeCid)
   coreGovernanceReplayNode === mkInitialCoreGovernanceReplayNode gg
   Some nttGovernanceReplayNode <- queryContractId gg (fromSome roots.nttGovernanceReplayNodeCid)
   nttGovernanceReplayNode === mkInitialGovernanceReplayNode gg nttGovernanceNamespace
-  forA_ [("core governance ReplayNode", coreGovernanceReplayNode), ("NTT governance ReplayNode", nttGovernanceReplayNode)]
+  forA_ [("core governance GuardianGovernanceReplayNode", coreGovernanceReplayNode), ("NTT governance GuardianGovernanceReplayNode", nttGovernanceReplayNode)]
     \(nodeName, governanceNode) -> do
       assertMsg (nodeName <> ": signatories") (sort (dedup (signatory governanceNode)) == [gg])
       assertMsg (nodeName <> ": observers") (null (observer governanceNode))
   coreState.genesisGuardianSetIndex === parameters.genesisGuardianSet.guardianSetIndex
   operatorReplayNodes <- query @ReplayNode parties.operator
   operatorReplayNodes === []
+  operatorGuardianGovernanceReplayNodes <- query @GuardianGovernanceReplayNode parties.operator
+  operatorGuardianGovernanceReplayNodes === []
 
   offerAfterAccept <- queryContractId parties.operator offerCid
   assertMsg "the offer is active after AcceptGenesis" (isNone offerAfterAccept)
@@ -512,11 +515,11 @@ fromSomeDisclosure reader offerCid = queryDisclosure reader offerCid >>= \case
 ----------------------------------------------------------------------
 
 -- | The one node of a governance trie of @gg@ that covers @digest@; @isTrieNamespace@ selects the trie.
-governanceTrieNodeCovering : Party -> (Text -> Bool) -> VaaDigest -> Script (ContractId ReplayNode)
+governanceTrieNodeCovering : Party -> (Text -> Bool) -> VaaDigest -> Script (ContractId GuardianGovernanceReplayNode)
 governanceTrieNodeCovering gg isTrieNamespace digest = do
-  nodes <- filter (\(_, node) -> node.consumer == gg && node.guardianGovernance == gg && isTrieNamespace node.namespace
+  nodes <- filter (\(_, node) -> node.guardianGovernance == gg && isTrieNamespace node.namespace
                      && hexTextOf node.prefix `T.isPrefixOf` hexTextOf digest)
-    <$> query @ReplayNode gg
+    <$> query @GuardianGovernanceReplayNode gg
   case nodes of
     [(nodeCid, _)] -> pure nodeCid
     found -> abort ("expected one covering governance trie node, found " <> show (length found))
@@ -529,7 +532,7 @@ relayCoreGovernance reader coreStateCid relayer encodedVAA = do
 
 -- | The node of the NTT governance trie for a registration on @roots@: the trie root of a first
 -- genesis while it is active, else the one covering node of an NTT governance trie of @gg@.
-nttGovernanceNodeForRegistration : Party -> GenesisRoots -> EncodedVaa -> Script (ContractId ReplayNode)
+nttGovernanceNodeForRegistration : Party -> GenesisRoots -> EncodedVaa -> Script (ContractId GuardianGovernanceReplayNode)
 nttGovernanceNodeForRegistration gg roots vaaBytes = do
   activeGenesisRootNode <- case roots.nttGovernanceReplayNodeCid of
     Some nodeCid -> fmap (const nodeCid) <$> queryContractId gg nodeCid
@@ -538,14 +541,13 @@ nttGovernanceNodeForRegistration gg roots vaaBytes = do
     Some nodeCid -> pure nodeCid
     None -> governanceTrieNodeCovering gg (nttGovernanceReplayNamespacePrefix `T.isPrefixOf`) (parseVAA vaaBytes).hash
 
--- | The claimed-roots nodes of @gg@: consumer and guardianGovernance @gg@, in
--- 'claimedRootsNamespace'.
-claimedRootsNodesOf : Party -> Script [(ContractId ReplayNode, ReplayNode)]
-claimedRootsNodesOf gg = filter (isClaimedRootsNodeOf gg . snd) <$> query @ReplayNode gg
+-- | The claimed-roots nodes of @gg@: guardianGovernance @gg@, in 'claimedRootsNamespace'.
+claimedRootsNodesOf : Party -> Script [(ContractId GuardianGovernanceReplayNode, GuardianGovernanceReplayNode)]
+claimedRootsNodesOf gg = filter (isClaimedRootsNodeOf gg . snd) <$> query @GuardianGovernanceReplayNode gg
 
-isClaimedRootsNodeOf : Party -> ReplayNode -> Bool
+isClaimedRootsNodeOf : Party -> GuardianGovernanceReplayNode -> Bool
 isClaimedRootsNodeOf gg node =
-  node.consumer == gg && node.guardianGovernance == gg && node.namespace == claimedRootsNamespace
+  node.guardianGovernance == gg && node.namespace == claimedRootsNamespace
 
 -- | The replay namespace of the next 'RegisterManagerByVaa' on @nttGovernanceCid@.
 registrationNamespaceOf : Party -> ContractId NttGovernance -> Party -> Int -> Script Text
@@ -555,7 +557,7 @@ registrationNamespaceOf gg nttGovernanceCid admin instrumentNonce = do
   pure (nttNamespaceFor instrumentId admin nttGovernance.nextId)
 
 -- | The claimed-roots nodes of @gg@ that cover the claim digest of @(gg, namespace)@.
-claimedRootsNodesCoveringPair : Party -> Text -> Script [(ContractId ReplayNode, ReplayNode)]
+claimedRootsNodesCoveringPair : Party -> Text -> Script [(ContractId GuardianGovernanceReplayNode, GuardianGovernanceReplayNode)]
 claimedRootsNodesCoveringPair gg namespace = do
   let digestHex = hexTextOf (claimedRootDigest gg namespace)
   filter (\(_, node) -> hexTextOf node.prefix `T.isPrefixOf` digestHex) <$> claimedRootsNodesOf gg
@@ -563,7 +565,7 @@ claimedRootsNodesCoveringPair gg namespace = do
 -- | The one claimed-roots node of @gg@ that covers the next registration on
 -- @roots@. For an archived root, any claimed-roots node of @gg@: the
 -- submission fails on the root first.
-claimedRootsNodeForRegistration : Party -> GenesisRoots -> Party -> Int -> Script (ContractId ReplayNode)
+claimedRootsNodeForRegistration : Party -> GenesisRoots -> Party -> Int -> Script (ContractId GuardianGovernanceReplayNode)
 claimedRootsNodeForRegistration gg roots admin instrumentNonce =
   queryContractId gg roots.nttGovernanceCid >>= \case
     None -> claimedRootsNodesOf gg >>= \case
@@ -575,7 +577,7 @@ claimedRootsNodeForRegistration gg roots admin instrumentNonce =
         [(nodeCid, _)] -> pure nodeCid
         coveringNodes -> abort ("expected one covering claimed-roots node, found " <> show (length coveringNodes))
 
-claimedRootsNodeOfFirstGenesis : GenesisRoots -> Script (ContractId ReplayNode)
+claimedRootsNodeOfFirstGenesis : GenesisRoots -> Script (ContractId GuardianGovernanceReplayNode)
 claimedRootsNodeOfFirstGenesis roots = case roots.claimedRootsNodeCid of
   Some claimedRootsNodeCid -> pure claimedRootsNodeCid
   None -> abort "a first genesis returned no claimed-roots node"
@@ -610,7 +612,7 @@ onboardingFeeAllocationOf gg coreStateCid payer fee = do
           meta = emptyMetadata
   pure (toInterfaceContractId @Allocation allocationCid, emptyExtraArgs)
 
--- | 'ClaimReplayRoot' of @(gg, namespace)@ by @gg@, with the covering claimed-roots node.
+-- | 'ClaimGuardianGovernanceReplayRoot' of @(gg, namespace)@ by @gg@, with the covering claimed-roots node.
 claimEarlierPairAsGuardianGovernance : Party -> GenesisRoots -> Text -> Script (Either SubmitError ())
 claimEarlierPairAsGuardianGovernance gg roots namespace =
   claimedRootsNodesCoveringPair gg namespace >>= \case
@@ -618,8 +620,7 @@ claimEarlierPairAsGuardianGovernance gg roots namespace =
       payer <- allocateParty "ClaimFeePayer"
       claimFeeAllocation <- onboardingFeeAllocationOf gg roots.coreStateCid payer minimumClaimFee
       discardResult $ trySubmit (actAs gg <> actAs payer) do
-        exerciseCmd roots.replayRootRegistryCid ClaimReplayRoot with
-          consumer = gg
+        exerciseCmd roots.replayRootRegistryCid ClaimGuardianGovernanceReplayRoot with
           namespace
           payer
           coreStateCid = roots.coreStateCid
@@ -634,13 +635,13 @@ registerManagerByVaaAttempt gg roots admin instrumentNonce vaaBytes = do
   registerManagerByVaaWithClaimedRootsNodeAttempt gg roots admin instrumentNonce claimedRootsNodeCid vaaBytes
 
 registerManagerByVaaWithClaimedRootsNodeAttempt
-  : Party -> GenesisRoots -> Party -> Int -> ContractId ReplayNode -> EncodedVaa -> Script (Either SubmitError (ContractId NttManager))
+  : Party -> GenesisRoots -> Party -> Int -> ContractId GuardianGovernanceReplayNode -> EncodedVaa -> Script (Either SubmitError (ContractId NttManager))
 registerManagerByVaaWithClaimedRootsNodeAttempt gg roots admin instrumentNonce claimedRootsNodeCid vaaBytes = do
   governanceReplayNodeCid <- nttGovernanceNodeForRegistration gg roots vaaBytes
   registerManagerByVaaWithNodesAttempt gg roots admin instrumentNonce claimedRootsNodeCid governanceReplayNodeCid vaaBytes
 
 registerManagerByVaaWithNodesAttempt
-  : Party -> GenesisRoots -> Party -> Int -> ContractId ReplayNode -> ContractId ReplayNode -> EncodedVaa
+  : Party -> GenesisRoots -> Party -> Int -> ContractId GuardianGovernanceReplayNode -> ContractId GuardianGovernanceReplayNode -> EncodedVaa
   -> Script (Either SubmitError (ContractId NttManager))
 registerManagerByVaaWithNodesAttempt gg roots admin instrumentNonce claimedRootsNodeCid governanceReplayNodeCid vaaBytes = do
   emitterFeeAllocation <- onboardingFeeAllocationOf gg roots.coreStateCid admin minimumRegistrationFee
@@ -790,7 +791,7 @@ testTwoFirstGenesesInOneTransactionMakeTwoClaimedRootsTrees = do
     >>= expectSuccess "first root registration"
   coveringNodes <- claimedRootsNodesCoveringPair gg firstNamespace
   length coveringNodes === 2
-  firstTreeCoveringNodeCid <- case filter (\(_, node) -> checkReplayNodeRecordsDigest node (claimedRootDigest gg firstNamespace)) coveringNodes of
+  firstTreeCoveringNodeCid <- case filter (\(_, node) -> checkGuardianGovernanceReplayNodeRecordsDigest node (claimedRootDigest gg firstNamespace)) coveringNodes of
     [(nodeCid, _)] -> pure nodeCid
     recordingNodes -> abort ("expected one node that records the pair, found " <> show (length recordingNodes))
   checkGovernanceCasesRejected
@@ -915,19 +916,19 @@ testReGenesisReplacesEarlierRoots = do
   reGenesisParameters.firstEmitterId === 1
   reGenesisParameters.firstNttManagerId === 1
   claimedRootsNodesBefore <- claimedRootsNodesOf gg
-  replayNodesBefore <- query @ReplayNode gg
+  replayNodesBefore <- query @GuardianGovernanceReplayNode gg
   newRoots <- offerGenesis history.parties reGenesisParameters >>= acceptGenesisRoots reGenesisParameters
   checkEarlierRootsActivity "after the re-genesis" False history
   newRoots.claimedRootsNodeCid === None
   newRoots.coreGovernanceReplayNodeCid === None
   newRoots.nttGovernanceReplayNodeCid === None
-  replayNodesAfter <- query @ReplayNode gg
+  replayNodesAfter <- query @GuardianGovernanceReplayNode gg
   sort (map fst replayNodesAfter) === sort (map fst replayNodesBefore)
   claimedRootsNodesAfter <- claimedRootsNodesOf gg
   claimedRootsNodesAfter === claimedRootsNodesBefore
   length claimedRootsNodesAfter === 1
   [(_, keptClaimedRootsNode)] <- claimedRootsNodesCoveringPair gg history.earlierManager.namespace
-  checkReplayNodeRecordsDigest keptClaimedRootsNode (claimedRootDigest gg history.earlierManager.namespace) === True
+  checkGuardianGovernanceReplayNodeRecordsDigest keptClaimedRootsNode (claimedRootDigest gg history.earlierManager.namespace) === True
   earlierPairClaim <- claimEarlierPairAsGuardianGovernance gg newRoots history.earlierManager.namespace
   checkRejection "claim of the earlier deployment pair after the re-genesis"
     (RejectedWithMessage "digest already consumed") earlierPairClaim
@@ -1020,7 +1021,7 @@ testReGenesisWithoutAFeeChangeCarriesNoMessageFeeGovernanceTimestamp = do
   newCoreState.messageFeeGovernanceTimestampSeconds === None
 
 -- | A first genesis records the claim pair of each governance trie, so no claim creates a
--- second root: the core namespace fails on the core reservation, the NTT namespace as claimed.
+-- second root: the core namespace fails as outside the NTT namespaces, the NTT namespace as claimed.
 testFirstGenesisRecordsTheGovernanceClaimPairs : Script ()
 testFirstGenesisRecordsTheGovernanceClaimPairs = do
   key <- generateGuardianKey
@@ -1033,12 +1034,12 @@ testFirstGenesisRecordsTheGovernanceClaimPairs = do
   claimedRootsNodeCid <- claimedRootsNodeOfFirstGenesis roots
   forA_ [coreGovernanceReplayNamespace, nttGovernanceNamespace] \governanceNamespace -> do
     directConsume <- discardResult $ trySubmit gg do
-      exerciseCmd claimedRootsNodeCid ConsumeDigest with digest = claimedRootDigest gg governanceNamespace
+      exerciseCmd claimedRootsNodeCid ConsumeGuardianGovernanceDigest with digest = claimedRootDigest gg governanceNamespace
     checkRejection ("direct consume of the " <> governanceNamespace <> " pair") (RejectedWithMessage "digest already consumed") directConsume
   claimEarlierPairAsGuardianGovernance gg roots nttGovernanceNamespace
     >>= checkRejection "claim of the NTT governance namespace" (RejectedWithMessage "digest already consumed")
   claimEarlierPairAsGuardianGovernance gg roots coreGovernanceReplayNamespace
-    >>= checkRejection "claim of the core governance namespace" (RejectedWithMessage "replay namespace is reserved for the core")
+    >>= checkRejection "claim of the core governance namespace" (RejectedWithMessage "replay namespace is not an NTT guardianGovernance trie")
 
 -- | A guardian set upgraded on the earlier roots. Set 1 holds @nextKey@,
 -- attached when @attachNextKey@ is true.
