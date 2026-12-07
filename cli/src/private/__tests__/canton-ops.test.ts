@@ -1,6 +1,9 @@
 // `ntt private` Canton send and redeem on the Canton NTT SDK, over the recorded sandbox run: the
 // flow service and the participant are a fake network that answers with the recorded responses.
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
 import { AbiCoder, keccak256 } from "ethers";
 
 import {
@@ -10,7 +13,13 @@ import {
   cantonSend,
   parseCantonPreapprovalFlag,
   type CantonClients,
+  type CantonSendAttempt,
 } from "../canton-ops.js";
+import {
+  CantonSendJournal,
+  parseCantonSendCommandId,
+  type CantonSendJournalEntry,
+} from "../canton-send-journal.js";
 import { CantonLedgerClient } from "@wormhole-foundation/sdk-canton";
 import {
   redeemCommandId,
@@ -140,6 +149,15 @@ const USER = parseCantonPartyId(SETUP.user);
 const OTHER = parseCantonPartyId(SETUP.other);
 const ETH_RECIPIENT = parseHex32(`${"00".repeat(31)}aa`);
 const SUBMIT = "/v2/commands/submit-and-wait-for-transaction";
+const COMPLETIONS = "/v2/commands/completions";
+const LATEST_PRUNED_OFFSETS = "/v2/state/latest-pruned-offsets";
+const TEST_USER_ID = "ntt-cli-test";
+
+const journalDirectories: string[] = [];
+afterEach(() => {
+  for (const directory of journalDirectories.splice(0))
+    rmSync(directory, { recursive: true, force: true });
+});
 
 function registryWith(edit: (json: any) => void = () => {}) {
   const json = sandboxRegistryJson();
@@ -166,6 +184,8 @@ function setup(options: {
     [SANDBOX.release.flowUrl]: [{ json: SANDBOX.release.flow }],
     "/v2/state/ledger-end": [{ json: { offset: 100 } }],
     "/v2/state/active-contracts": [{ json: recorded.holdings }],
+    [LATEST_PRUNED_OFFSETS]: [{ json: { participantPrunedUpToInclusive: 0 } }],
+    [COMPLETIONS]: [{ json: [] }],
     [SUBMIT]: [{ json: { transaction: recorded.transaction } }],
     ...options.routes,
   });
@@ -177,14 +197,45 @@ function setup(options: {
     partyId: options.partyId ?? USER,
     fetch: network.fetchFunction,
     rebuildDelayMs: 0,
+    userId: TEST_USER_ID,
   };
+  const journalDirectory = mkdtempSync(
+    path.join(tmpdir(), "canton-send-journal-")
+  );
+  journalDirectories.push(journalDirectory);
+  const journal = new CantonSendJournal(journalDirectory);
   const submits = () =>
     network.requests.filter((request) => request.url.pathname === SUBMIT);
   const flowRequests = () =>
     network.requests.filter((request) =>
       request.url.pathname.startsWith("/v1/flows/")
     );
-  return { registry, deployment, clients, network, submits, flowRequests };
+  const completionRequests = () =>
+    network.requests.filter((request) => request.url.pathname === COMPLETIONS);
+  return {
+    registry,
+    deployment,
+    clients,
+    network,
+    journal,
+    submits,
+    flowRequests,
+    completionRequests,
+  };
+}
+
+const FIRST_SUBMISSION: CantonSendAttempt = { kind: "first-submission" };
+const JOURNALED_RETRY: CantonSendAttempt = {
+  kind: "retry",
+  allowUnjournaledRetry: false,
+};
+
+function sendOptions(
+  context: ReturnType<typeof setup>,
+  attempt: CantonSendAttempt = FIRST_SUBMISSION,
+  dryRun = false
+) {
+  return { dryRun, attempt, journal: context.journal };
 }
 
 function sendInput(
@@ -296,7 +347,7 @@ describe("destination manager", () => {
           ...sendInput(context),
           destinationManager: parseHex32("ab".repeat(32)),
         },
-        { dryRun: false }
+        sendOptions(context)
       )
     ).rejects.toThrow(/not the selected destination manager abab/);
     expect(context.submits()).toHaveLength(0);
@@ -306,9 +357,11 @@ describe("destination manager", () => {
 describe("cantonSend", () => {
   test("body: actAs == [user], no readAs, disclosures in flow order, holding of the instrument, the CLI's command id", async () => {
     const context = setup({ deployment: "sbxburn" });
-    const result = await cantonSend(context.clients, sendInput(context), {
-      dryRun: false,
-    });
+    const result = await cantonSend(
+      context.clients,
+      sendInput(context),
+      sendOptions(context)
+    );
     const submits = context.submits();
     expect(submits).toHaveLength(1);
     const commands = submits[0]!.body.commands;
@@ -374,9 +427,11 @@ describe("cantonSend", () => {
 
   test("locking: the custodian's TransferPreapproval goes into extraArgs (the CoinFactory lock needs it)", async () => {
     const context = setup({ deployment: "sbxlock" });
-    await cantonSend(context.clients, sendInput(context, 15_000_000_000n), {
-      dryRun: false,
-    });
+    await cantonSend(
+      context.clients,
+      sendInput(context, 15_000_000_000n),
+      sendOptions(context)
+    );
     const argument = exerciseOf(context.submits()[0]!).choiceArgument;
     const preapproval = SANDBOX.lockTransfer.flow.disclosures.find(
       (disclosure: any) => disclosure.role === "custodian TransferPreapproval"
@@ -403,7 +458,7 @@ describe("cantonSend", () => {
         routes: { [SANDBOX.burnTransfer.flowUrl]: [{ json: flow }] },
       });
       await expect(
-        cantonSend(context.clients, sendInput(context), { dryRun: false })
+        cantonSend(context.clients, sendInput(context), sendOptions(context))
       ).rejects.toThrow(
         new RegExp(`${absentRole}.*nothing has been submitted`)
       );
@@ -421,9 +476,11 @@ describe("cantonSend", () => {
       routes: { [SANDBOX.lockTransfer.flowUrl]: [{ json: flow }] },
     });
     await expect(
-      cantonSend(context.clients, sendInput(context, 15_000_000_000n), {
-        dryRun: false,
-      })
+      cantonSend(
+        context.clients,
+        sendInput(context, 15_000_000_000n),
+        sendOptions(context)
+      )
     ).rejects.toThrow(/LockedLedger/);
     expect(context.submits()).toHaveLength(0);
   });
@@ -438,7 +495,7 @@ describe("cantonSend", () => {
       routes: { [SANDBOX.burnTransfer.flowUrl]: [{ json: flow }] },
     });
     await expect(
-      cantonSend(context.clients, sendInput(context), { dryRun: false })
+      cantonSend(context.clients, sendInput(context), sendOptions(context))
     ).rejects.toThrow(/cannot supply: transceiver Emitter/);
     expect(context.submits()).toHaveLength(0);
   });
@@ -454,7 +511,7 @@ describe("cantonSend", () => {
       routes: { "/v1/managers": [{ json: managers }] },
     });
     await expect(
-      cantonSend(context.clients, sendInput(context), { dryRun: false })
+      cantonSend(context.clients, sendInput(context), sendOptions(context))
     ).rejects.toThrow(/NttManager contract id of the flow differs/);
     expect(context.submits()).toHaveLength(0);
   });
@@ -509,7 +566,7 @@ describe("cantonSend", () => {
     async (_field, edit, expected) => {
       const context = setup({ deployment: "sbxburn", registry: edit });
       await expect(
-        cantonSend(context.clients, sendInput(context), { dryRun: false })
+        cantonSend(context.clients, sendInput(context), sendOptions(context))
       ).rejects.toThrow(expected);
       expect(context.submits()).toHaveLength(0);
     }
@@ -518,9 +575,11 @@ describe("cantonSend", () => {
   test("dust the peer cannot represent: 0 submits, the sendable amount named", async () => {
     const context = setup({ deployment: "sbxlock" });
     await expect(
-      cantonSend(context.clients, sendInput(context, 12_345_678_901n), {
-        dryRun: false,
-      })
+      cantonSend(
+        context.clients,
+        sendInput(context, 12_345_678_901n),
+        sendOptions(context)
+      )
     ).rejects.toThrow(/send 12345678900 instead/);
     expect(context.submits()).toHaveLength(0);
   });
@@ -528,7 +587,11 @@ describe("cantonSend", () => {
   test("dry run: built, 0 submits, the command id printed", async () => {
     const context = setup({ deployment: "sbxburn" });
     expect(
-      await cantonSend(context.clients, sendInput(context), { dryRun: true })
+      await cantonSend(
+        context.clients,
+        sendInput(context),
+        sendOptions(context, FIRST_SUBMISSION, true)
+      )
     ).toBeUndefined();
     expect(context.submits()).toHaveLength(0);
     expect(logs).toEqual([
@@ -552,14 +615,19 @@ describe("cantonSend result handling", () => {
         [SUBMIT]: [{ error: new Error("POST timed out after 120000 ms") }],
       },
     });
-    const error = await cantonSend(context.clients, sendInput(context), {
-      dryRun: false,
-    }).catch((err: Error) => err);
+    const error = await cantonSend(
+      context.clients,
+      sendInput(context),
+      sendOptions(context)
+    ).catch((err: Error) => err);
     expect(error).toBeInstanceOf(Error);
     const { message } = error as Error;
     expect(message).toContain("result unknown");
     expect(message).toContain("--transfer-nonce 7");
     expect(message).toContain(context.submits()[0]!.body.commands.commandId);
+    // The participant deduplicates only inside its deduplication period; the advice names no such guarantee.
+    expect(message).not.toMatch(/deduplicated|rejects a duplicate/);
+    expect(message).toContain(context.journal.entryPath(sendCommandId()));
   });
 
   test("token provider failure at the submit: not submitted, not result unknown", async () => {
@@ -571,7 +639,11 @@ describe("cantonSend result handling", () => {
       fetch: counting.network.fetchFunction,
       tokenProvider: async () => `token-${++tokenRequests}`,
     });
-    await cantonSend(counting.clients, sendInput(counting), { dryRun: false });
+    await cantonSend(
+      counting.clients,
+      sendInput(counting),
+      sendOptions(counting)
+    );
     expect(tokenRequests).toBeGreaterThan(1);
 
     const context = setup({ deployment: "sbxburn" });
@@ -585,9 +657,11 @@ describe("cantonSend result handling", () => {
         return "token";
       },
     });
-    const error = await cantonSend(context.clients, sendInput(context), {
-      dryRun: false,
-    }).catch((err: Error) => err);
+    const error = await cantonSend(
+      context.clients,
+      sendInput(context),
+      sendOptions(context)
+    ).catch((err: Error) => err);
     const { message } = error as Error;
     expect(message).toMatch(
       /^Canton command ntt-private-send-[0-9a-f]{64} was not submitted \(POST .* was not sent: the token provider failed \(token endpoint answered HTTP 500\)\)\. Run the same send with --transfer-nonce 7/
@@ -603,9 +677,11 @@ describe("cantonSend result handling", () => {
         [SUBMIT]: [{ status: 400, json: JSON.parse(SANDBOX.mintReplayError) }],
       },
     });
-    const error = await cantonSend(context.clients, sendInput(context), {
-      dryRun: false,
-    }).catch((err: Error) => err);
+    const error = await cantonSend(
+      context.clients,
+      sendInput(context),
+      sendOptions(context)
+    ).catch((err: Error) => err);
     expect((error as Error).message).toMatch(
       /^Canton submit of command ntt-private-send-[0-9a-f]{64} was rejected \(.*DAML_FAILURE.*\)\. Run the same send with --transfer-nonce 7/
     );
@@ -628,9 +704,11 @@ describe("cantonSend result handling", () => {
         deployment: "sbxburn",
         routes: { [SUBMIT]: [{ status, json }] },
       });
-      const error = await cantonSend(context.clients, sendInput(context), {
-        dryRun: false,
-      }).catch((err: Error) => err);
+      const error = await cantonSend(
+        context.clients,
+        sendInput(context),
+        sendOptions(context)
+      ).catch((err: Error) => err);
       const { message } = error as Error;
       expect(message).toContain("result unknown");
       expect(message).not.toContain("was rejected");
@@ -646,7 +724,7 @@ describe("cantonSend result handling", () => {
       cantonSend(
         context.clients,
         { ...sendInput(context), tokenDecimals: 10 },
-        { dryRun: false }
+        sendOptions(context)
       )
     ).rejects.toThrow(
       /the NttManager has tokenDecimals 8, the amount was scaled with 10/
@@ -663,9 +741,11 @@ describe("cantonSend result handling", () => {
       deployment: "sbxburn",
       routes: { [SUBMIT]: [{ json: { transaction } }] },
     });
-    const result = await cantonSend(context.clients, sendInput(context), {
-      dryRun: false,
-    });
+    const result = await cantonSend(
+      context.clients,
+      sendInput(context),
+      sendOptions(context)
+    );
     expect(result?.commandId).toMatch(/^ntt-private-send-/);
     expect(result?.sequence).toBeUndefined();
     expect(logs.join("\n")).toContain("the sequence is not readable");
@@ -889,7 +969,7 @@ describe("named preapprovals (flow service list floods)", () => {
           true
         ),
       },
-      { dryRun: true }
+      sendOptions(context, FIRST_SUBMISSION, true)
     );
     const transferRequests = context
       .flowRequests()
@@ -942,5 +1022,500 @@ describe("named preapprovals (flow service list floods)", () => {
     expect<string | undefined>(
       parseCantonPreapprovalFlag(raw, "--recipient-preapproval", applies)
     ).toBe(expected);
+  });
+});
+
+/** The command id of sendInput: nonce 7 to the Ethereum recipient on the burning deployment */
+function sendCommandId() {
+  return parseCantonSendCommandId(
+    oldTransferCommandId({
+      user: USER,
+      manager: SETUP.burning.managerAddress,
+      rawAmount: 100_000_000n,
+      recipientChainId: 2,
+      recipient: ETH_RECIPIENT,
+      transferNonce: 7,
+    })
+  );
+}
+
+const BURN_HOLDING_CID: string = (
+  SANDBOX.burnTransfer.envelope.commands[0] as any
+).ExerciseCommand.choiceArgument.inputHoldingCids[0];
+
+function journalEntry(
+  edit: Partial<CantonSendJournalEntry> = {}
+): CantonSendJournalEntry {
+  return {
+    version: 1,
+    commandId: sendCommandId(),
+    transferNonce: parseTransferNonceU32(7),
+    userId: TEST_USER_ID,
+    partyId: USER,
+    participantUrl: `${JSON_API_URL}/`,
+    inputHoldingCids: [BURN_HOLDING_CID],
+    ledgerEndBeforeSubmit: 90,
+    createdAt: "2026-12-08T00:00:00.000Z",
+    committedUpdateId: null,
+    ...edit,
+  };
+}
+
+function completionOf(fields: {
+  commandId: string;
+  offset: number;
+  statusCode: number;
+  updateId?: string;
+}) {
+  return {
+    completionResponse: {
+      Completion: {
+        value: {
+          commandId: fields.commandId,
+          status: { code: fields.statusCode, message: "", details: [] },
+          ...(fields.updateId !== undefined
+            ? { updateId: fields.updateId }
+            : {}),
+          userId: TEST_USER_ID,
+          actAs: [USER],
+          submissionId: "submission",
+          offset: fields.offset,
+          synchronizerTime: {
+            synchronizerId: "synchronizer-1",
+            recordTime: "2026-12-08T00:00:00Z",
+          },
+        },
+      },
+    },
+  };
+}
+
+/** A full page of completions of other commands, offsets firstOffset .. firstOffset + 99 */
+function unrelatedCompletionsPage(firstOffset: number) {
+  return Array.from({ length: 100 }, (_, index) =>
+    completionOf({
+      commandId: `other-command-${firstOffset + index}`,
+      offset: firstOffset + index,
+      statusCode: 0,
+      updateId: `other-update-${firstOffset + index}`,
+    })
+  );
+}
+
+function duplicateRejectionBody(edit: (context: any) => void) {
+  const body = JSON.parse(SANDBOX.mintDuplicateError);
+  body.context.changeId = `ChangeId(${TEST_USER_ID},${sendCommandId()},Set(${USER}))`;
+  edit(body.context);
+  return body;
+}
+
+describe("cantonSend retry safety (F-39, F-37)", () => {
+  test("an accepted duplicate of this command is already submitted: original result reported, journal marked, never a new nonce", async () => {
+    const context = setup({
+      deployment: "sbxburn",
+      routes: {
+        [SUBMIT]: [{ status: 409, json: duplicateRejectionBody(() => {}) }],
+        "/v2/state/ledger-end": [{ json: { offset: 2_000 } }],
+        [COMPLETIONS]: [
+          {
+            json: [
+              completionOf({
+                commandId: sendCommandId(),
+                offset: 1176,
+                statusCode: 0,
+                updateId: "original-update",
+              }),
+            ],
+          },
+          { json: [] },
+        ],
+      },
+    });
+    const error = (await cantonSend(
+      context.clients,
+      sendInput(context),
+      sendOptions(context)
+    ).catch((err: Error) => err)) as Error;
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toContain(
+      `Canton command ${sendCommandId()} was already accepted by the participant`
+    );
+    expect(error.message).toContain("completion offset 1176");
+    expect(error.message).toContain("update original-update");
+    expect(error.message).not.toMatch(/rejected|result unknown|new nonce/);
+    expect(context.completionRequests()[0]!.body.beginExclusive).toBe(1175);
+    expect(context.journal.readEntry(sendCommandId())!.committedUpdateId).toBe(
+      "original-update"
+    );
+  });
+
+  test.each([
+    [
+      "SUBMISSION_ALREADY_IN_FLIGHT",
+      {
+        code: "SUBMISSION_ALREADY_IN_FLIGHT",
+        cause: "The submission is already in flight",
+        context: {},
+      },
+    ],
+    [
+      "DUPLICATE_COMMAND without accepted true",
+      duplicateRejectionBody((context) => {
+        context.accepted = "false";
+      }),
+    ],
+    [
+      "DUPLICATE_COMMAND of another command id",
+      duplicateRejectionBody((context) => {
+        context.changeId = `ChangeId(${TEST_USER_ID},ntt-private-send-${"cd".repeat(32)},Set(${USER}))`;
+      }),
+    ],
+  ])("HTTP 409 %s: result unknown, not rejected", async (_caseName, body) => {
+    const context = setup({
+      deployment: "sbxburn",
+      routes: { [SUBMIT]: [{ status: 409, json: body }] },
+    });
+    const error = (await cantonSend(
+      context.clients,
+      sendInput(context),
+      sendOptions(context)
+    ).catch((err: Error) => err)) as Error;
+    expect(error.message).toContain("result unknown");
+    expect(error.message).not.toContain("was rejected");
+    expect(error.message).toContain("--transfer-nonce 7");
+  });
+
+  test("the journal entry is written before the submit, then marked committed", async () => {
+    const context = setup({ deployment: "sbxburn" });
+    const fakeFetch = context.network.fetchFunction;
+    let journalAtSubmit: CantonSendJournalEntry | undefined;
+    const observingFetch = async (url: string, init: RequestInit) => {
+      if (new URL(url).pathname === SUBMIT)
+        journalAtSubmit = context.journal.readEntry(sendCommandId());
+      return fakeFetch(url, init);
+    };
+    context.clients.ledger = new CantonLedgerClient({
+      baseUrl: JSON_API_URL,
+      fetch: observingFetch,
+    });
+    await cantonSend(context.clients, sendInput(context), sendOptions(context));
+    expect(journalAtSubmit).toEqual({
+      ...journalEntry({ ledgerEndBeforeSubmit: 100 }),
+      createdAt: expect.any(String),
+    });
+    expect(context.journal.readEntry(sendCommandId())!.committedUpdateId).toBe(
+      SANDBOX.burnTransfer.transaction.updateId
+    );
+    expect(logs.join("\n")).toContain(
+      `journal ${context.journal.entryPath(sendCommandId())}, ledger end 100`
+    );
+  });
+
+  test("a first submission whose journal entry exists is refused", async () => {
+    const context = setup({ deployment: "sbxburn" });
+    context.journal.createEntry(journalEntry());
+    await expect(
+      cantonSend(context.clients, sendInput(context), sendOptions(context))
+    ).rejects.toThrow(/already has a journal entry/);
+    expect(context.submits()).toHaveLength(0);
+  });
+
+  test("a dry run writes no journal entry", async () => {
+    const context = setup({ deployment: "sbxburn" });
+    await cantonSend(
+      context.clients,
+      sendInput(context),
+      sendOptions(context, FIRST_SUBMISSION, true)
+    );
+    expect(context.journal.readEntry(sendCommandId())).toBeUndefined();
+  });
+
+  test("a retry rebuilds with the journal's pinned holdings and the same command id", async () => {
+    const context = setup({
+      deployment: "sbxburn",
+      routes: {
+        [COMPLETIONS]: [
+          {
+            json: [
+              completionOf({
+                commandId: sendCommandId(),
+                offset: 95,
+                statusCode: 10,
+              }),
+            ],
+          },
+          { json: [] },
+        ],
+      },
+    });
+    context.journal.createEntry(journalEntry());
+    await cantonSend(
+      context.clients,
+      sendInput(context),
+      sendOptions(context, JOURNALED_RETRY)
+    );
+    const submits = context.submits();
+    expect(submits).toHaveLength(1);
+    expect(submits[0]!.body.commands.commandId).toBe(sendCommandId());
+    expect(exerciseOf(submits[0]!).choiceArgument.inputHoldingCids).toEqual([
+      BURN_HOLDING_CID,
+    ]);
+    const completionRequest = context.completionRequests()[0]!;
+    expect(completionRequest.body).toEqual({
+      userId: TEST_USER_ID,
+      parties: [USER],
+      beginExclusive: 90,
+    });
+    expect(completionRequest.url.searchParams.get("limit")).toBe("100");
+  });
+
+  test("a retry after a commit fails on the pinned holdings, which the commit archived", async () => {
+    const replacement = copy((SANDBOX.burnTransfer.holdings as any[])[1]);
+    replacement.contractEntry.JsActiveContract.createdEvent.contractId = `00${"ef".repeat(33)}`;
+    const context = setup({
+      deployment: "sbxburn",
+      routes: {
+        "/v2/state/active-contracts": [{ json: [replacement] }],
+      },
+    });
+    context.journal.createEntry(journalEntry());
+    await expect(
+      cantonSend(
+        context.clients,
+        sendInput(context),
+        sendOptions(context, JOURNALED_RETRY)
+      )
+    ).rejects.toThrow(/pinned input holding \S+ is not an active holding/);
+    expect(context.submits()).toHaveLength(0);
+  });
+
+  test.each([
+    [
+      "a successful completion on the second page",
+      [
+        unrelatedCompletionsPage(91),
+        [
+          completionOf({
+            commandId: "ntt-private-send-ours",
+            offset: 191,
+            statusCode: 0,
+            updateId: "unused",
+          }),
+          completionOf({
+            commandId: "OURS",
+            offset: 192,
+            statusCode: 0,
+            updateId: "first-update",
+          }),
+        ],
+        [],
+      ],
+    ],
+    [
+      "a failed, then a successful completion of this command id",
+      [
+        [
+          completionOf({ commandId: "OURS", offset: 91, statusCode: 10 }),
+          completionOf({
+            commandId: "OURS",
+            offset: 92,
+            statusCode: 0,
+            updateId: "first-update",
+          }),
+        ],
+        [],
+      ],
+    ],
+  ])(
+    "a retry finds %s: already committed, nothing submitted",
+    async (_caseName, pages) => {
+      const resolved = (pages as any[][]).map((page) =>
+        page.map((element) => {
+          const value = element.completionResponse.Completion.value;
+          if (value.commandId === "OURS") value.commandId = sendCommandId();
+          return element;
+        })
+      );
+      const context = setup({
+        deployment: "sbxburn",
+        routes: {
+          "/v2/state/ledger-end": [{ json: { offset: 10_000 } }],
+          [COMPLETIONS]: resolved.map((page) => ({ json: page })),
+        },
+      });
+      context.journal.createEntry(journalEntry());
+      await expect(
+        cantonSend(
+          context.clients,
+          sendInput(context),
+          sendOptions(context, JOURNALED_RETRY)
+        )
+      ).rejects.toThrow(
+        new RegExp(
+          `Canton command ${sendCommandId()} committed earlier \\(update first-update`
+        )
+      );
+      expect(context.submits()).toHaveLength(0);
+      expect(
+        context.journal.readEntry(sendCommandId())!.committedUpdateId
+      ).toBe("first-update");
+    }
+  );
+
+  test("paging: each page starts after the last offset of the one before", async () => {
+    const context = setup({
+      deployment: "sbxburn",
+      routes: {
+        "/v2/state/ledger-end": [{ json: { offset: 10_000 } }],
+        [COMPLETIONS]: [
+          { json: unrelatedCompletionsPage(91) },
+          { json: unrelatedCompletionsPage(191) },
+          { json: [] },
+        ],
+      },
+    });
+    context.journal.createEntry(journalEntry());
+    await cantonSend(
+      context.clients,
+      sendInput(context),
+      sendOptions(context, JOURNALED_RETRY)
+    );
+    expect(
+      context.completionRequests().map((request) => request.body.beginExclusive)
+    ).toEqual([90, 190, 290]);
+    expect(context.submits()).toHaveLength(1);
+  });
+
+  test("truncated completions (50 full pages short of the ledger end) refuse the retry", async () => {
+    const pages = Array.from({ length: 51 }, (_, index) => ({
+      json: unrelatedCompletionsPage(91 + index * 100),
+    }));
+    const context = setup({
+      deployment: "sbxburn",
+      routes: {
+        "/v2/state/ledger-end": [{ json: { offset: 1_000_000 } }],
+        [COMPLETIONS]: pages,
+      },
+    });
+    context.journal.createEntry(journalEntry());
+    await expect(
+      cantonSend(
+        context.clients,
+        sendInput(context),
+        sendOptions(context, JOURNALED_RETRY)
+      )
+    ).rejects.toThrow(/more than 50 pages of completions/);
+    expect(context.completionRequests()).toHaveLength(50);
+    expect(context.submits()).toHaveLength(0);
+  });
+
+  test.each([
+    [
+      "a pruned journal offset",
+      {
+        [LATEST_PRUNED_OFFSETS]: [
+          { json: { participantPrunedUpToInclusive: 95 } },
+        ],
+      },
+      /pruned up to offset 95/,
+    ],
+    [
+      "a ledger end before the journal's",
+      { "/v2/state/ledger-end": [{ json: { offset: 80 } }] },
+      /ledger end 80 is before the journal's 90/,
+    ],
+    [
+      "a completion page that does not move past its start",
+      {
+        [COMPLETIONS]: [
+          {
+            json: [
+              completionOf({
+                commandId: "x",
+                offset: 90,
+                statusCode: 0,
+                updateId: "u",
+              }),
+            ],
+          },
+        ],
+      },
+      /completion offset 90 is not after 90/,
+    ],
+  ])("%s refuses the retry", async (_caseName, routes, expected) => {
+    const context = setup({ deployment: "sbxburn", routes });
+    context.journal.createEntry(journalEntry());
+    await expect(
+      cantonSend(
+        context.clients,
+        sendInput(context),
+        sendOptions(context, JOURNALED_RETRY)
+      )
+    ).rejects.toThrow(expected);
+    expect(context.submits()).toHaveLength(0);
+  });
+
+  test.each([
+    ["another user id", { userId: "someone-else" }, /user id someone-else/],
+    [
+      "another participant",
+      { participantUrl: "https://other.example.test/" },
+      /participant https:\/\/other\.example\.test\//,
+    ],
+    [
+      "a committed entry",
+      { committedUpdateId: "first-update" },
+      /committed earlier \(update first-update/,
+    ],
+  ] as const)(
+    "a journal entry with %s refuses the retry before any ledger read",
+    async (_caseName, edit, expected) => {
+      const context = setup({ deployment: "sbxburn" });
+      context.journal.createEntry(journalEntry(edit));
+      await expect(
+        cantonSend(
+          context.clients,
+          sendInput(context),
+          sendOptions(context, JOURNALED_RETRY)
+        )
+      ).rejects.toThrow(expected);
+      expect(context.submits()).toHaveLength(0);
+      expect(context.completionRequests()).toHaveLength(0);
+    }
+  );
+
+  test("an explicit nonce without a journal entry is refused", async () => {
+    const context = setup({ deployment: "sbxburn" });
+    await expect(
+      cantonSend(
+        context.clients,
+        sendInput(context),
+        sendOptions(context, JOURNALED_RETRY)
+      )
+    ).rejects.toThrow(
+      /no journal entry for command ntt-private-send-[0-9a-f]{64} .*--force-unjournaled-retry/
+    );
+    expect(context.submits()).toHaveLength(0);
+  });
+
+  test("--force-unjournaled-retry: submits with fresh holdings and journals them first", async () => {
+    const context = setup({ deployment: "sbxburn" });
+    await cantonSend(
+      context.clients,
+      sendInput(context),
+      sendOptions(context, { kind: "retry", allowUnjournaledRetry: true })
+    );
+    expect(context.submits()).toHaveLength(1);
+    const entry = context.journal.readEntry(sendCommandId())!;
+    expect(entry.inputHoldingCids).toEqual([BURN_HOLDING_CID]);
+    expect(entry.committedUpdateId).toBe(
+      SANDBOX.burnTransfer.transaction.updateId
+    );
+    expect(logs.join("\n")).toContain("no journal entry");
+    expect(
+      JSON.parse(
+        readFileSync(context.journal.entryPath(sendCommandId()), "utf8")
+      ).commandId
+    ).toBe(sendCommandId());
   });
 });

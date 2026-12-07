@@ -194,6 +194,12 @@ export interface CantonNttTransferOptions extends Ntt.TransferOptions {
    * so a flood of other preapprovals cannot stop the transfer flow.
    */
   custodianPreapprovalContractId?: string;
+  /**
+   * Input holdings to spend instead of a fresh selection: 1 to INPUT_HOLDINGS_MAX active, unlocked holdings of
+   * the sender in the manager's instrument that together cover the amount. A retry pins the first submission's
+   * holdings, so it fails when the first command committed and archived them.
+   */
+  inputHoldingCids?: readonly string[];
 }
 
 /** Canton options of a redeem */

@@ -784,6 +784,202 @@ describe("transfer", () => {
   });
 });
 
+describe("transfer with pinned input holdings", () => {
+  type HoldingEntry = {
+    contractEntry: {
+      JsActiveContract: {
+        createdEvent: {
+          contractId: string;
+          interfaceViews: Array<{
+            viewValue: {
+              owner: string;
+              amount: string;
+              lock: unknown;
+              instrumentId: { admin: string; id: string };
+            };
+          }>;
+        };
+      };
+    };
+  };
+  const recorded = SANDBOX.burnTransfer.holdings as unknown as HoldingEntry[];
+  const contractIdOf = (entry: HoldingEntry) =>
+    entry.contractEntry.JsActiveContract.createdEvent.contractId;
+  const viewOf = (entry: HoldingEntry) =>
+    entry.contractEntry.JsActiveContract.createdEvent.interfaceViews[0]!
+      .viewValue;
+  const burnHolding = recorded.find(
+    (entry) => viewOf(entry).instrumentId.id !== "sdk-lock-s6"
+  )!;
+  const otherInstrumentHolding = recorded.find(
+    (entry) => viewOf(entry).instrumentId.id === "sdk-lock-s6"
+  )!;
+  const BURN_HOLDING_CID = contractIdOf(burnHolding);
+  const UNKNOWN_HOLDING_CID = `00${"ab".repeat(33)}`;
+
+  function holdingWith(
+    edit: (view: ReturnType<typeof viewOf>) => void,
+    contractId = contractIdOf(burnHolding)
+  ): HoldingEntry {
+    const entry = copy(burnHolding);
+    entry.contractEntry.JsActiveContract.createdEvent.contractId = contractId;
+    edit(viewOf(entry));
+    return entry;
+  }
+
+  async function transferPinned(
+    holdings: unknown,
+    inputHoldingCids: readonly string[],
+    rawAmount = 100_000_000n
+  ) {
+    const ledger = holdingsLedger(holdings);
+    const built = collect(
+      nttOf("burning", { ledgerFetch: ledger.fetchFunction }).transfer(
+        USER,
+        rawAmount,
+        ETHEREUM_RECIPIENT,
+        {
+          queue: false,
+          recipientManager: ETHEREUM_PEER_MANAGER,
+          nonce: 7,
+          inputHoldingCids,
+        }
+      )
+    );
+    return { built, ledger };
+  }
+
+  function inputHoldingCidsOf(envelope: CantonCommandEnvelope): unknown {
+    return (
+      envelope.commands[0] as {
+        ExerciseCommand: { choiceArgument: Record<string, unknown> };
+      }
+    ).ExerciseCommand.choiceArgument["inputHoldingCids"];
+  }
+
+  it("spends exactly the pinned holdings, in the pinned order, with the unpinned command id", async () => {
+    const second = holdingWith(() => {}, `00${"cd".repeat(33)}`);
+    const { built } = await transferPinned(
+      [...recorded, second],
+      [contractIdOf(second), BURN_HOLDING_CID]
+    );
+    const [tx] = await built;
+    expect(inputHoldingCidsOf(tx!.transaction)).toEqual([
+      contractIdOf(second),
+      BURN_HOLDING_CID,
+    ]);
+    const { built: unpinned } = await transferPinned(recorded, [
+      BURN_HOLDING_CID,
+    ]);
+    expect((await unpinned)[0]!.transaction.commandId).toBe(
+      tx!.transaction.commandId
+    );
+  });
+
+  it("a rebuild keeps the pinned holdings, though a fresh selection would take a larger one", async () => {
+    const larger = holdingWith(
+      (view) => {
+        view.amount = "5.0000000000";
+      },
+      `00${"cd".repeat(33)}`
+    );
+    const { built } = await transferPinned(
+      [...recorded, larger],
+      [BURN_HOLDING_CID]
+    );
+    const [tx] = await built;
+    expect(inputHoldingCidsOf(tx!.transaction)).toEqual([BURN_HOLDING_CID]);
+    const rebuilt = await tx!.rebuild!();
+    expect(inputHoldingCidsOf(rebuilt)).toEqual([BURN_HOLDING_CID]);
+  });
+
+  it.each([
+    [
+      "a holding that is not active (archived by a committed first command)",
+      () => recorded,
+      [UNKNOWN_HOLDING_CID],
+      100_000_000n,
+      /pinned input holding 00abab\S* is not an active holding of SdkUser/,
+    ],
+    [
+      "a holding of another owner",
+      () => [
+        holdingWith((view) => {
+          view.owner = SETUP.other;
+        }),
+      ],
+      [BURN_HOLDING_CID],
+      100_000_000n,
+      /pinned input holding \S+ is not an active holding of SdkUser/,
+    ],
+    [
+      "a holding of another instrument",
+      () => recorded,
+      [contractIdOf(otherInstrumentHolding)],
+      100_000_000n,
+      /pinned input holding \S+ is of instrument sdk-lock-s6, not wormhole-ntt:/,
+    ],
+    [
+      "a locked holding",
+      () => [
+        holdingWith((view) => {
+          view.lock = { holders: [SETUP.other] };
+        }),
+      ],
+      [BURN_HOLDING_CID],
+      100_000_000n,
+      /pinned input holding \S+ is locked/,
+    ],
+    [
+      "holdings that do not cover the amount",
+      () => recorded,
+      [BURN_HOLDING_CID],
+      300_000_000n,
+      /the pinned input holdings cover 2500000000 units of 10 decimals; 3000000000 needed/,
+    ],
+    [
+      "no holding",
+      () => recorded,
+      [],
+      100_000_000n,
+      /inputHoldingCids must name 1 to 16 holdings, got 0/,
+    ],
+    [
+      "17 holdings",
+      () => recorded,
+      Array.from(
+        { length: 17 },
+        (_, index) => `00${index.toString(16).padStart(2, "0").repeat(33)}`
+      ),
+      100_000_000n,
+      /inputHoldingCids must name 1 to 16 holdings, got 17/,
+    ],
+    [
+      "a holding named twice",
+      () => recorded,
+      [BURN_HOLDING_CID, BURN_HOLDING_CID],
+      100_000_000n,
+      /pinned input holding \S+ is named twice/,
+    ],
+  ] as const)(
+    "refuses %s; nothing is submitted",
+    async (_caseName, holdings, pinned, rawAmount, expected) => {
+      const { built, ledger } = await transferPinned(
+        holdings(),
+        pinned,
+        rawAmount
+      );
+      await expect(built).rejects.toThrow(expected);
+      await expect(built).rejects.toThrow(/nothing has been submitted/);
+      expect(
+        ledger.requests.filter((request) =>
+          request.path.startsWith("/v2/commands/")
+        )
+      ).toHaveLength(0);
+    }
+  );
+});
+
 describe("redeem", () => {
   it("builds the recorded Mint and Release", async () => {
     const mint = await collect(
