@@ -210,7 +210,7 @@ describe("getIsExecuted and getIsApproved", () => {
 
   it("refuses another contract's blob in the ReplayNode's place", async () => {
     // A CoreState blob under the ReplayNode's role and template id: same package and signer.
-    // (Layout mismatches inside a ReplayNode blob: nttContracts.test.ts, decodeReplayNode.)
+    // (Layout mismatches inside a GuardianGovernanceReplayNode blob: nttContracts.test.ts, decodeGuardianGovernanceReplayNode.)
     const wrongLayout = copy(SANDBOX.executed.after.flow) as FlowBody;
     const coreState = entryOf(wrongLayout, "CoreState");
     wrongLayout.disclosures = wrongLayout.disclosures.map((entry) =>
