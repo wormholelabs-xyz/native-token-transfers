@@ -79,7 +79,7 @@ const DESCRIPTIONS_THAT_NEED_FINALITY = new Set([
   "Redeem.CreateATA",
 ]);
 
-function buildSolanaConnection(registry: PrivateRegistry): Connection {
+export function buildSolanaConnection(registry: PrivateRegistry): Connection {
   return new Connection(
     process.env.SOL_RPC ?? DEFAULT_SOLANA_RPC_BY_NETWORK[registry.network],
     {

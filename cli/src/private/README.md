@@ -118,6 +118,16 @@ builds the one `Transfer`, `Release` or `Mint` command, and its local-party sign
 - `--recipient-raw` needs `--i-accept-raw-recipient`.
 - An Ethereum send checks the RPC chain id, the manager token, the token decimals and the destination peer.
 - A Solana send checks the manager mint, the mint decimals and the destination peer.
+- A send to Solana checks that the recipient is a wallet. The destination pays the associated
+  token account of the recipient.
+  - The CLI refuses the deployment mint, the manager program and the token programs.
+  - The CLI reads the recipient account. It refuses a token account, a mint and a program.
+  - It refuses an account of a loader (program data or a buffer) and a sysvar.
+  - It refuses an address with no account that is off the ed25519 curve.
+  - It accepts a system-owned account, an on-curve address with no account and a token multisig.
+  - For an account of a different program, the CLI shows a notice.
+  - If the account read fails, the send stops.
+  - `--recipient-raw` with `--i-accept-raw-recipient` skips this check.
 - The registry chain ids must equal the SDK chain ids. On Testnet, `chainIds.Ethereum` is 10002 (Sepolia).
 - `SOLANA_PAYER_PATH` must have mode 600 or 400.
 - A Canton operation gets its contracts from the disclosure service flow routes.
