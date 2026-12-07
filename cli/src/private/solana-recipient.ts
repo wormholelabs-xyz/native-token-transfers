@@ -2,7 +2,7 @@
 // recipient, so the recipient must be a wallet authority, not a token account or a mint.
 import { encoding } from "@wormhole-foundation/sdk-base";
 
-import type { SolanaChainConfig } from "./config.js";
+import type { Deployment, SolanaChainConfig } from "./config.js";
 import type { ResolvedRecipient } from "./recipient.js";
 import {
   hex32ToBytes,
@@ -19,6 +19,18 @@ export const SPL_TOKEN_PROGRAM_ID = parseSolanaAddressBytes32(
 export const SPL_TOKEN_2022_PROGRAM_ID = parseSolanaAddressBytes32(
   "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
 );
+export const SOLANA_LOADER_PROGRAM_IDS: readonly Hex32[] = [
+  "BPFLoaderUpgradeab1e11111111111111111111111",
+  "BPFLoader1111111111111111111111111111111111",
+  "BPFLoader2111111111111111111111111111111111",
+  "LoaderV411111111111111111111111111111111111",
+  "NativeLoader1111111111111111111111111111111",
+].map(parseSolanaAddressBytes32);
+export const SOLANA_SYSVAR_OWNER_ID = parseSolanaAddressBytes32(
+  "Sysvar1111111111111111111111111111111111111"
+);
+/** MAX_PERMITTED_DATA_LENGTH of the Solana runtime. */
+export const SOLANA_ACCOUNT_DATA_BYTES_MAX = 10 * 1024 * 1024;
 
 export interface SolanaRecipientAccount {
   ownerProgram: Hex32;
@@ -36,7 +48,7 @@ const SPL_TOKEN_MINT_BYTES = 82;
 const SPL_TOKEN_ACCOUNT_BYTES = 165;
 const SPL_TOKEN_MULTISIG_BYTES = 355;
 // Token-2022 pads an extended mint to the account size, then writes the account type at this offset.
-// An extended account never has the multisig size: Token-2022 adds a byte to avoid it.
+// An extended account never has the multisig size: Token-2022 adds padding to avoid it.
 const TOKEN_2022_ACCOUNT_TYPE_OFFSET = SPL_TOKEN_ACCOUNT_BYTES;
 const TOKEN_2022_ACCOUNT_TYPE_MINT = 1;
 const TOKEN_2022_ACCOUNT_TYPE_TOKEN_ACCOUNT = 2;
@@ -50,6 +62,8 @@ export type SolanaRecipientAccountKind =
   | { kind: "TokenMint"; tokenProgram: Hex32 }
   | { kind: "UnknownTokenProgramAccount"; tokenProgram: Hex32 }
   | { kind: "ExecutableAccount"; ownerProgram: Hex32 }
+  | { kind: "LoaderOwnedAccount"; loaderProgram: Hex32 }
+  | { kind: "SysvarAccount" }
   | { kind: "MissingOffCurveAddress" };
 
 function isTokenProgram(programId: Hex32): boolean {
@@ -100,6 +114,10 @@ export function classifySolanaRecipientAccount(
       account.ownerProgram,
       account.accountData
     );
+  if (SOLANA_LOADER_PROGRAM_IDS.includes(account.ownerProgram))
+    return { kind: "LoaderOwnedAccount", loaderProgram: account.ownerProgram };
+  if (account.ownerProgram === SOLANA_SYSVAR_OWNER_ID)
+    return { kind: "SysvarAccount" };
   return {
     kind: "OtherProgramOwnedAccount",
     ownerProgram: account.ownerProgram,
@@ -178,6 +196,13 @@ function checkSolanaRecipientAccountKindIsWalletAuthority(
       );
     case "ExecutableAccount":
       throw notWalletError(recipientDescription, "it is a program");
+    case "LoaderOwnedAccount":
+      throw notWalletError(
+        recipientDescription,
+        `it is an account of the loader ${hex32ToBase58(accountKind.loaderProgram)} (program data or a buffer)`
+      );
+    case "SysvarAccount":
+      throw notWalletError(recipientDescription, "it is a sysvar");
     case "MissingOffCurveAddress":
       throw notWalletError(
         recipientDescription,
@@ -192,10 +217,13 @@ function checkSolanaRecipientAccountKindIsWalletAuthority(
  */
 export async function checkSolanaSendRecipientIsWalletAuthority(
   resolved: ResolvedRecipient,
-  solanaLeg: SolanaChainConfig,
+  deployment: Deployment,
   reader: SolanaRecipientAddressReader
 ): Promise<SolanaSendRecipientCheck> {
   if (resolved.isRaw) return { kind: "RawRecipientUnchecked" };
+  const solanaLeg = deployment.chains.Solana;
+  if (!solanaLeg)
+    throw new Error(`deployment "${deployment.name}" has no Solana leg`);
   checkSolanaRecipientIsNotDeploymentAddress(
     resolved.recipient,
     resolved.description,

@@ -122,6 +122,7 @@ builds the one `Transfer`, `Release` or `Mint` command, and its local-party sign
   token account of the recipient.
   - The CLI refuses the deployment mint, the manager program and the token programs.
   - The CLI reads the recipient account. It refuses a token account, a mint and a program.
+  - It refuses an account of a loader (program data or a buffer) and a sysvar.
   - It refuses an address with no account that is off the ed25519 curve.
   - It accepts a system-owned account, an on-curve address with no account and a token multisig.
   - For an account of a different program, the CLI shows a notice.

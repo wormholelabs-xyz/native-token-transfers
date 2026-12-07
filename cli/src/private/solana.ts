@@ -59,11 +59,6 @@ import {
   runSolanaRedeemSteps,
   sendSignedSolanaTransaction,
 } from "./solana-pure.js";
-import {
-  checkSolanaSendRecipientIsWalletAuthority,
-  type SolanaRecipientAddressReader,
-} from "./solana-recipient.js";
-import type { ResolvedRecipient } from "./recipient.js";
 
 registerNttPayloads();
 
@@ -84,7 +79,7 @@ const DESCRIPTIONS_THAT_NEED_FINALITY = new Set([
   "Redeem.CreateATA",
 ]);
 
-function buildSolanaConnection(registry: PrivateRegistry): Connection {
+export function buildSolanaConnection(registry: PrivateRegistry): Connection {
   return new Connection(
     process.env.SOL_RPC ?? DEFAULT_SOLANA_RPC_BY_NETWORK[registry.network],
     {
@@ -286,45 +281,6 @@ async function checkPeer(
     chainLegIdentity(deployment, peerChain).manager,
     peerChain
   );
-}
-
-function buildSolanaRecipientAddressReader(
-  connection: Connection
-): SolanaRecipientAddressReader {
-  return {
-    async readRecipientAddressState(recipient) {
-      const recipientAddress = new PublicKey(hex32ToBytes(recipient));
-      const account = await connection.getAccountInfo(
-        recipientAddress,
-        "confirmed"
-      );
-      return {
-        account: account
-          ? {
-              ownerProgram: hex32FromBytes(account.owner.toBytes()),
-              executable: account.executable,
-              accountData: account.data,
-            }
-          : undefined,
-        addressIsOnCurve: PublicKey.isOnCurve(recipientAddress.toBytes()),
-      };
-    },
-  };
-}
-
-/** Prints the notice for a program-owned recipient account. */
-export async function checkSolanaSendRecipientIsWalletAuthorityOnChain(
-  registry: PrivateRegistry,
-  deployment: Deployment,
-  resolved: ResolvedRecipient
-): Promise<void> {
-  const check = await checkSolanaSendRecipientIsWalletAuthority(
-    resolved,
-    solanaLeg(deployment),
-    buildSolanaRecipientAddressReader(buildSolanaConnection(registry))
-  );
-  if (check.kind === "WalletAuthority" && check.notice)
-    console.log(`  NOTICE: ${check.notice}`);
 }
 
 export async function solanaSend(

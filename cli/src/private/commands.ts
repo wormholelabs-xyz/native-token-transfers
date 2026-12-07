@@ -45,6 +45,10 @@ import {
   type RecipientDefaults,
 } from "./recipient.js";
 import {
+  checkSolanaSendRecipientIsWalletAuthority,
+  type SolanaRecipientAddressReader,
+} from "./solana-recipient.js";
+import {
   chainLegIdentity,
   checkTransferVaaMatchesDeployment,
 } from "./transfer-route.js";
@@ -157,7 +161,7 @@ async function confirmSubmit(
   });
 }
 
-interface SendArguments {
+export interface SendArguments {
   deployments?: string;
   deployment: string;
   amount: string;
@@ -173,7 +177,26 @@ interface SendArguments {
   yesRecipient?: string;
 }
 
-async function runSend(sendArguments: SendArguments): Promise<void> {
+export interface SendDependencies {
+  connectSolanaRecipientAddressReader(
+    registry: PrivateRegistry
+  ): Promise<SolanaRecipientAddressReader>;
+}
+
+const PRODUCTION_SEND_DEPENDENCIES: SendDependencies = {
+  async connectSolanaRecipientAddressReader(registry) {
+    const { buildSolanaConnection } = await import("./solana.js");
+    const { buildSolanaRecipientAddressReader } = await import(
+      "./solana-recipient-reader.js"
+    );
+    return buildSolanaRecipientAddressReader(buildSolanaConnection(registry));
+  },
+};
+
+export async function runSend(
+  sendArguments: SendArguments,
+  sendDependencies: SendDependencies = PRODUCTION_SEND_DEPENDENCIES
+): Promise<void> {
   const { registry } = loadAndPrintRegistry(sendArguments.deployments);
   const deployment = requireDeployment(registry, sendArguments.deployment);
   const sourceChain = parseChainAlias(sendArguments.from);
@@ -203,14 +226,13 @@ async function runSend(sendArguments: SendArguments): Promise<void> {
       )
     );
   if (destinationChain === "Solana") {
-    const { checkSolanaSendRecipientIsWalletAuthorityOnChain } = await import(
-      "./solana.js"
-    );
-    await checkSolanaSendRecipientIsWalletAuthorityOnChain(
-      registry,
+    const recipientCheck = await checkSolanaSendRecipientIsWalletAuthority(
+      resolved,
       deployment,
-      resolved
+      await sendDependencies.connectSolanaRecipientAddressReader(registry)
     );
+    if (recipientCheck.kind === "WalletAuthority" && recipientCheck.notice)
+      console.log(colors.yellow(`  NOTICE: ${recipientCheck.notice}`));
   }
   await confirmSubmit(
     {

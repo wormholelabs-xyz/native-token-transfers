@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { Keypair, PublicKey } from "@solana/web3.js";
 import { encoding } from "@wormhole-foundation/sdk-base";
 
 import { requireDeployment, validateRegistry } from "../config.js";
 import { resolveSendRecipient } from "../recipient.js";
 import {
+  SOLANA_ACCOUNT_DATA_BYTES_MAX,
+  SOLANA_LOADER_PROGRAM_IDS,
   SOLANA_SYSTEM_PROGRAM_ID,
+  SOLANA_SYSVAR_OWNER_ID,
   SPL_TOKEN_2022_PROGRAM_ID,
   SPL_TOKEN_PROGRAM_ID,
   checkSolanaSendRecipientIsWalletAuthority,
@@ -14,6 +18,11 @@ import {
   type SolanaRecipientAddressState,
 } from "../solana-recipient.js";
 import {
+  buildSolanaRecipientAddressReader,
+  type SolanaRecipientAccountConnection,
+} from "../solana-recipient-reader.js";
+import {
+  hex32FromBytes,
   hex32ToBytes,
   parseHex32,
   parseSolanaAddressBytes32,
@@ -22,7 +31,8 @@ import {
 import { retiredCanburnRegistryJson } from "./fixtures/registry.js";
 
 const registry = validateRegistry(retiredCanburnRegistryJson());
-const solanaLeg = requireDeployment(registry, "canburn").chains.Solana!;
+const deployment = requireDeployment(registry, "canburn");
+const solanaLeg = deployment.chains.Solana!;
 
 const BPF_LOADER_UPGRADEABLE_PROGRAM_ID = parseSolanaAddressBytes32(
   "BPFLoaderUpgradeab1e11111111111111111111111"
@@ -58,12 +68,14 @@ const REFUSED = "refused";
 const ACCEPTED = "accepted";
 const ACCEPTED_WITH_NOTICE = "accepted with notice";
 
-const ADDRESS_STATE_CASES: [
+type AddressStateCase = [
   string,
   SolanaRecipientAddressState,
   SolanaRecipientAccountKind["kind"],
   typeof REFUSED | typeof ACCEPTED | typeof ACCEPTED_WITH_NOTICE,
-][] = [
+];
+
+const ADDRESS_STATE_CASES: AddressStateCase[] = [
   [
     "SPL Token account",
     ownedAccount(SPL_TOKEN_PROGRAM_ID, accountData(TOKEN_ACCOUNT_BYTES)),
@@ -178,6 +190,26 @@ const ADDRESS_STATE_CASES: [
     "OtherProgramOwnedAccount",
     ACCEPTED_WITH_NOTICE,
   ],
+  [
+    "non-executable BPFLoaderUpgradeab1e-owned account (program data)",
+    ownedAccount(BPF_LOADER_UPGRADEABLE_PROGRAM_ID, accountData(45)),
+    "LoaderOwnedAccount",
+    REFUSED,
+  ],
+  ...SOLANA_LOADER_PROGRAM_IDS.map(
+    (loaderProgram): AddressStateCase => [
+      `account owned by loader ${encoding.b58.encode(hex32ToBytes(loaderProgram))}`,
+      ownedAccount(loaderProgram, accountData(37)),
+      "LoaderOwnedAccount",
+      REFUSED,
+    ]
+  ),
+  [
+    "sysvar account",
+    ownedAccount(SOLANA_SYSVAR_OWNER_ID, accountData(40)),
+    "SysvarAccount",
+    REFUSED,
+  ],
 ];
 
 function readerReturning(addressState: SolanaRecipientAddressState) {
@@ -218,7 +250,7 @@ describe("checkSolanaSendRecipientIsWalletAuthority", () => {
       const { reader, readRecipients } = readerReturning(addressState);
       const check = checkSolanaSendRecipientIsWalletAuthority(
         resolveSolanaRecipient(RECIPIENT_BASE58),
-        solanaLeg,
+        deployment,
         reader
       );
       if (expectedVerdict === REFUSED) {
@@ -248,7 +280,7 @@ describe("checkSolanaSendRecipientIsWalletAuthority", () => {
     await expect(
       checkSolanaSendRecipientIsWalletAuthority(
         resolveSolanaRecipient(recipientBase58),
-        solanaLeg,
+        deployment,
         reader
       )
     ).rejects.toThrow(/not a wallet/);
@@ -264,7 +296,7 @@ describe("checkSolanaSendRecipientIsWalletAuthority", () => {
     await expect(
       checkSolanaSendRecipientIsWalletAuthority(
         resolveSolanaRecipient(RECIPIENT_BASE58),
-        solanaLeg,
+        deployment,
         reader
       )
     ).rejects.toThrow(/account read failed.*503/);
@@ -283,7 +315,7 @@ describe("checkSolanaSendRecipientIsWalletAuthority", () => {
     await expect(
       checkSolanaSendRecipientIsWalletAuthority(
         tokenAccountRecipient,
-        solanaLeg,
+        deployment,
         reader
       )
     ).rejects.toThrow(/not a wallet/);
@@ -302,11 +334,72 @@ describe("checkSolanaSendRecipientIsWalletAuthority", () => {
     );
     const result = await checkSolanaSendRecipientIsWalletAuthority(
       rawRecipient,
-      solanaLeg,
+      deployment,
       reader
     );
     expect(rawRecipient.isRaw).toBe(true);
     expect(result.kind).toBe("RawRecipientUnchecked");
     expect(readRecipients).toEqual([]);
+  });
+});
+
+describe("buildSolanaRecipientAddressReader", () => {
+  function connectionReturning(
+    account: {
+      owner: PublicKey;
+      executable: boolean;
+      data: Uint8Array;
+    } | null
+  ): SolanaRecipientAccountConnection {
+    return {
+      async getAccountInfo() {
+        return account;
+      },
+    };
+  }
+
+  test("an account at the data length maximum is read", async () => {
+    const addressState = await buildSolanaRecipientAddressReader(
+      connectionReturning({
+        owner: new PublicKey(hex32ToBytes(SPL_TOKEN_PROGRAM_ID)),
+        executable: false,
+        data: new Uint8Array(SOLANA_ACCOUNT_DATA_BYTES_MAX),
+      })
+    ).readRecipientAddressState(RECIPIENT_HEX32);
+    expect(addressState.account?.ownerProgram).toBe(SPL_TOKEN_PROGRAM_ID);
+    expect(addressState.account?.accountData.length).toBe(
+      SOLANA_ACCOUNT_DATA_BYTES_MAX
+    );
+  });
+
+  test("an account above the data length maximum fails the read", async () => {
+    await expect(
+      buildSolanaRecipientAddressReader(
+        connectionReturning({
+          owner: new PublicKey(hex32ToBytes(SOLANA_SYSTEM_PROGRAM_ID)),
+          executable: false,
+          data: new Uint8Array(SOLANA_ACCOUNT_DATA_BYTES_MAX + 1),
+        })
+      ).readRecipientAddressState(RECIPIENT_HEX32)
+    ).rejects.toThrow(/runtime maximum/);
+  });
+
+  test.each([
+    ["an on-curve address", true],
+    ["an off-curve address", false],
+  ])("no account at %s reads as missing", async (_caseName, onCurve) => {
+    const address = onCurve
+      ? hex32FromBytes(Keypair.generate().publicKey.toBytes())
+      : hex32FromBytes(
+          PublicKey.findProgramAddressSync(
+            [new Uint8Array([1])],
+            new PublicKey(hex32ToBytes(SPL_TOKEN_PROGRAM_ID))
+          )[0].toBytes()
+        );
+    const addressState = await buildSolanaRecipientAddressReader(
+      connectionReturning(null)
+    ).readRecipientAddressState(address);
+    expect(addressState.account).toBeUndefined();
+    expect(addressState.addressIsOnCurve).toBe(onCurve);
   });
 });
