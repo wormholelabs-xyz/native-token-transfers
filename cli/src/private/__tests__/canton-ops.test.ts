@@ -8,6 +8,7 @@ import {
   cantonNttContracts,
   cantonRedeem,
   cantonSend,
+  parseCantonPreapprovalFlag,
   type CantonClients,
 } from "../canton-ops.js";
 import { CantonLedgerClient } from "@wormhole-foundation/sdk-canton";
@@ -831,5 +832,79 @@ describe("command ids", () => {
         oldTransferCommandId({ ...fields, transferNonce })
       );
     }
+  });
+});
+
+describe("named preapprovals (flow service list floods)", () => {
+  const custodianPreapproval = SANDBOX.lockTransfer.flow.disclosures.find(
+    (disclosure: any) => disclosure.role === "custodian TransferPreapproval"
+  )!.contractId as string;
+  const recipientPreapproval = `00${"5e".repeat(33)}`;
+
+  test("send names the custodian preapproval in the transfer flow request", async () => {
+    const context = setup({ deployment: "sbxlock" });
+    await cantonSend(
+      context.clients,
+      {
+        ...sendInput(context),
+        custodianPreapprovalContractId: parseCantonPreapprovalFlag(
+          custodianPreapproval,
+          "--custodian-preapproval",
+          true
+        ),
+      },
+      { dryRun: true }
+    );
+    const transferRequests = context
+      .flowRequests()
+      .filter((request) => request.url.pathname === "/v1/flows/transfer");
+    expect(transferRequests.at(-1)!.url.searchParams.get("preapproval")).toBe(
+      custodianPreapproval
+    );
+  });
+
+  test("redeem names the recipient preapproval in the mint flow request", async () => {
+    const context = setup({ deployment: "sbxburn" });
+    await cantonRedeem(
+      context.clients,
+      {
+        registry: context.registry,
+        deployment: context.deployment,
+        parsedVaa: parseTransferVaa(SANDBOX.mint.vaa),
+        recipient: USER,
+        recipientPreapprovalContractId: parseCantonPreapprovalFlag(
+          recipientPreapproval,
+          "--recipient-preapproval",
+          true
+        ),
+      },
+      { dryRun: true }
+    ).catch(() => undefined);
+    expect(context.flowRequests()[0]!.url.searchParams.get("preapproval")).toBe(
+      recipientPreapproval
+    );
+  });
+
+  test.each([
+    ["absent", undefined, true, undefined],
+    ["a contract id", recipientPreapproval, true, recipientPreapproval],
+    ["not a contract id", "not-a-cid", true, /--recipient-preapproval/],
+    ["empty", "", true, /--recipient-preapproval/],
+    [
+      "the Canton leg is not the one it names",
+      recipientPreapproval,
+      false,
+      /--recipient-preapproval applies only/,
+    ],
+  ])("parses --recipient-preapproval: %s", (_name, raw, applies, expected) => {
+    if (expected instanceof RegExp) {
+      expect(() =>
+        parseCantonPreapprovalFlag(raw, "--recipient-preapproval", applies)
+      ).toThrow(expected);
+      return;
+    }
+    expect(
+      parseCantonPreapprovalFlag(raw, "--recipient-preapproval", applies)
+    ).toBe(expected);
   });
 });

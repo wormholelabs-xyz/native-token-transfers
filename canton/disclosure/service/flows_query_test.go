@@ -172,7 +172,7 @@ func TestParseFlowRequestTypes(t *testing.T) {
 		rawQuery string
 		want     flowRequest
 	}{
-		{"release without recipient", "release", "manager=" + strings.ToUpper(managerHex) + "&digest=" + digestHex,
+		{"release without recipient", "release", "manager=" + managerHex + "&digest=" + digestHex,
 			releaseRequest{manager: managerAddressHex{managerAddressHexText: managerHex}, digest: vaaDigestHex{vaaDigestHexText: digestHex}}},
 		{"release with recipient", "release", "manager=" + managerHex + "&digest=" + digestHex + "&recipient=" + testRecipient,
 			releaseRequest{manager: managerAddressHex{managerAddressHexText: managerHex}, digest: vaaDigestHex{vaaDigestHexText: digestHex}, recipient: testRecipient}},
@@ -186,8 +186,6 @@ func TestParseFlowRequestTypes(t *testing.T) {
 		{"consolidate", "consolidate", "manager=" + managerHex, consolidateRequest{manager: managerAddressHex{managerAddressHexText: managerHex}}},
 		{"register defaults", "register", testRegisterClaimQuery(), testRegisterRequest()},
 		{"register by vaa", "register", testRegisterClaimQuery() + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true&vaa-digest=" + testRegistrationVAADigestHex,
-			registerRequest{guardianGovernance: testGuardianGovernanceParty, byVAA: true, admin: testRecipient, instrumentAdmin: testGuardianGovernanceParty, instrumentID: instrumentIDText{instrumentIDUTF8Text: testRegisterInstrumentID}, vaaDigest: vaaDigestHex{vaaDigestHexText: testRegistrationVAADigestHex}}},
-		{"register by vaa with an uppercase digest", "register", "admin=" + testRecipient + "&instrument-admin=" + testGuardianGovernanceParty + "&instrument-id=" + testRegisterInstrumentID + "&gg=" + testGuardianGovernanceParty + "&by-vaa=true&vaa-digest=" + strings.ToUpper(testRegistrationVAADigestHex),
 			registerRequest{guardianGovernance: testGuardianGovernanceParty, byVAA: true, admin: testRecipient, instrumentAdmin: testGuardianGovernanceParty, instrumentID: instrumentIDText{instrumentIDUTF8Text: testRegisterInstrumentID}, vaaDigest: vaaDigestHex{vaaDigestHexText: testRegistrationVAADigestHex}}},
 		{"register not by vaa with an instrument-admin other than gg", "register", "admin=" + testRecipient + "&instrument-admin=" + testRecipient + "&instrument-id=" + testRegisterInstrumentID + "&gg=" + testGuardianGovernanceParty + "&by-vaa=false",
 			registerRequest{guardianGovernance: testGuardianGovernanceParty, admin: testRecipient, instrumentAdmin: testRecipient, instrumentID: instrumentIDText{instrumentIDUTF8Text: testRegisterInstrumentID}}},

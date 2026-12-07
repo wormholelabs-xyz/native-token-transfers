@@ -35,6 +35,7 @@ import {
   mockFetch,
   nttOf,
   withPendingAdmin,
+  floodedCustodianPreapprovalListSource,
 } from "./helpers.js";
 
 register();
@@ -510,6 +511,32 @@ describe("the peer setters", () => {
     }
   );
 
+  it("reads the transfer flow without the custodian preapproval list, so a flood does not stop setPeer", async () => {
+    const flooded = floodedCustodianPreapprovalListSource(
+      flowSourceOf(
+        [
+          {
+            flowUrl: SANDBOX.setPeerFull.flowUrl,
+            flow: SANDBOX.setPeerFull.flow,
+          },
+        ],
+        SANDBOX.setPeerFull.managers
+      )
+    );
+    const ntt = nttOf("burning", {
+      ledgerFetch: acsLedger(SANDBOX.setPeerFull.acs).fetchFunction,
+      flowSource: flooded,
+      nttOptions: { adminParty: BURN_ADMIN },
+    });
+    const [tx] = await collect(
+      ntt.setPeer({ chain: "Ethereum", address: manager }, 6, 0n)
+    );
+    expect(tx).toBeDefined();
+    expect(
+      flooded.requested.map((parameters) => parameters["omit-preapproval"])
+    ).toEqual(["true"]);
+  });
+
   it("updates one field of an existing peer and keeps the others", async () => {
     const [managerUpdate] = await collect(
       admin().setPeer({ chain: "Ethereum", address: manager }, 6, 0n)
@@ -748,6 +775,27 @@ describe("setOwner, retractAdminTransfer and acceptOwnership", () => {
         )
       )
     ).rejects.toThrow(/is not the admin of NttManager/);
+  });
+
+  it("accepts with a flooded custodian preapproval list: the transfer flow omits that role", async () => {
+    const recorded = pendingToOther();
+    const flooded = floodedCustodianPreapprovalListSource(
+      flowSourceOf(
+        [{ flowUrl: recorded.flowUrl, flow: recorded.flow }],
+        recorded.managers
+      )
+    );
+    const [tx] = await collect(
+      nttOf("owned", {
+        ledgerFetch: mockFetch({}).fetchFunction,
+        flowSource: flooded,
+        canton: { reserveCustodian: undefined },
+      }).acceptOwnership(party(SETUP.other), factory)
+    );
+    expect(tx!.transaction).toEqual(SANDBOX.accept.envelope);
+    expect(
+      flooded.requested.map((parameters) => parameters["omit-preapproval"])
+    ).toEqual(["true"]);
   });
 
   it("accepts: AcceptAdminTransfer on the manager as its pendingAdmin, with the anchored manager and ledger disclosed", async () => {

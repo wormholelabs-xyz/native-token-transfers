@@ -20,6 +20,7 @@ import {
   SETUP,
   collect,
   copy,
+  floodedCustodianPreapprovalListSource,
   mockFetch,
   nttOf,
   recordedFlowSource,
@@ -307,5 +308,106 @@ describe("a named preapproval", () => {
         })
       )
     ).rejects.toThrow(/contract id/i);
+  });
+});
+
+describe("a flooded custodian TransferPreapproval list (lock/unlock)", () => {
+  const ETHEREUM_RECIPIENT = {
+    chain: "Ethereum" as const,
+    address: new UniversalAddress("00".repeat(31) + "aa"),
+  };
+  const ETHEREUM_PEER_MANAGER = new UniversalAddress(
+    "000000000000000000000000b1ff5e8b2c1f3a6d0a9b1c2d3e4f5a6b7c8d9e0f"
+  );
+  const custodianPreapproval = recordedRoleContractId(
+    SANDBOX.lockTransfer.flow,
+    "custodian TransferPreapproval"
+  );
+  const holdings = () =>
+    mockFetch({
+      "/v2/state/ledger-end": [{ json: { offset: 100 } }],
+      "/v2/state/active-contracts": [{ json: SANDBOX.lockTransfer.holdings }],
+    }).fetchFunction;
+
+  it("verifyAddresses, verifiedManager and quoteDeliveryPrice omit the preapproval role", async () => {
+    const flooded = floodedCustodianPreapprovalListSource(recordedFlowSource());
+    const ntt = nttOf("locking", { flowSource: flooded });
+    expect(await ntt.verifyAddresses()).toBeNull();
+    expect((await ntt.verifiedManager()).managerAddress).toBe(
+      SETUP.locking.managerAddress
+    );
+    expect(
+      await ntt.quoteDeliveryPrice("Ethereum", { queue: false })
+    ).toBeGreaterThanOrEqual(0n);
+    expect(
+      flooded.requested.map((parameters) => parameters["omit-preapproval"])
+    ).toEqual(["true", "true", "true"]);
+  });
+
+  it("transfer names the custodian preapproval of the CantonNtt setting", async () => {
+    const flooded = floodedCustodianPreapprovalListSource(recordedFlowSource());
+    const [transfer] = await collect(
+      nttOf("locking", {
+        flowSource: flooded,
+        ledgerFetch: holdings(),
+        canton: { custodianPreapprovalContractId: custodianPreapproval },
+      }).transfer(USER, 15_000_000_000n, ETHEREUM_RECIPIENT, {
+        queue: false,
+        recipientManager: ETHEREUM_PEER_MANAGER,
+        nonce: 7,
+      })
+    );
+    expect(transfer!.transaction).toEqual(SANDBOX.lockTransfer.envelope);
+    expect(flooded.requested.at(-1)?.["preapproval"]).toBe(
+      custodianPreapproval
+    );
+  });
+
+  it("transfer without a named custodian preapproval reports over_capacity", async () => {
+    const flooded = floodedCustodianPreapprovalListSource(recordedFlowSource());
+    const error = await collect(
+      nttOf("locking", {
+        flowSource: flooded,
+        ledgerFetch: holdings(),
+      }).transfer(USER, 15_000_000_000n, ETHEREUM_RECIPIENT, {
+        queue: false,
+        recipientManager: ETHEREUM_PEER_MANAGER,
+        nonce: 7,
+      })
+    ).catch((err) => err);
+    expect(error).toBeInstanceOf(NttFlowServiceError);
+    expect(error.overCapacity).toBe(true);
+  });
+
+  it("refuses a served preapproval other than the named one", async () => {
+    await expect(
+      collect(
+        nttOf("locking", {
+          ledgerFetch: holdings(),
+          canton: { custodianPreapprovalContractId: `00${"77".repeat(33)}` },
+          flowSource: parameterRecordingSource(recordedFlowSource()).source,
+        }).transfer(USER, 15_000_000_000n, ETHEREUM_RECIPIENT, {
+          queue: false,
+          recipientManager: ETHEREUM_PEER_MANAGER,
+          nonce: 7,
+        })
+      )
+    ).rejects.toThrow(/serves .* not the named preapproval/);
+  });
+
+  it("refuses a custodian preapproval setting that is not a contract id, or on a burning deployment", () => {
+    expect(() =>
+      nttOf("locking", {
+        canton: { custodianPreapprovalContractId: "not a contract id" },
+      })
+    ).toThrow(/contract id/i);
+    expect(() =>
+      nttOf("burning", {
+        canton: {
+          custodianPreapprovalContractId: custodianPreapproval,
+          mode: "burning",
+        },
+      })
+    ).toThrow(/burning/);
   });
 });

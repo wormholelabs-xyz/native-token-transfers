@@ -901,7 +901,7 @@ func TestParseHex64(t *testing.T) {
 		wantErr bool
 	}{
 		{"valid lowercase", valid, valid, false},
-		{"valid uppercase normalizes", strings.ToUpper(valid), valid, false},
+		{"uppercase is refused", strings.ToUpper(valid), "", true},
 		{"too short", "abcd", "", true},
 		{"too long", valid + "ab", "", true},
 		{"non-hex characters", strings.Repeat("zz", 32), "", true},

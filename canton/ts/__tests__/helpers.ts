@@ -10,6 +10,7 @@ import type {
 import type { NttFlowName } from "../src/index.js";
 import {
   CantonNtt,
+  NttFlowServiceError,
   StaticNttFlowSource,
   parseFlowResponse,
   parseManagersResponse,
@@ -226,4 +227,47 @@ export function withPendingAdmin(flow: unknown, pendingAdmin: string): unknown {
   if (manager.createArgument !== undefined)
     manager.createArgument = { ...manager.createArgument, pendingAdmin };
   return changed;
+}
+
+/**
+ * A flow service whose custodian TransferPreapproval list is flooded: a transfer flow that reads that list
+ * answers 503 over_capacity. A transfer flow with `omit-preapproval=true` is served without the custodian role,
+ * and one with `preapproval` is served by the inner source; both reach it with their recorded parameters.
+ */
+export function floodedCustodianPreapprovalListSource(
+  inner: NttFlowSource
+): NttFlowSource & { requested: Array<Record<string, string>> } {
+  const requested: Array<Record<string, string>> = [];
+  return {
+    requested,
+    flow: async (flow, parameters) => {
+      requested.push({ ...parameters });
+      if (flow !== "transfer") return inner.flow(flow, parameters);
+      const {
+        preapproval,
+        "omit-preapproval": omitPreapproval,
+        ...recordedParameters
+      } = parameters;
+      if (preapproval === undefined && omitPreapproval !== "true")
+        throw new NttFlowServiceError(
+          "/v1/flows/transfer",
+          503,
+          "over_capacity",
+          "flooded"
+        );
+      const served = await inner.flow(flow, recordedParameters);
+      if (preapproval !== undefined) return served;
+      return {
+        ...served,
+        disclosures: served.disclosures.filter(
+          (entry) => entry.role !== "custodian TransferPreapproval"
+        ),
+        missingRoles: served.missingRoles.filter(
+          (role) => role !== "custodian TransferPreapproval"
+        ),
+      };
+    },
+    managers: () => inner.managers(),
+    manager: (managerAddress) => inner.manager(managerAddress),
+  };
 }
