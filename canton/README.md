@@ -822,11 +822,11 @@ The peer manager address is the 32-byte universal address that the peer
 chain writes as `sourceNttManager` in its transfers. The route and the SDK
 convert a native address with `toUniversal`:
 
-| Chain | Native manager address | Universal address |
-|---|---|---|
-| EVM | The `NttManager` contract address (20 bytes) | The address, left-padded with zeros to 32 bytes |
-| Solana | The NTT program id (base58) | The 32 bytes of the program id |
-| Sui | The object id of the manager `State` object (`0x` and 64 hex) | The 32 bytes of the object id |
+| Chain  | Native manager address                                        | Universal address                               |
+| ------ | ------------------------------------------------------------- | ----------------------------------------------- |
+| EVM    | The `NttManager` contract address (20 bytes)                  | The address, left-padded with zeros to 32 bytes |
+| Solana | The NTT program id (base58)                                   | The 32 bytes of the program id                  |
+| Sui    | The object id of the manager `State` object (`0x` and 64 hex) | The 32 bytes of the object id                   |
 
 The Sui form comes from `new` in
 `sui/packages/ntt_common/sources/outbound_message.move`. It sets
