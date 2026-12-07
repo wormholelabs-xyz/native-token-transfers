@@ -47,7 +47,7 @@ registerByVaaAttempt env admin instrumentNonce vaaBytes = do
   [(rootCid, _)] <- query @NttGovernance env.gg
   (emitterRegistryCid, _, replayRootRegistryCid, _) <- coreRegistries env.gg
   [(coinFactoryCid, _)] <- query @CoinFactory env.gg
-  (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg rootCid (burnMintInstrumentOf env.gg admin instrumentNonce) admin
+  (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg rootCid BurnMint (burnMintInstrumentOf env.gg admin instrumentNonce) admin
   (governanceReplayNodeCid, _) <- nttGovernanceNodeCovering env.gg testNttGovernanceRootIdentity (parseVAA vaaBytes).hash
   registrationFees <- registrationFeeAllocationsOf env.gg env.coreStateCid admin
   fmap (\(successorCid, _, _, _, _) -> successorCid) <$> trySubmit (actAs admin <> readAs env.gg) do

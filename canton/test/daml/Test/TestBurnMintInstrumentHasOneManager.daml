@@ -58,7 +58,7 @@ registerBurnMintAttempt env governanceCid admin instrumentNonce registrationPath
   (emitterRegistryCid, _, replayRootRegistryCid, _) <- coreRegistries env.gg
   factory <- canonicalBurnMintFactory env
   let instrumentId = burnMintInstrumentOf env.gg admin instrumentNonce
-  (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg governanceCid instrumentId admin
+  (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg governanceCid BurnMint instrumentId admin
   registrationFees <- registrationFeeAllocationsOf env.gg env.coreStateCid admin
   case registrationPath of
     RegistrationByVaaWithSequence vaaSequence -> do

@@ -25,7 +25,7 @@ module Test.TestNtt where
 
 import Daml.Script hiding (AnyContractId)
 import Daml.Script.Internal (isNotActive)
-import DA.Assert ((===))
+import DA.Assert ((===), (=/=))
 import DA.Date (Month (..), date)
 import DA.Action (foldlA)
 import DA.Foldable (forA_)
@@ -362,18 +362,24 @@ data NamespaceVector = NamespaceVector with
     managerId         : Int
     expectedNamespace : Text
 
--- | Pins the derived replay-namespace encoding against fixed text (68 chars:
+data BurnMintNamespaceVector = BurnMintNamespaceVector with
+    instrumentAdmin   : Text
+    instrumentIdText  : Text
+    expectedNamespace : Text
+
+-- | Pins both derived replay-namespace encodings against fixed text (68 chars:
 -- @"ntt:"@ plus a 64-char digest, under the core's 128-char bound), and checks
--- a real registration's manager carries what 'nttNamespaceFor' predicts.
--- Rows mirror the Go test @TestNttNamespaceVectors@
--- (canton/disclosure/service/ntt_namespace_test.go).
+-- that real registrations carry what 'nttDeploymentNamespaceFor' predicts.
+-- Rows mirror the Go tests @TestNttLockUnlockNamespaceVectors@ and
+-- @TestNttBurnMintNamespaceVectors@ (canton/disclosure/service/ntt_namespace_test.go).
 testNamespaceVector : Script ()
 testNamespaceVector = do
   let vectorInstrumentAdmin = "vector-instrument-admin::1220deadbeef"
       vectorAdmin = "vector-admin::1220cafebabe"
       issuerParty = "Issuer::1220aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       adminParty = "Admin::1220bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-      namespaceVectors =
+      registerFlowGuardianGovernance = "gg::12207d1a8b3c5e9f0a2b4c6d8e0f1a3b5c7d9e1f3a5b7c9d1e3f5a7b9c1d3e5f7a9b"
+      lockUnlockVectors =
         [ NamespaceVector vectorInstrumentAdmin "VECTOR" vectorAdmin 0
             "ntt:ab792801446bfcbef62e6559bd83cae570df69488931273fd99820325a7b8af0"
         , NamespaceVector vectorInstrumentAdmin "VECTOR" vectorAdmin 1
@@ -383,18 +389,72 @@ testNamespaceVector = do
         , NamespaceVector issuerParty "é€😀" adminParty 256
             "ntt:0c47bf36a16b89849a9e423a11675fe9ca416e0ffb7c6584abb25807759ff3cd"
         ]
+      burnMintVectors =
+        [ BurnMintNamespaceVector vectorInstrumentAdmin "VECTOR"
+            "ntt:0ae4be045abee9b02a9656705d750cf215007ad46d63787cf515cefe5b8eb6d0"
+        , BurnMintNamespaceVector issuerParty "é€😀"
+            "ntt:c07137a9809f04bbc99fe6dc6bb892fd4ecc80fc3a5debe8406f0ec16f5b3258"
+        , BurnMintNamespaceVector registerFlowGuardianGovernance "wormhole-ntt:instrument-1"
+            "ntt:decdff282c3d6815eed8de12eef96a072227cca31f2c3a5042701b2cae380d4a"
+        ]
   T.length issuerParty === 76
   T.length adminParty === 75
-  forA_ namespaceVectors \vector -> do
-    let namespace = nttNamespaceFromText vector.instrumentAdmin vector.instrumentIdText vector.admin vector.managerId
+  forA_ lockUnlockVectors \vector -> do
+    let namespace = nttLockUnlockNamespaceFromText vector.instrumentAdmin vector.instrumentIdText vector.admin vector.managerId
     namespace === vector.expectedNamespace
     T.length namespace === 68
+  forA_ burnMintVectors \vector -> do
+    let namespace = nttBurnMintNamespaceFromText vector.instrumentAdmin vector.instrumentIdText
+    namespace === vector.expectedNamespace
+    T.length namespace === 68
+    assertMsg "a burn/mint namespace equals a lock/unlock vector"
+      (vector.expectedNamespace `notElem` map (\lockUnlockVector -> lockUnlockVector.expectedNamespace) lockUnlockVectors)
 
   (gg, csId) <- nttSetup
   admin <- allocateParty "NamespaceVectorAdmin"
-  d <- deploy gg admin LockUnlock csId
-  Some mgr <- queryContractId gg d.managerCid
-  mgr.namespace === nttNamespaceFor d.instrumentId admin mgr.managerId
+  lockUnlockDeployment <- deploy gg admin LockUnlock csId
+  Some lockUnlockManager <- queryContractId gg lockUnlockDeployment.managerCid
+  lockUnlockManager.namespace === nttLockUnlockNamespaceFor lockUnlockDeployment.instrumentId admin lockUnlockManager.managerId
+  burnMintDeployment <- deploy gg admin BurnMint csId
+  Some burnMintManager <- queryContractId gg burnMintDeployment.managerCid
+  burnMintManager.namespace === nttBurnMintNamespaceFor burnMintDeployment.instrumentId
+  assertMsg "the burn/mint manager carries a lock/unlock namespace"
+    (burnMintManager.namespace /= nttLockUnlockNamespaceFor burnMintDeployment.instrumentId admin burnMintManager.managerId)
+
+data NamespaceTagCase = NamespaceTagCase with
+    caseName      : Text
+    candidateTag  : Text
+    otherTag      : Text
+
+-- | The namespace tags are hashed without a length prefix, so the burn/mint and
+-- lock/unlock preimages differ only if neither tag is a prefix of the other.
+testNttNamespaceTagsArePrefixFree : Script ()
+testNttNamespaceTagsArePrefixFree = do
+  nttBurnMintNamespaceTag =/= nttLockUnlockNamespaceTag
+  let cases =
+        [ NamespaceTagCase "lock/unlock tag before the burn/mint tag" nttLockUnlockNamespaceTag nttBurnMintNamespaceTag
+        , NamespaceTagCase "burn/mint tag before the lock/unlock tag" nttBurnMintNamespaceTag nttLockUnlockNamespaceTag
+        ]
+  forA_ cases \tagCase ->
+    assertMsg (tagCase.caseName <> ": one tag is a prefix of the other")
+      (not (tagCase.candidateTag `T.isPrefixOf` tagCase.otherTag))
+
+-- | The burn/mint namespace hashes the instrument only: equal for every registering
+-- admin and managerId, different for another instrument and from every lock/unlock namespace.
+testNttBurnMintNamespaceIsTheInstrumentNamespace : Script ()
+testNttBurnMintNamespaceIsTheInstrumentNamespace = do
+  gg <- allocateParty "InstrumentNamespaceGg"
+  admin <- allocateParty "InstrumentNamespaceAdmin"
+  otherAdmin <- allocateParty "InstrumentNamespaceOtherAdmin"
+  let instrumentId = InstrumentId with admin = gg, id = nttInstrumentIdFor admin 0
+      otherInstrumentId = InstrumentId with admin = gg, id = nttInstrumentIdFor admin 1
+      burnMintNamespace = nttBurnMintNamespaceFor instrumentId
+  forA_ [(admin, 0), (admin, 1), (otherAdmin, 0), (otherAdmin, 9223372036854775807)] \(registeringAdmin, managerId) -> do
+    nttDeploymentNamespaceFor BurnMint instrumentId registeringAdmin managerId === burnMintNamespace
+    nttDeploymentNamespaceFor LockUnlock instrumentId registeringAdmin managerId === nttLockUnlockNamespaceFor instrumentId registeringAdmin managerId
+    nttDeploymentNamespaceFor LockUnlock instrumentId registeringAdmin managerId =/= burnMintNamespace
+  nttBurnMintNamespaceFor otherInstrumentId =/= burnMintNamespace
+  checkReplayNamespaceIsNttManager burnMintNamespace === True
 
 ----------------------------------------------------------------------
 -- Setup + deployment
@@ -490,10 +550,12 @@ claimGuardianGovernanceReplayRoot gg coreStateCid namespace = do
       claimedRootsNodeCid
 
 -- | The gg claimed-roots node covering the next registration's claim digest on @govCid@, with its disclosure.
-claimedRootsNodeForRegistration : Party -> ContractId NttGovernance -> InstrumentId -> Party -> Script (ContractId GuardianGovernanceReplayNode, Disclosure)
-claimedRootsNodeForRegistration gg govCid instrumentId admin = do
+claimedRootsNodeForRegistration
+  : Party -> ContractId NttGovernance -> NttTokenConfig -> InstrumentId -> Party
+  -> Script (ContractId GuardianGovernanceReplayNode, Disclosure)
+claimedRootsNodeForRegistration gg govCid tokenConfig instrumentId admin = do
   Some root <- queryContractId gg govCid
-  claimedRootsNodeCovering gg gg (nttNamespaceFor instrumentId admin root.nextId)
+  claimedRootsNodeCovering gg gg (nttDeploymentNamespaceFor tokenConfig instrumentId admin root.nextId)
 
 -- | The manager trie nodes of @gg@'s NTT deployments.
 deploymentReplayNodesOf : Party -> Script [(ContractId GuardianGovernanceReplayNode, GuardianGovernanceReplayNode)]
@@ -524,7 +586,7 @@ deploy gg admin config csId = do
   govDisc <- fromSome <$> queryDisclosure gg govCid
   (emReg, emRegDisc, rrReg, rrRegDisc) <- coreRegistries gg
   csDisc <- fromSome <$> queryDisclosure gg csId
-  (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid instrumentId admin
+  (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid config instrumentId admin
   -- Burn/mint registration is co-signed by gg (the only minter).
   let ggActAs = case config of
         BurnMint -> actAs gg
@@ -627,7 +689,7 @@ testBurnMintRegistrationRequiresBoundInstrument = do
   (emReg, emRegDisc, rrReg, rrRegDisc) <- coreRegistries gg
   csDisc <- fromSome <$> queryDisclosure gg csId
   let unboundInstrument = InstrumentId with admin = gg, id = "NTT"
-  (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid unboundInstrument admin
+  (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid BurnMint unboundInstrument admin
   -- gg (the instrument admin) co-signs; the id binding still rejects the
   -- unbound instrument id.
   registrationFees <- registrationFeeAllocationsOf gg csId admin
@@ -664,7 +726,7 @@ testBurnMintInstrumentIsExclusiveToItsAdmin = do
   govDisc <- fromSome <$> queryDisclosure gg govCid
   (emReg, emRegDisc, rrReg, rrRegDisc) <- coreRegistries gg
   csDisc <- fromSome <$> queryDisclosure gg csId
-  (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid d.instrumentId mallory
+  (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid BurnMint d.instrumentId mallory
   forA_ [0, 1, 7] \nonce -> do
     registrationFees <- registrationFeeAllocationsOf gg csId mallory
     res <- trySubmit (actAs mallory <> actAs gg <> disclose govDisc <> disclose emRegDisc <> disclose rrRegDisc <> disclose csDisc <> disclose claimedRootsNodeDisc) do
@@ -698,7 +760,7 @@ testRegistrationBounds = do
   govDisc <- fromSome <$> queryDisclosure gg govCid
   (emReg, emRegDisc, rrReg, rrRegDisc) <- coreRegistries gg
   csDisc <- fromSome <$> queryDisclosure gg csId
-  (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid (bridgedInstrument gg) admin
+  (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid LockUnlock (bridgedInstrument gg) admin
   registrationFees <- registrationFeeAllocationsOf gg csId admin
   let discs = disclose govDisc <> disclose emRegDisc <> disclose rrRegDisc <> disclose csDisc <> disclose claimedRootsNodeDisc
 
@@ -873,7 +935,7 @@ testRegistrationClaimsTheDeploymentPairOnce = do
     let fillNamespace = "split-fill:" <> show fillIndex
     (rootNodeCid, _) <- claimedRootsNodeCovering gg gg fillNamespace
     submit gg do exerciseCmd rootNodeCid ConsumeGuardianGovernanceDigest with digest = claimedRootDigest gg fillNamespace
-  (fullRootNodeCid, fullRootNodeDisc) <- claimedRootsNodeForRegistration gg firstRootCid instrumentId firstAdmin
+  (fullRootNodeCid, fullRootNodeDisc) <- claimedRootsNodeForRegistration gg firstRootCid LockUnlock instrumentId firstAdmin
   Some fullRootNode <- queryContractId gg fullRootNodeCid
   hexTextOf fullRootNode.prefix === ""
   Set.size fullRootNode.consumed === replayNodeSplitThreshold
@@ -885,13 +947,13 @@ testRegistrationClaimsTheDeploymentPairOnce = do
           [(nodeCid, _)] -> (,) nodeCid . fromSome <$> queryDisclosure reader nodeCid
           matches -> abort ("expected one claimed-roots node for the row, found " <> show (length matches))
       claimedRootsNodeOfRow rootCid admin = \case
-        CoveringNodeOfTheGuardianGovernanceTree -> claimedRootsNodeForRegistration gg rootCid instrumentId admin
+        CoveringNodeOfTheGuardianGovernanceTree -> claimedRootsNodeForRegistration gg rootCid LockUnlock instrumentId admin
         ClaimedRootsTreeOfARogueGuardianGovernance -> nodeOf rogueGuardianGovernance \node ->
           node.guardianGovernance == rogueGuardianGovernance
         CoreGovernanceTrieNode -> nodeOf gg \node ->
           node.guardianGovernance == gg && node.namespace == coreGovernanceReplayNamespace
         ReplayRootOfAnEarlierDeployment -> nodeOf gg \node ->
-          node.guardianGovernance == gg && node.namespace == nttNamespaceFor instrumentId firstAdmin 0
+          node.guardianGovernance == gg && node.namespace == nttLockUnlockNamespaceFor instrumentId firstAdmin 0
         StaleNodeOfTheGuardianGovernanceTree -> do
           None <- queryContractId gg fullRootNodeCid
           pure (fullRootNodeCid, fullRootNodeDisc)
@@ -899,7 +961,7 @@ testRegistrationClaimsTheDeploymentPairOnce = do
           Some root <- queryContractId gg rootCid
           treeNodes <- claimedRootsTreeNodesOfGuardianGovernance
           length treeNodes === 16
-          let digestHex = hexTextOf (claimedRootDigest gg (nttNamespaceFor instrumentId admin root.nextId))
+          let digestHex = hexTextOf (claimedRootDigest gg (nttLockUnlockNamespaceFor instrumentId admin root.nextId))
           case [ nodeCid | (nodeCid, node) <- treeNodes, not (hexTextOf node.prefix `T.isPrefixOf` digestHex) ] of
             nodeCid :: _ -> (,) nodeCid . fromSome <$> queryDisclosure gg nodeCid
             [] -> abort "expected a non-covering child of the gg claimed-roots tree"
@@ -945,7 +1007,7 @@ testRegistrationClaimsTheDeploymentPairOnce = do
         emitterFeeAllocation = registrationFees.emitterFeeAllocation
         claimFeeAllocation = registrationFees.claimFeeAllocation
         feeAllocation = None
-    let namespace = nttNamespaceFor instrumentId registrationCase.admin root.nextId
+    let namespace = nttLockUnlockNamespaceFor instrumentId registrationCase.admin root.nextId
     case (registrationCase.expectedOutcome, result) of
       (RegistrationFailsOnTheArchivedClaimedRootsNodeOfTheRow, Left (ContractNotFound {additionalDebuggingInfo})) -> do
         -- additionalDebuggingInfo: Some only on the IDE ledger of `dpm test`; None on Canton.
@@ -991,7 +1053,7 @@ testRegistrationRejectsForeignRegistries = do
   govDisc <- fromSome <$> queryDisclosure gg govCid
   (emReg, emRegDisc, rrReg, rrRegDisc) <- coreRegistries gg
   csDisc <- fromSome <$> queryDisclosure gg csId
-  (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid (bridgedInstrument gg) admin
+  (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid LockUnlock (bridgedInstrument gg) admin
   registrationFees <- registrationFeeAllocationsOf gg csId admin
   let factory = TransferFactoryCid (toInterfaceContractId @TransferFactory fc)
       realRegistryParties = RegistryParties with guardianGovernance = gg, onboardingFeeAdmin = rogueGuardianGovernance
@@ -1292,7 +1354,7 @@ testRegisterManagerReturnsActiveEmitter = do
   govDisc <- fromSome <$> queryDisclosure gg govCid
   (emReg, emRegDisc, rrReg, rrRegDisc) <- coreRegistries gg
   csDisc <- fromSome <$> queryDisclosure gg csId
-  (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid (bridgedInstrument gg) admin
+  (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid LockUnlock (bridgedInstrument gg) admin
   registrationFees <- registrationFeeAllocationsOf gg csId admin
   (_, _, emitterCid, _, _) <-
     submit (actAs admin <> disclose govDisc <> disclose emRegDisc <> disclose rrRegDisc <> disclose csDisc <> disclose claimedRootsNodeDisc) do
@@ -1329,7 +1391,7 @@ testRegisterManagerRejectsOutOfRangeConsistencyLevel = do
   govDisc <- fromSome <$> queryDisclosure gg govCid
   (emReg, emRegDisc, rrReg, rrRegDisc) <- coreRegistries gg
   csDisc <- fromSome <$> queryDisclosure gg csId
-  (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid (bridgedInstrument gg) admin
+  (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid LockUnlock (bridgedInstrument gg) admin
   registrationFees <- registrationFeeAllocationsOf gg csId admin
   let register cl = exerciseCmd govCid RegisterManager with
         admin
@@ -2611,7 +2673,8 @@ setupFixedManagerOn
   -> Script (ContractId NttManager, NttFactory, Optional (ContractId LockedLedger))
 setupFixedManagerOn gg admin config chainId csId = do
   let instrumentId = bridgedInstrument gg
-      namespace = nttNamespaceFor instrumentId admin 999
+      -- Per-admin fixture namespace, so fixed managers of one instrument coexist in a test.
+      namespace = nttLockUnlockNamespaceFor instrumentId admin 999
   factory <- case config of
     BurnMint -> do
       fc <- submit gg do createCmd MockBurnMintFactory with admin = gg, instrument = instrumentId
@@ -3790,7 +3853,7 @@ registerByVaaFixture gg admin csId = do
   govDisc <- fromSome <$> queryDisclosure gg govCid
   (emReg, emRegDisc, rrReg, rrRegDisc) <- coreRegistries gg
   csDisc <- fromSome <$> queryDisclosure gg csId
-  (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid (burnMintInstrumentOf gg admin 0) admin
+  (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid BurnMint (burnMintInstrumentOf gg admin 0) admin
   (governanceReplayNodeCid, governanceReplayNodeDisc) <- nttGovernanceNodeCovering gg root.rootIdentity (parseVAA registerHappyVAA).hash
   registrationFees <- registrationFeeAllocationsOf gg csId admin
   pure RegisterByVaaFixture with
@@ -3905,7 +3968,7 @@ testRegisterManagerByVaaRequiresTheNttGovernanceTrie = do
   let dummyFactory = BurnMintFactoryCid (coerceContractId fx.emReg)   -- unused; fails first
       digest = (parseVAA registerHappyVAA).hash
   (coreGovernanceNodeCid, coreGovernanceNodeDisc) <- governanceTrieNodeCovering gg coreGovernanceReplayNamespace digest
-  (otherTrieNodeCid, otherTrieNodeDisc) <- governanceTrieNodeCovering gg (nttNamespaceFor (bridgedInstrument gg) admin 99) digest
+  (otherTrieNodeCid, otherTrieNodeDisc) <- governanceTrieNodeCovering gg (nttLockUnlockNamespaceFor (bridgedInstrument gg) admin 99) digest
   forA_ [("core governance node", coreGovernanceNodeCid, coreGovernanceNodeDisc), ("manager trie node", otherTrieNodeCid, otherTrieNodeDisc)]
     \(caseName, wrongNodeCid, wrongNodeDisc) -> do
       res <- trySubmitWithDiscs admin (wrongNodeDisc :: fx.discs) do
@@ -4194,7 +4257,7 @@ integrationRegisterByVaa input = do
   let factory = BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory input.factoryCid)
       actors = actAs input.admin <> readAs input.gg
       instrumentId = burnMintInstrumentOf input.gg input.admin input.nonce
-  (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration input.gg input.govCid instrumentId input.admin
+  (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration input.gg input.govCid BurnMint instrumentId input.admin
   Some root <- queryContractId input.gg input.govCid
   let vaaDigest = (parseVAA (parseHexTextOrAbort input.vaaBytes)).hash
   (governanceReplayNodeCid, _) <- nttGovernanceNodeCovering input.gg root.rootIdentity vaaDigest
@@ -4229,7 +4292,7 @@ integrationRegisterByVaa input = do
 
   -- Replay: the identical VAA relayed against the recreated root is
   -- rejected purely on digest membership.
-  (replayClaimedRootsNodeCid, _) <- claimedRootsNodeForRegistration input.gg govCid' instrumentId input.admin
+  (replayClaimedRootsNodeCid, _) <- claimedRootsNodeForRegistration input.gg govCid' BurnMint instrumentId input.admin
   (replayGovernanceReplayNodeCid, _) <- nttGovernanceNodeCovering input.gg root.rootIdentity vaaDigest
   res <- trySubmit actors do
     exerciseCmd govCid' RegisterManagerByVaa with

@@ -178,10 +178,17 @@ registerManagerAttempt env admin coSigners instrumentId tokenConfig factory =
 registerManagerAttemptWithDecimals
   : RedTeamEnv -> Party -> [Party] -> InstrumentId -> NttTokenConfig -> NttFactory -> Int
   -> Script (Either SubmitError (ContractId NttManager))
-registerManagerAttemptWithDecimals env admin coSigners instrumentId tokenConfig factory tokenDecimals = do
+registerManagerAttemptWithDecimals env admin coSigners instrumentId tokenConfig factory tokenDecimals =
+  registerManagerAttemptWithNonce env admin coSigners instrumentId 0 tokenConfig factory tokenDecimals
+
+-- | 'registerManagerAttemptWithDecimals' with the burn/mint binding nonce @instrumentNonce@.
+registerManagerAttemptWithNonce
+  : RedTeamEnv -> Party -> [Party] -> InstrumentId -> Int -> NttTokenConfig -> NttFactory -> Int
+  -> Script (Either SubmitError (ContractId NttManager))
+registerManagerAttemptWithNonce env admin coSigners instrumentId instrumentNonce tokenConfig factory tokenDecimals = do
   [(govCid, _)] <- query @NttGovernance env.gg
   (emitterRegistryCid, _, replayRootRegistryCid, _) <- coreRegistries env.gg
-  (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg govCid instrumentId admin
+  (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg govCid tokenConfig instrumentId admin
   registrationFees <- registrationFeeAllocationsOf env.gg env.coreStateCid admin
   fmap (\(_, managerCid, _, _, _) -> managerCid) <$> trySubmit (withReads env (admin :: coSigners) []) do
     exerciseCmd govCid RegisterManager with
@@ -191,7 +198,7 @@ registerManagerAttemptWithDecimals env admin coSigners instrumentId tokenConfig 
       replayRootRegistryCid
       claimedRootsNodeCid
       instrumentId
-      instrumentNonce = 0
+      instrumentNonce
       tokenConfig
       tokenDecimals
       factory
@@ -227,11 +234,16 @@ deployLockUnlock env admin =
 
 -- | Burn/mint deployment over a fresh gg-administered canonical 'CoinFactory'.
 deployBurnMint : RedTeamEnv -> Party -> Script (ContractId NttManager)
-deployBurnMint env admin = do
+deployBurnMint env admin = deployBurnMintWithInstrumentNonce env admin 0
+
+-- | 'deployBurnMint' of the instrument of @(admin, instrumentNonce)@. Each instrument has one burn/mint manager.
+deployBurnMintWithInstrumentNonce : RedTeamEnv -> Party -> Int -> Script (ContractId NttManager)
+deployBurnMintWithInstrumentNonce env admin instrumentNonce = do
   coinFactoryCid <- submit env.gg do createCmd CoinFactory with admin = env.gg
-  registerManagerAs env admin [env.gg]
-    (InstrumentId with admin = env.gg, id = nttInstrumentIdFor admin 0) BurnMint
-    (BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory coinFactoryCid))
+  registerManagerAttemptWithNonce env admin [env.gg]
+    (InstrumentId with admin = env.gg, id = nttInstrumentIdFor admin instrumentNonce) instrumentNonce BurnMint
+    (BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory coinFactoryCid)) 8
+    >>= either (\submitError -> abort ("registration failed: " <> rejectionText submitError)) pure
   >>= setTestPeer env
 
 managerOf : RedTeamEnv -> ContractId NttManager -> Script NttManager
@@ -782,7 +794,7 @@ testRedTeamGovernanceForgeriesRejected = do
           registrationBinding = nttRegistrationBindingFor testNttGovernanceRootIdentity env.gg adminE 0
           tokenDecimals = 8
           initialAdmin = RegisteringAdminIsInitialAdmin
-        (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg govCid (burnMintInstrumentOf env.gg adminE 0) adminE
+        (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg govCid BurnMint (burnMintInstrumentOf env.gg adminE 0) adminE
         (governanceReplayNodeCid, _) <- nttGovernanceNodeCovering env.gg testNttGovernanceRootIdentity (parseVAA vaaBytes).hash
         registrationFees <- registrationFeeAllocationsOf env.gg env.coreStateCid adminE
         fmap (const ()) <$> trySubmit (withReads env [adminE] []) do
@@ -1795,7 +1807,7 @@ testRedTeamLockUnlockAdminCannotUseGgAuthority = do
   (ledgerCid, ledger) <- ledgerOf env mgr.managerAddress
   [(govCid, _)] <- query @NttGovernance env.gg
   (emitterRegistryCid, _, replayRootRegistryCid, _) <- coreRegistries env.gg
-  (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg govCid (burnMintInstrumentOf env.gg admin 1) admin
+  (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg govCid BurnMint (burnMintInstrumentOf env.gg admin 1) admin
   registrationFees <- registrationFeeAllocationsOf env.gg env.coreStateCid admin
   ledger.balance === 0.0
 

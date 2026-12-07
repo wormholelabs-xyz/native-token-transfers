@@ -38,7 +38,7 @@ registerByVaaAttempt : RedTeamEnv -> Party -> EncodedVaa -> Script (Either Submi
 registerByVaaAttempt env admin vaaBytes = do
   [(govCid, _)] <- query @NttGovernance env.gg
   (emitterRegistryCid, _, replayRootRegistryCid, _) <- coreRegistries env.gg
-  (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg govCid (burnMintInstrumentOf env.gg admin 0) admin
+  (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg govCid BurnMint (burnMintInstrumentOf env.gg admin 0) admin
   (governanceReplayNodeCid, _) <- nttGovernanceNodeCovering env.gg testNttGovernanceRootIdentity (parseVAA vaaBytes).hash
   coinFactoryCid <- submit env.gg do createCmd CoinFactory with admin = env.gg
   registrationFees <- registrationFeeAllocationsOf env.gg env.coreStateCid admin
@@ -101,7 +101,7 @@ testRegisterByVaaWithGuardianGovernanceAsInitialAdmin = do
   mgr.reserveCustodian === env.nttCustody
   mgr.managerAddress === nttManagerAddressFor env.gg registrant root.nextId
   mgr.instrumentId === burnMintInstrumentOf env.gg registrant 0
-  mgr.namespace === nttNamespaceFor mgr.instrumentId registrant root.nextId
+  mgr.namespace === nttBurnMintNamespaceFor mgr.instrumentId
   mgr.configEpoch === 0
 
 -- | initialAdmin 0 keeps the registering admin.

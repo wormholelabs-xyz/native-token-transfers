@@ -52,7 +52,7 @@ registerManagerByVaaAttempt env admin vaaSequence = do
     registrationBinding = nttRegistrationBindingFor testNttGovernanceRootIdentity env.gg admin 0
     tokenDecimals = 8
     initialAdmin = RegisteringAdminIsInitialAdmin
-  (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg governanceCid (burnMintInstrumentOf env.gg admin 0) admin
+  (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg governanceCid BurnMint (burnMintInstrumentOf env.gg admin 0) admin
   (governanceReplayNodeCid, _) <- nttGovernanceNodeCovering env.gg testNttGovernanceRootIdentity (parseVAA vaaBytes).hash
   registrationFees <- registrationFeeAllocationsOf env.gg env.coreStateCid admin
   fmap (\(_, managerCid, _, _, _) -> managerCid) <$> trySubmit (withReads env [admin] []) do
@@ -288,9 +288,9 @@ claimGuardianGovernanceReplayRootAttempt env claimant namespace = do
       claimedRootsNodeCid
 
 -- | The inbound paths consume in gg's trie under the manager's stored
--- namespace ('nttNamespaceFor' at registration, from the root's fresh
--- @nextId@). A second registration by the same admin gets another namespace
--- and address, and a root in an existing namespace needs gg authority.
+-- namespace ('nttDeploymentNamespaceFor' at registration). A second burn/mint
+-- registration by the same admin, of another instrument nonce, gets another
+-- namespace and address, and a root in an existing namespace needs gg authority.
 testInboundVaaRedeemsOncePerDeployment : Script ()
 testInboundVaaRedeemsOncePerDeployment = do
   env <- redTeamSetupWithPartyHintPrefix "Once"
@@ -298,7 +298,7 @@ testInboundVaaRedeemsOncePerDeployment = do
   recipient <- allocateParty "OnceRecipient"
   relayer <- allocateParty "OnceRelayer"
   firstManagerCid <- deployBurnMint env admin
-  secondManagerCid <- deployBurnMint env admin
+  secondManagerCid <- deployBurnMintWithInstrumentNonce env admin 1
   firstManager <- managerOf env firstManagerCid
   secondManager <- managerOf env secondManagerCid
   assertMsg "second registration shares the replay namespace" (firstManager.namespace /= secondManager.namespace)

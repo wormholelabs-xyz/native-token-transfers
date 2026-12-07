@@ -78,6 +78,27 @@ One version number identifies one build. Do not use a version number again
 for a different build. Participants use the package name and version to put
 the upgrades of a package in order.
 
+### Version 0.13.0 is not upgrade-compatible
+
+Version 0.13.0 builds against core 0.15.0 (`1c9e2ffa...`, SDK 3.7.3) and has
+the package id
+`7cdf56820e9a7a623002d53c286847104950120d2008ca71f0ba01e51ce42970`.
+`wormhole-genesis` 0.9.0 builds against `ntt` 0.13.0 and core 0.15.0. It has
+the package id
+`fcb134b25e2cb797e04e8f80396a8448908bd26a8d9346c99f645128e842e9e1`.
+
+Version 0.13.0 changes these values:
+
+- A burn/mint manager namespace is `nttBurnMintNamespaceFor instrumentId`:
+  `"ntt:" ‖ keccak256("wormhole:ntt-burn-mint-namespace:v1" ‖ instrument.admin ‖ instrument.id)`.
+  It has no admin and no `managerId`. Thus one instrument has one burn/mint
+  manager. A second registration fails on its claim (REDTEAM.md F-35).
+- A lock/unlock manager namespace is `nttLockUnlockNamespaceFor`. Its value
+  is the same as the 0.12.0 `nttNamespaceFor`.
+- `nttDeploymentNamespaceFor` selects the namespace by `NttTokenConfig`.
+- The `register` flow of the disclosure service needs the parameter
+  `token-config` (`BurnMint` or `LockUnlock`).
+
 ### Version 0.12.0 is not upgrade-compatible
 
 Version 0.12.0 builds against core 0.15.0 (`1c9e2ffa...`, SDK 3.7.3) and has
@@ -398,8 +419,9 @@ It calls `VerifyAndConsumeGuardianGovernanceVAA` with the gg authority of the
 root. The trie keeps each
 digest, so each registration VAA applies once, in any timestamp order.
 
-A registration has no other replay protection. A second registration with
-one VAA would make a second manager for the same instrument.
+The trie stops a second registration with one VAA. A second VAA for the same
+instrument fails on the claim of the burn/mint namespace (see "Instrument
+binding" below).
 
 The first genesis creates the root of the trie and records its claim pair in
 the claimed-roots tree, so no claim creates a second root. A re-genesis keeps
@@ -727,12 +749,13 @@ The deployer also gives `claimedRootsNodeCid` and its disclosure. To find the
 node, do these steps:
 
 1. Get the `register` flow from the disclosure service with the `admin`,
-   `instrument-admin` and `instrument-id` parameters.
+   `instrument-admin`, `instrument-id` and `token-config` parameters.
 2. Give the `covering claimed-roots GuardianGovernanceReplayNode` as `claimedRootsNodeCid`.
 
 The service reads the `nextId` of the `NttGovernance` root. It calculates
-`nttNamespaceFor instrumentId admin nextId` and gives it as `claimNamespace`,
-with `nextId` as `managerId`.
+`nttDeploymentNamespaceFor tokenConfig instrumentId admin nextId` and gives it
+as `claimNamespace`, with `nextId` as `managerId`. A burn/mint namespace is the
+same for each admin and each `nextId`.
 
 The node covers `claimedRootDigest gg namespace` in the `gg` claimed-roots
 tree. `ClaimGuardianGovernanceReplayRoot` records this digest. A second registration of one
@@ -1379,10 +1402,21 @@ a manager to it. This is the role of the `setMinter` pointer of EVM NTT. Here
 it attaches to the immutable instrument identity, not to a mutable token field
 (`TestNtt:testBurnMintInstrumentIsExclusiveToItsAdmin`).
 
-Two consequences follow:
+The burn/mint namespace also binds to the instrument identity:
+`nttBurnMintNamespaceFor` hashes the instrument admin and id only. The core
+records each `(gg, namespace)` claim one time in the `gg` claimed-roots tree.
+This tree is a claimed-instruments set that the core splits into bounded nodes.
+Thus a second burn/mint registration of one instrument fails, with a new VAA,
+without a VAA, or on a second root
+(`Test.TestBurnMintInstrumentHasOneManager`).
+
+Three consequences follow:
 
 - The admin party must be durable. Nobody can re-point the binding. Recovery
   from a lost admin party needs a new instrument and a holder migration.
+- No choice archives an `NttManager`. If the burn/mint manager of an
+  instrument stops working, nothing can replace it for that instrument.
+  Recovery needs a new instrument or a new namespace tag in a later package.
 - The creator must create the instrument with the binding already in its id.
   This is a deployment-setup need. The code documents it and does not enforce
   it.

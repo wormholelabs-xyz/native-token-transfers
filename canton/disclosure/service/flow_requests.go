@@ -14,19 +14,21 @@ const maxFlowQueryBytes = 1024
 // percentEncodedBytesPerByte is the length of one byte as %XX.
 const percentEncodedBytesPerByte = 3
 
-// maxRegisterQueryBytes fits each register parameter at its maximum length, fully
-// percent-encoded. Parameter names count unencoded. vaa-digest comes with by-vaa=true only.
+// maxRegisterQueryBytes fits the longest valid register query, each value at its maximum length and
+// fully percent-encoded. Parameter names count unencoded. vaa-digest comes with by-vaa=true only,
+// and by-vaa=true with token-config=BurnMint only.
 const maxRegisterQueryBytes = len("gg=") + percentEncodedBytesPerByte*maxPartyIDBytes +
 	len("&by-vaa=") + percentEncodedBytesPerByte*len("true") +
 	len("&admin=") + percentEncodedBytesPerByte*maxPartyIDBytes +
 	len("&instrument-admin=") + percentEncodedBytesPerByte*maxPartyIDBytes +
 	len("&instrument-id=") + percentEncodedBytesPerByte*instrumentIDMaxBytes +
+	len("&token-config=") + percentEncodedBytesPerByte*len(tokenConfigBurnMint) +
 	len("&vaa-digest=") + percentEncodedBytesPerByte*64
 
-// Compile-time: maxRegisterQueryBytes == 4098.
+// Compile-time: maxRegisterQueryBytes == 4136.
 const (
-	_ = uint(maxRegisterQueryBytes - 4098)
-	_ = uint(4098 - maxRegisterQueryBytes)
+	_ = uint(maxRegisterQueryBytes - 4136)
+	_ = uint(4136 - maxRegisterQueryBytes)
 )
 
 // maxNamedPreapprovalFlowQueryBytes fits the release parameters at their maximum length, the
@@ -67,7 +69,7 @@ var flowParamNames = map[string][]string{
 	"set-peer":     {"manager", "digest"},
 	"accept-admin": {"manager", "digest", "preapproval"},
 	"transfer":     {"manager", "preapproval", "omit-preapproval"},
-	"register":     {"gg", "by-vaa", "admin", "instrument-admin", "instrument-id", "vaa-digest"},
+	"register":     {"gg", "by-vaa", "admin", "instrument-admin", "instrument-id", "token-config", "vaa-digest"},
 	"consolidate":  {"manager"},
 }
 
@@ -234,6 +236,7 @@ type transferRequest struct {
 type registerRequest struct {
 	guardianGovernance partyID // optional
 	byVAA              bool
+	tokenConfig        nttTokenConfig
 	admin              partyID // the registering admin
 	instrumentAdmin    partyID
 	instrumentID       instrumentIDText
@@ -354,9 +357,25 @@ func parseFlowRequest(flowName, rawQuery string) (flowRequest, error) {
 		if err != nil {
 			return nil, err
 		}
+		rawTokenConfig, err := requiredParam(params, "token-config")
+		if err != nil {
+			return nil, err
+		}
+		tokenConfig, err := parseNttTokenConfig(rawTokenConfig)
+		if err != nil {
+			return nil, err
+		}
+		// RegisterManagerByVaa registers BurnMint only.
+		if byVAA && !tokenConfig.isBurnMint() {
+			return nil, newFlowError(http.StatusBadRequest, "token-config must be %s when by-vaa=true", tokenConfigBurnMint)
+		}
 		// RegisterManagerByVaa builds the InstrumentId with admin = guardianGovernance.
 		if byVAA && instrumentAdmin != guardianGovernance {
 			return nil, newFlowError(http.StatusBadRequest, "instrument-admin must be gg when by-vaa=true")
+		}
+		// RegisterManager requires gg to administer a BurnMint instrument. Without gg, assembleRegister checks it.
+		if tokenConfig.isBurnMint() && guardianGovernance != "" && instrumentAdmin != guardianGovernance {
+			return nil, newFlowError(http.StatusBadRequest, "instrument-admin must be gg with token-config=%s", tokenConfigBurnMint)
 		}
 		rawInstrumentID, err := requiredParam(params, "instrument-id")
 		if err != nil {
@@ -376,7 +395,8 @@ func parseFlowRequest(flowName, rawQuery string) (flowRequest, error) {
 				return nil, err
 			}
 		}
-		return registerRequest{guardianGovernance: guardianGovernance, byVAA: byVAA, admin: admin, instrumentAdmin: instrumentAdmin, instrumentID: instrumentID, vaaDigest: vaaDigest}, nil
+		return registerRequest{guardianGovernance: guardianGovernance, byVAA: byVAA, tokenConfig: tokenConfig, admin: admin,
+			instrumentAdmin: instrumentAdmin, instrumentID: instrumentID, vaaDigest: vaaDigest}, nil
 	default:
 		panic("disclosure-service: flowParamNames and parseFlowRequest disagree on flow " + flowName)
 	}

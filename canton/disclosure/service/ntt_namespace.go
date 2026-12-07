@@ -11,14 +11,16 @@ import (
 	"unicode/utf8"
 )
 
-// NTT Wormhole.Ntt.Manager.nttNamespaceFromText constants.
+// Wormhole.Ntt.Manager nttLockUnlockNamespaceFromText and nttBurnMintNamespaceFromText constants.
+// The tags are hashed without a length prefix: neither may be a prefix of the other.
 const (
-	nttNamespaceDomainTag  = "wormhole:ntt-namespace:v1"
-	nttNamespacePrefix     = "ntt:"
-	nttNamespaceCharacters = len(nttNamespacePrefix) + 2*keccak256DigestByteCount
-	instrumentIDMinBytes   = 1
-	instrumentIDMaxBytes   = maxRegistryIdentifierLength
-	nttManagerIDMaxDecimal = "9223372036854775807"
+	nttLockUnlockNamespaceDomainTag = "wormhole:ntt-namespace:v1"
+	nttBurnMintNamespaceDomainTag   = "wormhole:ntt-burn-mint-namespace:v1"
+	nttNamespacePrefix              = "ntt:"
+	nttNamespaceCharacters          = len(nttNamespacePrefix) + 2*keccak256DigestByteCount
+	instrumentIDMinBytes            = 1
+	instrumentIDMaxBytes            = maxRegistryIdentifierLength
+	nttManagerIDMaxDecimal          = "9223372036854775807"
 )
 
 // Compile-time: the derived namespace fits the core replay-namespace bounds.
@@ -79,29 +81,81 @@ func parseNttManagerID(rawManagerID json.Number, fieldLabel string) (nttManagerI
 	return managerID, nil
 }
 
-// nttNamespace is Wormhole.Ntt.Manager.nttNamespaceFromText:
+// nttTokenConfig is the NttTokenConfig of a registration. Only parseNttTokenConfig builds one.
+type nttTokenConfig struct{ damlConstructorName string }
+
+// parseNttTokenConfig accepts only the Daml constructor names BurnMint and LockUnlock.
+func parseNttTokenConfig(raw string) (nttTokenConfig, error) {
+	switch raw {
+	case tokenConfigBurnMint, tokenConfigLockUnlock:
+		return nttTokenConfig{damlConstructorName: raw}, nil
+	default:
+		return nttTokenConfig{}, newFlowError(http.StatusBadRequest, "token-config must be %s or %s, got %q",
+			tokenConfigBurnMint, tokenConfigLockUnlock, truncateForError(raw))
+	}
+}
+
+func (tokenConfig nttTokenConfig) String() string { return tokenConfig.damlConstructorName }
+
+func (tokenConfig nttTokenConfig) isBurnMint() bool {
+	switch tokenConfig.damlConstructorName {
+	case tokenConfigBurnMint:
+		return true
+	case tokenConfigLockUnlock:
+		return false
+	default:
+		panic("disclosure-service: nttTokenConfig of an unparsed token-config")
+	}
+}
+
+// nttDeploymentNamespace is Wormhole.Ntt.Manager.nttDeploymentNamespaceFor.
+func nttDeploymentNamespace(tokenConfig nttTokenConfig, instrumentAdmin partyID, instrumentID instrumentIDText, admin partyID, managerID nttManagerID) replayNamespace {
+	if tokenConfig.isBurnMint() {
+		return nttBurnMintNamespace(instrumentAdmin, instrumentID)
+	}
+	return nttLockUnlockNamespace(instrumentAdmin, instrumentID, admin, managerID)
+}
+
+// nttLockUnlockNamespace is Wormhole.Ntt.Manager.nttLockUnlockNamespaceFromText:
 // "ntt:" ‖ hex(keccak256(utf8(tag) ‖ lp(instrumentAdmin) ‖ lp(instrumentID) ‖ lp(admin) ‖ be64(managerID))).
-func nttNamespace(instrumentAdmin partyID, instrumentID instrumentIDText, admin partyID, managerID nttManagerID) replayNamespace {
+func nttLockUnlockNamespace(instrumentAdmin partyID, instrumentID instrumentIDText, admin partyID, managerID nttManagerID) replayNamespace {
 	// SECURITY: intToBytesN managerId 8 aborts outside 0 to 2^64-1; Daml Int caps it at 2^63-1.
 	if managerID.idNumber > uint64(1<<63-1) {
-		panic("disclosure-service: nttNamespace managerId exceeds 2^63-1")
+		panic("disclosure-service: nttLockUnlockNamespace managerId exceeds 2^63-1")
 	}
 	if instrumentID.instrumentIDUTF8Text == "" {
-		panic("disclosure-service: nttNamespace of an unparsed instrument id")
+		panic("disclosure-service: nttLockUnlockNamespace of an unparsed instrument id")
 	}
-	preimage := []byte(nttNamespaceDomainTag)
+	preimage := []byte(nttLockUnlockNamespaceDomainTag)
 	preimage = append(preimage, coreLengthPrefixed([]byte(instrumentAdmin))...)
 	preimage = append(preimage, coreLengthPrefixed([]byte(instrumentID.instrumentIDUTF8Text))...)
 	preimage = append(preimage, coreLengthPrefixed([]byte(admin))...)
 	preimage = binary.BigEndian.AppendUint64(preimage, managerID.idNumber)
+	return nttNamespaceOfPreimage(preimage)
+}
+
+// nttBurnMintNamespace is Wormhole.Ntt.Manager.nttBurnMintNamespaceFromText:
+// "ntt:" ‖ hex(keccak256(utf8(tag) ‖ lp(instrumentAdmin) ‖ lp(instrumentID))). One per instrument.
+func nttBurnMintNamespace(instrumentAdmin partyID, instrumentID instrumentIDText) replayNamespace {
+	if instrumentID.instrumentIDUTF8Text == "" {
+		panic("disclosure-service: nttBurnMintNamespace of an unparsed instrument id")
+	}
+	preimage := []byte(nttBurnMintNamespaceDomainTag)
+	preimage = append(preimage, coreLengthPrefixed([]byte(instrumentAdmin))...)
+	preimage = append(preimage, coreLengthPrefixed([]byte(instrumentID.instrumentIDUTF8Text))...)
+	return nttNamespaceOfPreimage(preimage)
+}
+
+// nttNamespaceOfPreimage is "ntt:" ‖ hex(keccak256(preimage)), checked as a replay namespace.
+func nttNamespaceOfPreimage(preimage []byte) replayNamespace {
 	digest := keccak256Digest(preimage)
 	namespaceText := nttNamespacePrefix + hex.EncodeToString(digest[:])
 	if len(namespaceText) != nttNamespaceCharacters {
-		panic("disclosure-service: nttNamespace is not 68 characters")
+		panic("disclosure-service: NTT namespace is not 68 characters")
 	}
 	namespace, err := parseReplayNamespace(namespaceText)
 	if err != nil {
-		panic("disclosure-service: nttNamespace is not a valid replay namespace: " + err.Error())
+		panic("disclosure-service: NTT namespace is not a valid replay namespace: " + err.Error())
 	}
 	return namespace
 }

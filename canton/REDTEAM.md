@@ -520,6 +520,34 @@ and donation checks that the sender owns its inputs. No path takes a governance 
 contract id as text, so a VAA cannot name a holding. Tests:
 `TestTrackedCustody`.
 
+## One manager for each burn/mint instrument (F-35)
+
+### Cause
+
+Each manager namespace hashed the `managerId`. Two registration VAAs with the
+same root identity, admin and nonce bind one instrument. Each registration took
+a new `managerId`, so each one claimed a different namespace. Two managers could
+then mint the same instrument. A second guardian quorum signature is necessary,
+so this is a governance error and not an external attack.
+
+### Fix
+
+From `ntt` 0.13.0, a burn/mint namespace is
+`keccak256("wormhole:ntt-burn-mint-namespace:v1" ‖ instrument.admin ‖ instrument.id)`.
+It has no admin and no `managerId`. The `gg` claimed-roots tree records each
+`(gg, namespace)` claim one time. Thus a second burn/mint registration of an
+instrument fails with "digest already consumed": by VAA, without a VAA, or on a
+second `NttGovernance` root. A lock/unlock namespace keeps the admin and
+`managerId` and has its own tag. One instrument can have many lock/unlock
+managers, and they mint nothing. Neither tag is a prefix of the other.
+
+Accepted: no choice archives an `NttManager`. If the burn/mint manager of an
+instrument stops working, nothing can replace it for that instrument. Only a
+new tag version in a later package can replace it. Tests:
+`TestBurnMintInstrumentHasOneManager`, `testNttNamespaceTagsArePrefixFree`,
+`testNttBurnMintNamespaceIsTheInstrumentNamespace`, `testNamespaceVector`,
+`testReGenesisReplacesEarlierRoots`.
+
 ## Observations with no finding
 
 - `ConsolidateCustody` is permissionless. A caller can merge the pot of a sibling deployment with the same admin into one pot. The ledger caps still hold. The sibling hint then points to an archived holding, and the sibling must use explicit holdings or a new consolidation.

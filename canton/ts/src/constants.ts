@@ -6,7 +6,7 @@ export const NTT_PACKAGE_NAME = "ntt";
 
 /** Package id of the pinned ntt package 0.12.0 (on wormhole-core 0.15.0; GuardianGovernanceReplayNode tries) */
 export const NTT_PACKAGE_ID =
-  "c6964fe35f223228822d389cd85b1384cf65f5ee9a01b5e7cc1849a5d307850e";
+  "7cdf56820e9a7a623002d53c286847104950120d2008ca71f0ba01e51ce42970";
 
 /** The pinned ntt package of a network: the current id, and a retiring one during an upgrade */
 export type NttPackageIds = CorePackageIds;

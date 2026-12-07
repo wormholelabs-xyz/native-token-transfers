@@ -53,10 +53,12 @@ template NttGovernance
     -- gg authority (transceiver owner, replay consumer) is inherited from this
     -- contract's signatories. Burn/mint: the instrument admin co-signs.
     --
-    -- Namespace is @"ntt:" <> keccak256(tag ‖ instrument.admin ‖ instrument.id ‖
-    -- registering admin ‖ managerId)@ ('nttNamespaceFor'); manager and transceiver
-    -- addresses bind to the registering @admin@ ('nttManagerAddressFor'). All are
-    -- computed once and stored, so they survive 'Wormhole.Ntt.Manager.TransferAdmin'.
+    -- Namespace ('nttDeploymentNamespaceFor'): burn/mint is @"ntt:" <>
+    -- keccak256(tag ‖ instrument.admin ‖ instrument.id)@, so a second burn/mint
+    -- registration of one instrument fails on its claim; lock/unlock also hashes the
+    -- registering admin and managerId. Manager and transceiver addresses bind to the
+    -- registering @admin@ ('nttManagerAddressFor'). All are computed once and stored,
+    -- so they survive 'Wormhole.Ntt.Manager.TransferAdmin'.
     --
     -- A lock/unlock reserve belongs to the registering @admin@ until
     -- 'Wormhole.Ntt.Manager.TransferAdmin' moves it to @nttCustody@, so an unvetted
@@ -224,7 +226,7 @@ template NttGovernance
 -- the core's 'nttGovernanceReplayNamespacePrefix' and 64 hex digits (79 characters).
 --
 -- SECURITY: only 'RegisterManagerByVaa' consumes into this trie. Each other NTT
--- 'VerifyAndConsumeGuardianGovernanceVAA' passes the stored @manager.namespace@ ('nttNamespaceFor').
+-- 'VerifyAndConsumeGuardianGovernanceVAA' passes the stored @manager.namespace@ ('nttDeploymentNamespaceFor').
 nttGovernanceReplayNamespaceFor : NttGovernanceRootIdentity -> Text
 nttGovernanceReplayNamespaceFor rootIdentity =
   let namespace = nttGovernanceReplayNamespacePrefix <> hexTextOf rootIdentity
@@ -297,10 +299,11 @@ registerManagerBody ManagerRegistration{..} = do
       (emitter.owner == guardianGovernance)
 
     let managerAddress = nttManagerAddressFor guardianGovernance admin managerId
-        namespace = nttNamespaceFor instrumentId admin managerId
+        namespace = nttDeploymentNamespaceFor tokenConfig instrumentId admin managerId
 
     -- Replay-trie root scoped under gg by namespace; the core consumes the
-    -- (gg, namespace) claim digest, so a second root fails.
+    -- (gg, namespace) claim digest, so a second root fails. SECURITY: a burn/mint
+    -- namespace hashes the instrument only, so this claim allows one burn/mint manager per instrument.
     assertMsg "ntt: deployment namespace is not an NTT manager namespace" (checkReplayNamespaceIsNttManager namespace)
     rootCid <- exercise replayRootRegistryCid ClaimGuardianGovernanceReplayRoot with
       namespace

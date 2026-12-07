@@ -549,12 +549,12 @@ isClaimedRootsNodeOf : Party -> GuardianGovernanceReplayNode -> Bool
 isClaimedRootsNodeOf gg node =
   node.guardianGovernance == gg && node.namespace == claimedRootsNamespace
 
--- | The replay namespace of the next 'RegisterManagerByVaa' on @nttGovernanceCid@.
+-- | The replay namespace of a 'RegisterManagerByVaa' of @(admin, instrumentNonce)@ on the live
+-- root @nttGovernanceCid@: the burn/mint namespace of the instrument, for every @nextId@.
 registrationNamespaceOf : Party -> ContractId NttGovernance -> Party -> Int -> Script Text
 registrationNamespaceOf gg nttGovernanceCid admin instrumentNonce = do
-  Some nttGovernance <- queryContractId gg nttGovernanceCid
-  let instrumentId = InstrumentId with admin = gg, id = nttInstrumentIdFor admin instrumentNonce
-  pure (nttNamespaceFor instrumentId admin nttGovernance.nextId)
+  Some _ <- queryContractId gg nttGovernanceCid
+  pure (nttBurnMintNamespaceFor (InstrumentId with admin = gg, id = nttInstrumentIdFor admin instrumentNonce))
 
 -- | The claimed-roots nodes of @gg@ that cover the claim digest of @(gg, namespace)@.
 claimedRootsNodesCoveringPair : Party -> Text -> Script [(ContractId GuardianGovernanceReplayNode, GuardianGovernanceReplayNode)]
@@ -904,7 +904,8 @@ checkEarlierRootsActivity caseName expectedActive history = do
 -- | A re-genesis archives the earlier roots in the accept transaction, keeps the
 -- governance replay tries, and seeds the id floors and root identity. Each earlier
 -- VAA is then rejected on the new roots and on the archived ones. A fresh VAA
--- applies once: on the new roots only.
+-- applies once: on the new roots only. A fresh VAA of the earlier burn/mint
+-- instrument fails on the claim: the instrument keeps its one manager.
 testReGenesisReplacesEarlierRoots : Script ()
 testReGenesisReplacesEarlierRoots = do
   history <- genesisWithHistory "Replace"
@@ -939,6 +940,7 @@ testReGenesisReplacesEarlierRoots = do
   newRootIdentity === history.rootIdentity
 
   freshRegisterVaa <- registerVaaFor key gg admin history.rootIdentity 4
+  freshRegisterVaaOfNewInstrument <- signGovernanceVaa key 6 (registerPayloadFor history.rootIdentity gg admin 1)
   freshTransferFeesVaa <- signGovernanceVaa key 5 (transferFeesPayload 7 (bytes32Of "fresh fee recipient"))
   checkGovernanceCasesRejected
     [ GovernanceRejectionCase "earlier SetMessageFee on the new CoreState"
@@ -959,8 +961,10 @@ testReGenesisReplacesEarlierRoots = do
   feeWithdrawals <- query @FeeWithdrawalAuthorization gg
   sort [ withdrawal.vaaHash | (_, withdrawal) <- feeWithdrawals ]
     === sort [(parseVAA history.transferFeesVaa).hash, (parseVAA freshTransferFeesVaa).hash]
-  newManagerCid <- registerManagerByVaaAttempt gg (newRoots with coreStateCid = newCoreStateCid) admin 0 freshRegisterVaa
-    >>= expectSuccess "fresh RegisterBurnMintManager"
+  discardResult (registerManagerByVaaAttempt gg (newRoots with coreStateCid = newCoreStateCid) admin 0 freshRegisterVaa)
+    >>= checkRejection "fresh RegisterBurnMintManager of the earlier instrument" (RejectedWithMessage "digest already consumed")
+  newManagerCid <- registerManagerByVaaAttempt gg (newRoots with coreStateCid = newCoreStateCid) admin 1 freshRegisterVaaOfNewInstrument
+    >>= expectSuccess "fresh RegisterBurnMintManager of a new instrument"
   Some newManager <- queryContractId gg newManagerCid
   newManager.managerId === history.earlierManager.managerId + 1
   assertMsg "the new manager reuses the earlier manager address" (newManager.managerAddress /= history.earlierManager.managerAddress)
