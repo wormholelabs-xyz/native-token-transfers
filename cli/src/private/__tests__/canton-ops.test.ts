@@ -1212,6 +1212,12 @@ describe("cantonSend retry safety (F-39, F-37)", () => {
     expect(journalAtSubmit).toEqual({
       ...journalEntry({ ledgerEndBeforeSubmit: 100 }),
       createdAt: expect.any(String),
+      outcome: {
+        kind: "pending",
+        attemptId: expect.stringMatching(
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+        ),
+      },
     });
     expect(context.journal.readEntry(sendCommandId())!.outcome).toEqual({
       kind: "committed",

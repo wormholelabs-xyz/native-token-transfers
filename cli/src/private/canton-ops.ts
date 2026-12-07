@@ -51,6 +51,7 @@ import {
 } from "./types.js";
 import type { ParsedTransferVaa } from "./vaa.js";
 import {
+  newSendAttemptId,
   parseCantonSendCommandId,
   type CantonSendCommandId,
   type CantonSendJournal,
@@ -221,8 +222,8 @@ const DEFINITE_REFUSAL_LEDGER_CODES: ReadonlySet<string> = new Set([
   "DAML_FAILURE",
   "DAML_AUTHORIZATION_ERROR",
   "CONTRACT_NOT_FOUND",
-  "INACTIVE_CONTRACTS",
-  "LOCKED_CONTRACTS",
+  "LOCAL_VERDICT_INACTIVE_CONTRACTS",
+  "LOCAL_VERDICT_LOCKED_CONTRACTS",
   "INVALID_ARGUMENT",
   "INVALID_FIELD",
   "MISSING_FIELD",
@@ -404,11 +405,11 @@ export async function searchCommandCompletions(
   ledger: CantonLedgerClient,
   query: CommandCompletionQuery
 ): Promise<CommandCompletionSearchResult> {
-  // Offsets up to prunedOffset are gone; the search reads only offsets after beginExclusive.
+  // The completions API requires beginExclusive above the pruning offset.
   const prunedOffset = await readParticipantPrunedOffset(ledger);
-  if (prunedOffset > query.beginExclusive)
+  if (prunedOffset > 0 && prunedOffset >= query.beginExclusive)
     throw new Error(
-      `the participant pruned up to offset ${prunedOffset}, after the search start ${query.beginExclusive}; the completions of command ${query.commandId} are not readable`
+      `the participant pruned up to offset ${prunedOffset}, at or after the search start ${query.beginExclusive}; the completions of command ${query.commandId} are not readable`
     );
   const searchEnd = await ledger.ledgerEnd();
   if (searchEnd < query.beginExclusive)
@@ -425,8 +426,9 @@ export async function searchCommandCompletions(
         searchedTo: pageStart,
       };
     // Deprecated since Canton 3.5, served by 3.7.3. Its successor /v2/commands/command-completions
-    // takes no user id: its pages hold every user's commands for the party, which the page bound
-    // covers less of. The participant deduplicates per user id, so the search is per user.
+    // has no user id in the request, but its completions carry userId, so a client-side filter
+    // would serve too. This endpoint filters by user id on the participant: fewer pages to the
+    // ledger end within COMPLETIONS_PAGES_MAX. A page-budget trade-off.
     const response = await ledger.request(
       "POST",
       `/v2/commands/completions?limit=${COMPLETIONS_PAGE_LIMIT}&stream_idle_timeout_ms=${COMPLETIONS_IDLE_TIMEOUT_MS}`,
@@ -705,10 +707,11 @@ function submitFailureCause(
 function recordRejectedInJournal(
   journal: CantonSendJournal,
   commandId: CantonSendCommandId,
+  attemptId: string,
   ledgerErrorCode: string
 ): void {
   try {
-    journal.recordRejected(commandId, ledgerErrorCode);
+    journal.recordRejected(commandId, attemptId, ledgerErrorCode);
   } catch (err) {
     console.log(
       `  the journal entry ${journal.entryPath(commandId)} did not record the rejection (${(err as Error).message})`
@@ -796,7 +799,9 @@ export async function cantonSend(
     console.log(dryRunLine(transaction));
     return undefined;
   }
+  let submissionAttemptId: string;
   if (!journaled) {
+    submissionAttemptId = newSendAttemptId();
     const ledgerEndBeforeSubmit = await clients.ledger.ledgerEnd();
     journal.createEntry({
       version: 1,
@@ -808,12 +813,12 @@ export async function cantonSend(
       inputHoldingCids,
       ledgerEndBeforeSubmit,
       createdAt: new Date().toISOString(),
-      outcome: { kind: "pending" },
+      outcome: { kind: "pending", attemptId: submissionAttemptId },
     });
     console.log(
       `  journal ${journalPath}, ledger end ${ledgerEndBeforeSubmit}`
     );
-  } else journal.recordPending(commandId);
+  } else submissionAttemptId = journal.recordPending(commandId);
   let submitted: Awaited<ReturnType<typeof submit>>;
   let lastLedgerClientFailure: unknown;
   try {
@@ -848,6 +853,7 @@ export async function cantonSend(
           recordRejectedInJournal(
             journal,
             commandId,
+            submissionAttemptId,
             (err as CantonLedgerError).code!
           );
         throw new Error(

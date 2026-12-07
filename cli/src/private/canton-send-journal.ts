@@ -1,5 +1,6 @@
 // Local journal of Canton sends: one JSON file per command id, written before the submit. A retry reads
 // its entry to pin the first submission's input holdings and to start the completions check.
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
@@ -26,7 +27,13 @@ const ENTRY_FILE_PATTERN = /^ntt-private-send-[0-9a-f]{64}\.json$/;
 /** "<entry file>.<writer process id>.tmp" */
 const TEMPORARY_FILE_PATTERN =
   /^ntt-private-send-[0-9a-f]{64}\.json\.([1-9][0-9]{0,9})\.tmp$/;
+/** "<entry file>.lock", holding the process id of the writer of an outcome */
+const LOCK_FILE_PATTERN = /^ntt-private-send-[0-9a-f]{64}\.json\.lock$/;
+const ENTRY_LOCK_ATTEMPTS_MAX = 20;
+const ENTRY_LOCK_WAIT_MS = 25;
 const LEDGER_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,127}$/;
+const ATTEMPT_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** Ledger API UserIdString: at most 128 characters; no comma or parenthesis (a changeId separates on them) */
 const USER_ID_PATTERN = /^[a-zA-Z0-9@^$.!`\-#+'~_|:]{1,128}$/;
 const UPDATE_ID_PATTERN = /^[a-zA-Z0-9:._\-#/ ]{1,255}$/;
@@ -72,11 +79,12 @@ export interface CantonSendJournalEntry {
 }
 
 /**
- * pending: a submission can still commit. committed: the ledger committed the command.
- * rejected: the participant definitely refused the only submission; the command never committed.
+ * pending: a submission can still commit; attemptId names the run that submits it. committed: the
+ * ledger committed the command. rejected: the participant definitely refused the only submission;
+ * the command never committed.
  */
 export type CantonSendOutcome =
-  | { kind: "pending" }
+  | { kind: "pending"; attemptId: string }
   | { kind: "committed"; updateId: string }
   | { kind: "rejected"; ledgerErrorCode: string };
 
@@ -140,10 +148,16 @@ function parseOutcome(value: unknown): CantonSendOutcome {
     throw new Error("journal entry outcome is not an object");
   const fields = Object.keys(value).sort().join(",");
   switch (value["kind"]) {
-    case "pending":
-      if (fields !== "kind")
+    case "pending": {
+      const attemptId = value["attemptId"];
+      if (fields !== "attemptId,kind")
         throw new Error(`journal entry outcome pending has fields ${fields}`);
-      return { kind: "pending" };
+      if (typeof attemptId !== "string" || !ATTEMPT_ID_PATTERN.test(attemptId))
+        throw new Error(
+          `journal entry attempt id ${JSON.stringify(attemptId)} is not a UUID`
+        );
+      return { kind: "pending", attemptId };
+    }
     case "committed": {
       const updateId = value["updateId"];
       if (fields !== "kind,updateId")
@@ -207,7 +221,15 @@ function isMissingFileError(err: unknown): boolean {
   return (err as NodeJS.ErrnoException).code === "ENOENT";
 }
 
-/** True unless the process is known to have exited */
+/** A new id of one run's submission, for a pending outcome */
+export function newSendAttemptId(): string {
+  return randomUUID();
+}
+
+/**
+ * True unless the process is known to have exited. A process id that the system reused counts as a
+ * running writer, so its file is kept: conservative.
+ */
 function isProcessRunning(processId: number): boolean {
   try {
     process.kill(processId, 0);
@@ -288,34 +310,113 @@ export class CantonSendJournal {
     return entryPath;
   }
 
+  /** A commit is a ledger fact: it replaces a pending or rejected outcome of any attempt */
   recordCommitted(commandId: CantonSendCommandId, updateId: string): void {
-    const entry = this.requireEntry(commandId);
-    if (entry.outcome.kind === "committed") {
-      if (entry.outcome.updateId === updateId) return;
-      throw new Error(
-        `journal entry of command ${commandId} records update ${entry.outcome.updateId}, not ${updateId}`
-      );
-    }
-    this.replaceEntry({ ...entry, outcome: { kind: "committed", updateId } });
-  }
-
-  /** Only for the sole submission of an entry: a rejected entry is evictable */
-  recordRejected(
-    commandId: CantonSendCommandId,
-    ledgerErrorCode: string
-  ): void {
-    const entry = this.requireEntryNotCommitted(commandId);
-    this.replaceEntry({
-      ...entry,
-      outcome: { kind: "rejected", ledgerErrorCode },
+    this.withEntryLock(commandId, () => {
+      const entry = this.requireEntry(commandId);
+      if (entry.outcome.kind === "committed") {
+        if (entry.outcome.updateId === updateId) return;
+        throw new Error(
+          `journal entry of command ${commandId} records update ${entry.outcome.updateId}, not ${updateId}`
+        );
+      }
+      this.replaceEntry({ ...entry, outcome: { kind: "committed", updateId } });
     });
   }
 
-  /** Before a retry submits: the entry can commit again */
-  recordPending(commandId: CantonSendCommandId): void {
-    const entry = this.requireEntryNotCommitted(commandId);
-    if (entry.outcome.kind === "pending") return;
-    this.replaceEntry({ ...entry, outcome: { kind: "pending" } });
+  /**
+   * For the sole submission of an entry, which makes it evictable. Writes only while the entry is
+   * still pending with `attemptId`: a newer retry's pending outcome stays.
+   */
+  recordRejected(
+    commandId: CantonSendCommandId,
+    attemptId: string,
+    ledgerErrorCode: string
+  ): void {
+    this.withEntryLock(commandId, () => {
+      const entry = this.requireEntryNotCommitted(commandId);
+      if (
+        entry.outcome.kind !== "pending" ||
+        entry.outcome.attemptId !== attemptId
+      )
+        throw new Error(
+          `journal entry of command ${commandId} is no longer attempt ${attemptId}; the rejection is not recorded`
+        );
+      this.replaceEntry({
+        ...entry,
+        outcome: { kind: "rejected", ledgerErrorCode },
+      });
+    });
+  }
+
+  /** Before a retry submits: a new pending attempt; returns its id */
+  recordPending(commandId: CantonSendCommandId): string {
+    const attemptId = newSendAttemptId();
+    this.withEntryLock(commandId, () => {
+      const entry = this.requireEntryNotCommitted(commandId);
+      this.replaceEntry({ ...entry, outcome: { kind: "pending", attemptId } });
+    });
+    return attemptId;
+  }
+
+  /**
+   * Runs an outcome write while this process holds "<entry file>.lock" (created exclusively). Waits
+   * at most ENTRY_LOCK_ATTEMPTS_MAX x ENTRY_LOCK_WAIT_MS for a running writer; removes the lock of
+   * an exited writer.
+   */
+  private withEntryLock(
+    commandId: CantonSendCommandId,
+    writeOutcome: () => void
+  ): void {
+    const lockPath = `${this.entryPath(commandId)}.lock`;
+    let holderProcessId = 0;
+    for (let attempt = 1; attempt <= ENTRY_LOCK_ATTEMPTS_MAX; attempt++) {
+      let descriptor: number;
+      try {
+        descriptor = fs.openSync(lockPath, "wx", 0o600);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+        holderProcessId = this.lockHolderProcessId(lockPath);
+        // 0: the holder has not written its process id yet.
+        if (holderProcessId === 0 || isProcessRunning(holderProcessId))
+          Atomics.wait(
+            new Int32Array(new SharedArrayBuffer(4)),
+            0,
+            0,
+            ENTRY_LOCK_WAIT_MS
+          );
+        else fs.rmSync(lockPath, { force: true });
+        continue;
+      }
+      try {
+        fs.writeSync(descriptor, String(process.pid));
+      } finally {
+        fs.closeSync(descriptor);
+      }
+      try {
+        writeOutcome();
+      } finally {
+        fs.rmSync(lockPath, { force: true });
+      }
+      return;
+    }
+    throw new Error(
+      holderProcessId > 0
+        ? `journal entry ${this.entryPath(commandId)} is locked by running process ${holderProcessId}`
+        : `journal entry ${this.entryPath(commandId)} is locked; ${lockPath} holds no process id. Remove it when no ntt send runs`
+    );
+  }
+
+  /** The process id in a lock file; 0 when it vanished or holds no process id */
+  private lockHolderProcessId(lockPath: string): number {
+    let text: string;
+    try {
+      text = fs.readFileSync(lockPath, "utf8");
+    } catch (err) {
+      if (isMissingFileError(err)) return 0;
+      throw err;
+    }
+    return /^[1-9][0-9]{0,9}$/.test(text) ? Number(text) : 0;
   }
 
   private existingEntryError(commandId: CantonSendCommandId): Error {
@@ -407,10 +508,14 @@ export class CantonSendJournal {
     const names = fs.readdirSync(this.directory);
     let liveTemporaryFiles = 0;
     for (const name of names) {
-      const writerProcessId = TEMPORARY_FILE_PATTERN.exec(name)?.[1];
-      if (writerProcessId === undefined) continue;
-      if (isProcessRunning(Number(writerProcessId))) liveTemporaryFiles++;
-      else fs.rmSync(path.join(this.directory, name), { force: true });
+      const filePath = path.join(this.directory, name);
+      const writerProcessId = LOCK_FILE_PATTERN.test(name)
+        ? this.lockHolderProcessId(filePath)
+        : Number(TEMPORARY_FILE_PATTERN.exec(name)?.[1] ?? Number.NaN);
+      if (Number.isNaN(writerProcessId)) continue;
+      if (writerProcessId === 0 || isProcessRunning(writerProcessId))
+        liveTemporaryFiles++;
+      else fs.rmSync(filePath, { force: true });
     }
     const commandIds = names
       .filter((name) => ENTRY_FILE_PATTERN.test(name))
