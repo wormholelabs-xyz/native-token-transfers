@@ -32,8 +32,8 @@ const (
 	maxCoreContractIDHexLength = 254
 )
 
-// pinnedCorePackageID is the main package id of canton/dars/wormhole-core-0.14.0.dar.
-const pinnedCorePackageID = "019a56e725ea0f84f0a5de9aa48a07da7a056a4020c65276cc110f7a64e87e3a"
+// pinnedCorePackageID is the main package id of canton/dars/wormhole-core-0.15.0.dar.
+const pinnedCorePackageID = "1c9e2ffadec1637c8f908688643948a71527a58c00a41964fb0ca650acfb0225"
 
 var (
 	errCoreDisclosureAnswerRejected = errors.New("disclosure-service: core disclosure service answer rejected")
@@ -99,7 +99,7 @@ func coveringReplayNodeLookup(consumer partyID, namespace string, digest vaaDige
 	return coreContractLookup{
 		routePath:    coreRouteReplayNode,
 		query:        url.Values{"consumer": {string(consumer)}, "namespace": {namespace}, "digest": {digest.vaaDigestHexText}},
-		templateTail: tailReplayNode,
+		templateTail: tailGuardianGovernanceReplayNode,
 		role:         roleCoveringReplayNode,
 	}
 }
@@ -108,7 +108,7 @@ func claimedRootsNodeLookup(consumer partyID, claimNamespace replayNamespace) co
 	return coreContractLookup{
 		routePath:    coreRouteClaimedRootsNode,
 		query:        url.Values{"consumer": {string(consumer)}, "namespace": {claimNamespace.replayNamespaceText}},
-		templateTail: tailReplayNode,
+		templateTail: tailGuardianGovernanceReplayNode,
 		role:         roleCoveringClaimedRootsNode,
 	}
 }
