@@ -62,6 +62,20 @@ build_dar_with_consume_digest_dependency() {
   fi
 }
 
+# Fixture: the ntt DAR with two bytes (an empty unknown protobuf field) appended to its main DALF.
+# damlc still reports the ntt package id for it.
+build_dar_with_altered_ntt_dalf() {
+  local fixture_dar="$1"
+  local work="$fixture_dir/altered-ntt"
+  mkdir -p "$work"
+  local ntt_main_dalf
+  ntt_main_dalf="$(unzip -Z1 "$ntt_dar" | grep -E '^ntt-[^/]*/ntt-[^/]*\.dalf$')"
+  cp "$ntt_dar" "$fixture_dar"
+  unzip -q "$ntt_dar" "$ntt_main_dalf" -d "$work"
+  printf '\x78\x00' >>"$work/$ntt_main_dalf"
+  (cd "$work" && zip -q "$fixture_dar" "$ntt_main_dalf")
+}
+
 # Fixture: the Daml package in ci/fixtures/<fixture_name>, built as <package_name> 0.0.1 against the vendored core.
 build_fixture_dar() {
   local fixture_name="$1" package_name="$2" fixture_dar="$3"
@@ -125,6 +139,7 @@ readonly claim_root_as_ntt_dar="$fixture_dir/claim-guardian-governance-replay-ro
 readonly claim_root_as_genesis_dar="$fixture_dir/claim-guardian-governance-replay-root-as-genesis.dar"
 readonly claimed_root_digest_helper_dar="$fixture_dir/consume-claimed-root-digest-helper.dar"
 readonly claimed_root_digest_helper_as_ntt_dar="$fixture_dir/consume-claimed-root-digest-helper-as-ntt.dar"
+readonly altered_ntt_dar="$fixture_dir/ntt-with-altered-main-dalf.dar"
 readonly empty_dar="$fixture_dir/empty.dar"
 readonly corrupt_dar="$fixture_dir/corrupt.dar"
 build_dar_with_consume_digest_dependency "$dependency_dar" yes
@@ -142,6 +157,7 @@ build_fixture_dar claim-guardian-governance-replay-root ntt "$claim_root_as_ntt_
 build_fixture_dar claim-guardian-governance-replay-root wormhole-genesis "$claim_root_as_genesis_dar"
 build_fixture_dar consume-claimed-root-digest-helper consume-claimed-root-digest-helper "$claimed_root_digest_helper_dar"
 build_fixture_dar consume-claimed-root-digest-helper ntt "$claimed_root_digest_helper_as_ntt_dar"
+build_dar_with_altered_ntt_dalf "$altered_ntt_dar"
 : >"$empty_dar"
 head -c 65536 "$ntt_dar" >"$corrupt_dar"
 
@@ -178,6 +194,7 @@ expect_exit_with_arguments "allowed ntt package calls the core helper consumeCla
 expect_exit_with_arguments "ntt when another ntt package is the allowed one" 1 \
   --allowed-ntt-dar "$claim_root_as_ntt_dar" --allowed-genesis-dar "$genesis_dar" "$ntt_dar"
 expect_exit "DALF missing from the manifest" 2 "$unlisted_dependency_dar"
+expect_exit "DALF with the allowed ntt package id and other bytes" 2 "$altered_ntt_dar"
 expect_exit "empty DAR" 2 "$empty_dar"
 expect_exit "corrupt DAR" 2 "$corrupt_dar"
 expect_exit "no DAR to check" 2

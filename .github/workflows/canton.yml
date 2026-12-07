@@ -82,7 +82,9 @@ jobs:
             exit 1
           fi
           ci/check_dars_never_exercise_consume_digest_test.sh
-          ci/check_dars_never_exercise_consume_digest.sh "${ntt_dars[0]}" "${genesis_dars[0]}"
+          ci/check_dars_never_exercise_consume_digest.sh \
+            --allowed-ntt-dar "${ntt_dars[0]}" --allowed-genesis-dar "${genesis_dars[0]}" \
+            "${ntt_dars[0]}" "${genesis_dars[0]}"
 
       - name: Run Daml tests
         working-directory: ./canton/test
