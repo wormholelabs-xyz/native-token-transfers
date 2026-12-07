@@ -901,6 +901,33 @@ describe("transfer with pinned input holdings", () => {
     );
   });
 
+  it("locking: spends the pinned holding through the CIP-0056 factory; refuses it once archived", async () => {
+    const lockHoldings = SANDBOX.lockTransfer
+      .holdings as unknown as HoldingEntry[];
+    const recordedCids = inputHoldingCidsOf(
+      SANDBOX.lockTransfer.envelope as unknown as CantonCommandEnvelope
+    ) as string[];
+    const transferLocking = (holdings: unknown) =>
+      collect(
+        nttOf("locking", {
+          ledgerFetch: holdingsLedger(holdings).fetchFunction,
+        }).transfer(USER, 15_000_000_000n, ETHEREUM_RECIPIENT, {
+          queue: false,
+          recipientManager: ETHEREUM_PEER_MANAGER,
+          nonce: 7,
+          inputHoldingCids: recordedCids,
+        })
+      );
+    const [tx] = await transferLocking(lockHoldings);
+    expect(tx!.transaction).toEqual(SANDBOX.lockTransfer.envelope);
+    const archived = lockHoldings.filter(
+      (entry) => !recordedCids.includes(contractIdOf(entry))
+    );
+    await expect(transferLocking(archived)).rejects.toThrow(
+      /pinned input holding \S+ is not an active holding of SdkUser\S*: the first command committed, or the holding was spent elsewhere; the first command can no longer commit; nothing has been submitted/
+    );
+  });
+
   it("a rebuild keeps the pinned holdings, though a fresh selection would take a larger one", async () => {
     const larger = holdingWith(
       (view) => {

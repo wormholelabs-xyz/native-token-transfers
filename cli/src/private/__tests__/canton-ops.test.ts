@@ -628,8 +628,12 @@ describe("cantonSend result handling", () => {
     expect(message).toContain("result unknown");
     expect(message).toContain("--transfer-nonce 7");
     expect(message).toContain(context.submits()[0]!.body.commands.commandId);
-    // The participant deduplicates only inside its deduplication period; the advice names no such guarantee.
-    expect(message).not.toMatch(/deduplicated|rejects a duplicate/);
+    // The CLI reports the cause it saw at the ledger client, not the signer's advice text (old or
+    // new sdk-canton wording), so no unbounded deduplication claim reaches the user.
+    expect(message).toContain("(POST timed out after 120000 ms)");
+    expect(message).not.toMatch(/deduplicat/i);
+    expect(message).not.toContain("Submitting the same command id");
+    expect(message).not.toContain("Check the ledger for command id");
     expect(message).toContain(context.journal.entryPath(sendCommandId()));
   });
 
@@ -1059,7 +1063,7 @@ function journalEntry(
     inputHoldingCids: [BURN_HOLDING_CID],
     ledgerEndBeforeSubmit: 90,
     createdAt: "2026-12-08T00:00:00.000Z",
-    committedUpdateId: null,
+    outcome: { kind: "pending" },
     ...edit,
   };
 }
@@ -1147,9 +1151,10 @@ describe("cantonSend retry safety (F-39, F-37)", () => {
     expect(error.message).toContain("update original-update");
     expect(error.message).not.toMatch(/rejected|result unknown|new nonce/);
     expect(context.completionRequests()[0]!.body.beginExclusive).toBe(1175);
-    expect(context.journal.readEntry(sendCommandId())!.committedUpdateId).toBe(
-      "original-update"
-    );
+    expect(context.journal.readEntry(sendCommandId())!.outcome).toEqual({
+      kind: "committed",
+      updateId: "original-update",
+    });
   });
 
   test.each([
@@ -1206,9 +1211,10 @@ describe("cantonSend retry safety (F-39, F-37)", () => {
       ...journalEntry({ ledgerEndBeforeSubmit: 100 }),
       createdAt: expect.any(String),
     });
-    expect(context.journal.readEntry(sendCommandId())!.committedUpdateId).toBe(
-      SANDBOX.burnTransfer.transaction.updateId
-    );
+    expect(context.journal.readEntry(sendCommandId())!.outcome).toEqual({
+      kind: "committed",
+      updateId: SANDBOX.burnTransfer.transaction.updateId,
+    });
     expect(logs.join("\n")).toContain(
       `journal ${context.journal.entryPath(sendCommandId())}, ledger end 100`
     );
@@ -1245,9 +1251,9 @@ describe("cantonSend retry safety (F-39, F-37)", () => {
                 offset: 95,
                 statusCode: 10,
               }),
+              checkpointAt(100),
             ],
           },
-          { json: [] },
         ],
       },
     });
@@ -1359,9 +1365,10 @@ describe("cantonSend retry safety (F-39, F-37)", () => {
         )
       );
       expect(context.submits()).toHaveLength(0);
-      expect(
-        context.journal.readEntry(sendCommandId())!.committedUpdateId
-      ).toBe("first-update");
+      expect(context.journal.readEntry(sendCommandId())!.outcome).toEqual({
+        kind: "committed",
+        updateId: "first-update",
+      });
     }
   );
 
@@ -1373,7 +1380,7 @@ describe("cantonSend retry safety (F-39, F-37)", () => {
         [COMPLETIONS]: [
           { json: unrelatedCompletionsPage(91) },
           { json: unrelatedCompletionsPage(191) },
-          { json: [] },
+          { json: [checkpointAt(10_000)] },
         ],
       },
     });
@@ -1417,15 +1424,34 @@ describe("cantonSend retry safety (F-39, F-37)", () => {
       "a pruned journal offset",
       {
         [LATEST_PRUNED_OFFSETS]: [
-          { json: { participantPrunedUpToInclusive: 95 } },
+          { json: { participantPrunedUpToInclusive: 91 } },
         ],
       },
-      /pruned up to offset 95/,
+      /pruned up to offset 91, after the search start 90/,
     ],
     [
       "a ledger end before the journal's",
       { "/v2/state/ledger-end": [{ json: { offset: 80 } }] },
       /ledger end 80 is before the journal's 90/,
+    ],
+    [
+      "an empty page before the ledger end (the idle timeout fired while the participant read forward)",
+      {
+        [COMPLETIONS]: [
+          {
+            json: [
+              completionOf({
+                commandId: "x",
+                offset: 95,
+                statusCode: 0,
+                updateId: "u",
+              }),
+            ],
+          },
+          { json: [] },
+        ],
+      },
+      /completions of command ntt-private-send-[0-9a-f]{64} read to offset 95 of ledger end 100: not proven/,
     ],
     [
       "a completion page that does not move past its start",
@@ -1467,7 +1493,7 @@ describe("cantonSend retry safety (F-39, F-37)", () => {
     ],
     [
       "a committed entry",
-      { committedUpdateId: "first-update" },
+      { outcome: { kind: "committed", updateId: "first-update" } },
       /committed earlier \(update first-update/,
     ],
   ] as const)(
@@ -1511,14 +1537,290 @@ describe("cantonSend retry safety (F-39, F-37)", () => {
     expect(context.submits()).toHaveLength(1);
     const entry = context.journal.readEntry(sendCommandId())!;
     expect(entry.inputHoldingCids).toEqual([BURN_HOLDING_CID]);
-    expect(entry.committedUpdateId).toBe(
-      SANDBOX.burnTransfer.transaction.updateId
-    );
+    expect(entry.outcome).toEqual({
+      kind: "committed",
+      updateId: SANDBOX.burnTransfer.transaction.updateId,
+    });
     expect(logs.join("\n")).toContain("no journal entry");
     expect(
       JSON.parse(
         readFileSync(context.journal.entryPath(sendCommandId()), "utf8")
       ).commandId
     ).toBe(sendCommandId());
+  });
+});
+
+function checkpointAt(offset: number) {
+  return {
+    completionResponse: {
+      OffsetCheckpoint: { value: { offset, synchronizerTimes: [] } },
+    },
+  };
+}
+
+describe("cantonSend retry safety, fix round", () => {
+  test("pruned exactly up to the journal's ledger end: the completions after it are intact, the retry proceeds", async () => {
+    const context = setup({
+      deployment: "sbxburn",
+      routes: {
+        [LATEST_PRUNED_OFFSETS]: [
+          { json: { participantPrunedUpToInclusive: 90 } },
+        ],
+        [COMPLETIONS]: [{ json: [checkpointAt(100)] }],
+      },
+    });
+    context.journal.createEntry(journalEntry());
+    await cantonSend(
+      context.clients,
+      sendInput(context),
+      sendOptions(context, JOURNALED_RETRY)
+    );
+    expect(context.submits()).toHaveLength(1);
+  });
+
+  test("the no-commit line names the offset actually read, which reaches the ledger end", async () => {
+    const context = setup({
+      deployment: "sbxburn",
+      routes: { [COMPLETIONS]: [{ json: [checkpointAt(100)] }] },
+    });
+    context.journal.createEntry(journalEntry());
+    await cantonSend(
+      context.clients,
+      sendInput(context),
+      sendOptions(context, JOURNALED_RETRY)
+    );
+    expect(logs.join("\n")).toContain(
+      `no successful completion of command ${sendCommandId()} from offset 90 to 100`
+    );
+  });
+
+  test.each([
+    [400, "DAML_FAILURE"],
+    [404, "CONTRACT_NOT_FOUND"],
+    [409, "INACTIVE_CONTRACTS"],
+    [400, "INVALID_ARGUMENT"],
+    [403, "PERMISSION_DENIED"],
+  ])(
+    "HTTP %i %s is on the definite-refusal allow-list: rejected",
+    async (status, code) => {
+      const context = setup({
+        deployment: "sbxburn",
+        routes: {
+          [SUBMIT]: [{ status, json: { code, cause: "refused", context: {} } }],
+        },
+      });
+      const error = (await cantonSend(
+        context.clients,
+        sendInput(context),
+        sendOptions(context)
+      ).catch((err: Error) => err)) as Error;
+      expect(error.message).toContain("was rejected");
+      expect(error.message).not.toContain("result unknown");
+    }
+  );
+
+  test.each([
+    [400, "SOME_FUTURE_CODE"],
+    [409, "SUBMISSION_ALREADY_IN_FLIGHT"],
+    [500, "DAML_FAILURE"],
+    [408, "DAML_FAILURE"],
+  ])(
+    "HTTP %i %s is not on the allow-list for that status: result unknown",
+    async (status, code) => {
+      const context = setup({
+        deployment: "sbxburn",
+        routes: {
+          [SUBMIT]: [{ status, json: { code, cause: "c", context: {} } }],
+        },
+      });
+      const error = (await cantonSend(
+        context.clients,
+        sendInput(context),
+        sendOptions(context)
+      ).catch((err: Error) => err)) as Error;
+      expect(error.message).toContain("result unknown");
+      expect(error.message).not.toContain("was rejected");
+    }
+  );
+
+  test("a definitely rejected first submission makes its journal entry terminal (rejected)", async () => {
+    const context = setup({
+      deployment: "sbxburn",
+      routes: {
+        [SUBMIT]: [{ status: 400, json: JSON.parse(SANDBOX.mintReplayError) }],
+      },
+    });
+    await expect(
+      cantonSend(context.clients, sendInput(context), sendOptions(context))
+    ).rejects.toThrow(/was rejected/);
+    expect(context.journal.readEntry(sendCommandId())!.outcome).toEqual({
+      kind: "rejected",
+      ledgerErrorCode: "DAML_FAILURE",
+    });
+  });
+
+  test("a rejected retry stays pending: the first submission's result is still unproven", async () => {
+    const context = setup({
+      deployment: "sbxburn",
+      routes: {
+        [COMPLETIONS]: [{ json: [checkpointAt(100)] }],
+        [SUBMIT]: [{ status: 400, json: JSON.parse(SANDBOX.mintReplayError) }],
+      },
+    });
+    context.journal.createEntry(journalEntry());
+    await expect(
+      cantonSend(
+        context.clients,
+        sendInput(context),
+        sendOptions(context, JOURNALED_RETRY)
+      )
+    ).rejects.toThrow(/was rejected/);
+    expect(context.journal.readEntry(sendCommandId())!.outcome).toEqual({
+      kind: "pending",
+    });
+  });
+
+  test("a retry of a rejected entry is pending while it is submitted", async () => {
+    const context = setup({
+      deployment: "sbxburn",
+      routes: { [COMPLETIONS]: [{ json: [checkpointAt(100)] }] },
+    });
+    context.journal.createEntry(journalEntry());
+    context.journal.recordRejected(sendCommandId(), "DAML_FAILURE");
+    const fakeFetch = context.network.fetchFunction;
+    let outcomeAtSubmit: unknown;
+    context.clients.ledger = new CantonLedgerClient({
+      baseUrl: JSON_API_URL,
+      fetch: async (url: string, init: RequestInit) => {
+        if (new URL(url).pathname === SUBMIT)
+          outcomeAtSubmit = context.journal.readEntry(sendCommandId())!.outcome;
+        return fakeFetch(url, init);
+      },
+    });
+    await cantonSend(
+      context.clients,
+      sendInput(context),
+      sendOptions(context, JOURNALED_RETRY)
+    );
+    expect(outcomeAtSubmit).toEqual({ kind: "pending" });
+  });
+
+  test.each([
+    [
+      "finds a commit",
+      [
+        completionOf({
+          commandId: "OURS",
+          offset: 92,
+          statusCode: 0,
+          updateId: "first-update",
+        }),
+      ],
+      /committed earlier/,
+    ],
+    ["finds none", [checkpointAt(100)], undefined],
+  ])(
+    "a dry-run retry that %s writes nothing to the journal",
+    async (_caseName, page, expected) => {
+      for (const element of page as any[])
+        if (element.completionResponse.Completion?.value.commandId === "OURS")
+          element.completionResponse.Completion.value.commandId =
+            sendCommandId();
+      const context = setup({
+        deployment: "sbxburn",
+        routes: { [COMPLETIONS]: [{ json: page }] },
+      });
+      context.journal.createEntry(journalEntry());
+      const before = readFileSync(
+        context.journal.entryPath(sendCommandId()),
+        "utf8"
+      );
+      const sent = cantonSend(
+        context.clients,
+        sendInput(context),
+        sendOptions(context, JOURNALED_RETRY, true)
+      );
+      if (expected === undefined) expect(await sent).toBeUndefined();
+      else await expect(sent).rejects.toThrow(expected);
+      expect(
+        readFileSync(context.journal.entryPath(sendCommandId()), "utf8")
+      ).toBe(before);
+      expect(context.submits()).toHaveLength(0);
+    }
+  );
+});
+
+describe("cantonSend retry safety, lock/unlock", () => {
+  const LOCK_HOLDING_CID: string = (
+    SANDBOX.lockTransfer.envelope.commands[0] as any
+  ).ExerciseCommand.choiceArgument.inputHoldingCids[0];
+  const LOCK_AMOUNT = 15_000_000_000n;
+
+  function lockCommandId() {
+    return parseCantonSendCommandId(
+      oldTransferCommandId({
+        user: USER,
+        manager: SETUP.locking.managerAddress,
+        rawAmount: LOCK_AMOUNT,
+        recipientChainId: 2,
+        recipient: ETH_RECIPIENT,
+        transferNonce: 7,
+      })
+    );
+  }
+
+  test("a retry spends the journal's pinned holding through the CIP-0056 factory", async () => {
+    const context = setup({
+      deployment: "sbxlock",
+      routes: { [COMPLETIONS]: [{ json: [checkpointAt(100)] }] },
+    });
+    context.journal.createEntry(
+      journalEntry({
+        commandId: lockCommandId(),
+        inputHoldingCids: [LOCK_HOLDING_CID],
+      })
+    );
+    await cantonSend(
+      context.clients,
+      sendInput(context, LOCK_AMOUNT),
+      sendOptions(context, JOURNALED_RETRY)
+    );
+    const submits = context.submits();
+    expect(submits).toHaveLength(1);
+    expect(submits[0]!.body.commands.commandId).toBe(lockCommandId());
+    expect(exerciseOf(submits[0]!).choiceArgument.inputHoldingCids).toEqual([
+      LOCK_HOLDING_CID,
+    ]);
+  });
+
+  test("a retry after a commit fails: the registry archived the pinned holding", async () => {
+    const remaining = (SANDBOX.lockTransfer.holdings as any[]).filter(
+      (entry) =>
+        entry.contractEntry.JsActiveContract.createdEvent.contractId !==
+        LOCK_HOLDING_CID
+    );
+    const context = setup({
+      deployment: "sbxlock",
+      routes: {
+        [COMPLETIONS]: [{ json: [checkpointAt(100)] }],
+        "/v2/state/active-contracts": [{ json: remaining }],
+      },
+    });
+    context.journal.createEntry(
+      journalEntry({
+        commandId: lockCommandId(),
+        inputHoldingCids: [LOCK_HOLDING_CID],
+      })
+    );
+    await expect(
+      cantonSend(
+        context.clients,
+        sendInput(context, LOCK_AMOUNT),
+        sendOptions(context, JOURNALED_RETRY)
+      )
+    ).rejects.toThrow(
+      /pinned input holding \S+ is not an active holding of \S+: the first command committed, or the holding was spent elsewhere; the first command can no longer commit/
+    );
+    expect(context.submits()).toHaveLength(0);
   });
 });

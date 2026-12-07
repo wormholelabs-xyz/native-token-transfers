@@ -55,6 +55,7 @@ describe("runSend to Solana", () => {
         recipient: RECIPIENT_BASE58,
         acceptRawRecipient: false,
         acceptUnchecksummedAddress: false,
+        forceUnjournaledRetry: false,
         dryRun: false,
         yes: false,
       };
