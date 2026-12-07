@@ -250,7 +250,7 @@ function checkConfiguredTokenDecimals(
   return tokenDecimals;
 }
 
-/** What the flow service's ReplayNode says of a VAA digest; unverified, the ledger decides on submit */
+/** What the flow service's GuardianGovernanceReplayNode says of a VAA digest; unverified, the ledger decides on submit */
 type ServedDigestReport =
   | { kind: "consumed" }
   | { kind: "notConsumed" }
@@ -895,7 +895,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   /**
-   * Whether the VAA's digest is in the consumed set of the covering ReplayNode (consumer gg, namespace the
+   * Whether the VAA's digest is in the consumed set of the covering GuardianGovernanceReplayNode (gg, namespace the
    * manager's). Release and Mint consume the digest in the delivering transaction, so consumed means completed.
    * The node comes from the set-peer flow, which serves the covering node of any digest in either mode.
    *
@@ -909,7 +909,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     return this.servedReplayNodeRecordsDigest(vaaDigest(attestation.hash));
   }
 
-  /** Whether the covering ReplayNode of the set-peer flow records `digest`; the flow service's word */
+  /** Whether the covering GuardianGovernanceReplayNode of the set-peer flow records `digest`; the flow service's word */
   private async servedReplayNodeRecordsDigest(
     digest: string
   ): Promise<boolean> {
