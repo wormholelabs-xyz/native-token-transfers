@@ -55,6 +55,17 @@ jobs:
       - name: Build all Canton packages
         run: dpm build --all
 
+      # The TS SDK job has no dpm; canton/ts/__tests__/packageIds.test.ts skips this pin there.
+      - name: NTT_PACKAGE_ID of canton/ts is the built ntt package
+        run: |
+          set -euo pipefail
+          built="$(dpm damlc inspect-dar --json ntt/.daml/dist/ntt-*.dar | jq -r .main_package_id)"
+          pinned="$(sed -n 's/^  "\([0-9a-f]\{64\}\)";$/\1/p' ts/src/constants.ts)"
+          if [[ "$built" != "$pinned" ]]; then
+            echo "error: built ntt package $built, NTT_PACKAGE_ID $pinned" >&2
+            exit 1
+          fi
+
       # NTT and genesis choices hold guardianGovernance authority; see the script header.
       - name: ntt and wormhole-genesis never exercise ConsumeDigest
         run: |
