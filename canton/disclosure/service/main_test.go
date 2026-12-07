@@ -676,9 +676,18 @@ func archivedFixtureKey(contractID string) string { return "archived:" + contrac
 // the fixture value, for example "413".
 func upstreamStatusFixtureKey(tail string) string { return "upstream-status:" + tail }
 
+// participantListLimitFixtureKey makes the active-contracts fake answer 413 for a template with
+// more contracts than the decimal limit in the fixture value, with the Canton error body.
+const participantListLimitFixtureKey = "participant-list-limit"
+
 // isFixtureMarkerKey reports a fixture key that holds no contract list.
 func isFixtureMarkerKey(key string) bool {
-	return strings.HasPrefix(key, "archived:") || strings.HasPrefix(key, "upstream-status:")
+	return strings.HasPrefix(key, "archived:") || strings.HasPrefix(key, "upstream-status:") || key == participantListLimitFixtureKey
+}
+
+// participantListLimitResponse is the 413 body of a Canton JSON Ledger API list above its limit.
+func participantListLimitResponse(contractCount, listLimit int) string {
+	return fmt.Sprintf(`{"code":"JSON_API_MAXIMUM_LIST_ELEMENTS_NUMBER_REACHED","cause":"The number of matching elements (%d) is greater than the node limit (%d).","context":{},"errorCategory":2}`, contractCount, listLimit)
 }
 
 // queriedTemplateRecorder records the template tail of each active-contracts query, and the
@@ -749,6 +758,18 @@ func newRecordingFlowTestServerWithCoreRoutes(t *testing.T, fixtures flowFixture
 		body, ok := fixtures[templateTail(tmpl)]
 		if !ok {
 			body = "[]"
+		}
+		if limitText, hasLimit := fixtures[participantListLimitFixtureKey]; hasLimit {
+			listLimit, err := strconv.Atoi(limitText)
+			require.NoError(t, err)
+			var elements []json.RawMessage
+			require.NoError(t, json.Unmarshal([]byte(body), &elements))
+			if len(elements) > listLimit {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				_, _ = w.Write([]byte(participantListLimitResponse(len(elements), listLimit)))
+				return
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)

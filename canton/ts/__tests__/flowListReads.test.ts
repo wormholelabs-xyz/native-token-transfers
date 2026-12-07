@@ -1,0 +1,311 @@
+// The SDK reads its own manager only (/v1/managers?managerAddress=), and names the preapproval
+// contract when the caller knows it, so a flood of other contracts cannot stop it.
+import {
+  UniversalAddress,
+  deserialize,
+} from "@wormhole-foundation/sdk-definitions";
+import { encoding } from "@wormhole-foundation/sdk-base";
+import type { Ntt } from "@wormhole-foundation/sdk-definitions-ntt";
+import { CantonAddress } from "@wormhole-foundation/sdk-canton";
+import type { NttFlowName, NttFlowSource } from "../src/index.js";
+import {
+  HttpNttFlowSource,
+  NttFlowServiceError,
+  StaticNttFlowSource,
+  register,
+} from "../src/index.js";
+import { SANDBOX } from "./fixtures/sandbox.js";
+import {
+  MANAGERS,
+  SETUP,
+  collect,
+  copy,
+  mockFetch,
+  nttOf,
+  recordedFlowSource,
+} from "./helpers.js";
+
+register();
+
+const USER = new CantonAddress(SETUP.user) as never;
+
+type ManagersBody = { managers: Array<Record<string, unknown>> };
+
+/** The recorded /v1/managers body plus count other managers */
+function managersBodyWithOthers(count: number): ManagersBody {
+  const recorded = copy(SANDBOX.managers) as ManagersBody;
+  const template = recorded.managers[0]!;
+  const others = Array.from({ length: count }, (_, index) => ({
+    ...template,
+    managerAddress: (index + 1).toString(16).padStart(64, "0"),
+  }));
+  return { managers: [...others, ...recorded.managers] };
+}
+
+/** The recorded /v1/managers entry of one deployment, as the filtered route serves it */
+function filteredManagersBody(managerAddress: string): ManagersBody {
+  const recorded = copy(SANDBOX.managers) as ManagersBody;
+  return {
+    managers: recorded.managers.filter(
+      (entry) => entry["managerAddress"] === managerAddress
+    ),
+  };
+}
+
+function attestation(vaaHex: string): Ntt.Attestation {
+  return deserialize(
+    "Ntt:WormholeTransfer",
+    encoding.hex.decode(vaaHex)
+  ) as Ntt.Attestation;
+}
+
+type FlowBody = { disclosures: Array<{ role: string; contractId: string }> };
+
+function recordedRoleContractId(flow: unknown, role: string): string {
+  const entry = (flow as FlowBody).disclosures.find(
+    (disclosure) => disclosure.role === role
+  );
+  if (!entry) throw new Error(`the recorded flow has no ${role}`);
+  return entry.contractId;
+}
+
+/** A flow source that records each flow request and answers it without the preapproval parameter */
+function parameterRecordingSource(inner: NttFlowSource): {
+  source: NttFlowSource;
+  requested: Array<{ flow: NttFlowName; parameters: Record<string, string> }>;
+} {
+  const requested: Array<{
+    flow: NttFlowName;
+    parameters: Record<string, string>;
+  }> = [];
+  return {
+    requested,
+    source: {
+      flow: async (flow, parameters) => {
+        requested.push({ flow, parameters: { ...parameters } });
+        const { preapproval: _preapproval, ...recordedParameters } = parameters;
+        return inner.flow(flow, recordedParameters);
+      },
+      managers: () => inner.managers(),
+      manager: (managerAddress) => inner.manager(managerAddress),
+    },
+  };
+}
+
+describe("HttpNttFlowSource.manager", () => {
+  const address = SETUP.burning.managerAddress;
+
+  it("asks for one manager by address", async () => {
+    const { fetchFunction, requests } = mockFetch({
+      [`/v1/managers?managerAddress=${address}`]: [
+        { json: filteredManagersBody(address) },
+      ],
+    });
+    const source = new HttpNttFlowSource({
+      baseUrl: "http://flows.test",
+      fetch: fetchFunction,
+    });
+    const manager = await source.manager(address);
+    expect(manager?.managerAddress).toBe(address);
+    expect(requests.map((request) => request.path)).toEqual([
+      `/v1/managers?managerAddress=${address}`,
+    ]);
+  });
+
+  it.each([
+    ["no manager", { managers: [] }, undefined],
+    [
+      "another address",
+      filteredManagersBody(SETUP.locking.managerAddress),
+      /another manager/,
+    ],
+    [
+      "two entries",
+      {
+        managers: [
+          ...filteredManagersBody(address).managers,
+          ...filteredManagersBody(address).managers,
+        ],
+      },
+      /more than one/,
+    ],
+    ["no managers array", {}, /no managers array/],
+  ])("handles a response with %s", async (_name, body, expected) => {
+    const { fetchFunction } = mockFetch({
+      [`/v1/managers?managerAddress=${address}`]: [{ json: body }],
+    });
+    const source = new HttpNttFlowSource({
+      baseUrl: "http://flows.test",
+      fetch: fetchFunction,
+    });
+    if (expected === undefined) {
+      expect(await source.manager(address)).toBeUndefined();
+      return;
+    }
+    await expect(source.manager(address)).rejects.toThrow(expected);
+  });
+
+  it("refuses an address that is not 64 lowercase hex characters", async () => {
+    const source = new HttpNttFlowSource({ baseUrl: "http://flows.test" });
+    await expect(source.manager("AB".repeat(32))).rejects.toThrow(
+      /64 lowercase hex/
+    );
+    await expect(source.manager("ab")).rejects.toThrow(/64 lowercase hex/);
+  });
+
+  it("reports over_capacity as not retryable", async () => {
+    const { fetchFunction } = mockFetch({
+      [`/v1/managers?managerAddress=${address}`]: [
+        { status: 503, json: { error: "over_capacity", requestId: "r-2" } },
+      ],
+    });
+    const source = new HttpNttFlowSource({
+      baseUrl: "http://flows.test",
+      fetch: fetchFunction,
+    });
+    const error = await source.manager(address).catch((err) => err);
+    expect(error).toBeInstanceOf(NttFlowServiceError);
+    expect(error.overCapacity).toBe(true);
+    expect(error.retryable).toBe(false);
+  });
+});
+
+describe("StaticNttFlowSource.manager", () => {
+  it("answers the manager with that address, or undefined", async () => {
+    const source = new StaticNttFlowSource({ flows: [], managers: MANAGERS });
+    expect(
+      (await source.manager(SETUP.locking.managerAddress))?.managerAddress
+    ).toBe(SETUP.locking.managerAddress);
+    expect(await source.manager("ee".repeat(32))).toBeUndefined();
+  });
+});
+
+describe("a flow service that lists more managers than the client cap", () => {
+  it.each([513, 1025])(
+    "the getters and the flows read only the configured manager with %i other managers",
+    async (otherManagerCount) => {
+      const address = SETUP.burning.managerAddress;
+      const transferQuery = `manager=${address}`;
+      const { fetchFunction, requests } = mockFetch({
+        "/v1/managers": [{ json: managersBodyWithOthers(otherManagerCount) }],
+        [`/v1/managers?managerAddress=${address}`]: [
+          { json: filteredManagersBody(address) },
+        ],
+        [`/v1/flows/transfer?${transferQuery}`]: [
+          { json: SANDBOX.burnTransfer.flow },
+        ],
+      });
+      const ntt = nttOf("burning", {
+        flowSource: new HttpNttFlowSource({
+          baseUrl: "http://flows.test",
+          fetch: fetchFunction,
+        }),
+      });
+      expect(await ntt.getMode()).toBe("burning");
+      expect(await ntt.isPaused()).toBe(false);
+      expect((await ntt.verifiedManager()).managerAddress).toBe(address);
+      expect(requests.map((request) => request.path)).not.toContain(
+        "/v1/managers"
+      );
+    }
+  );
+});
+
+describe("a named preapproval", () => {
+  it("passes the recipient's preapproval contract id to the mint and release flows", async () => {
+    const depositPreapproval = recordedRoleContractId(
+      SANDBOX.mint.flow,
+      "DepositPreapproval"
+    );
+    const mintSource = parameterRecordingSource(recordedFlowSource());
+    const [mint] = await collect(
+      nttOf("burning", { flowSource: mintSource.source }).redeem(
+        [attestation(SANDBOX.mint.vaa)],
+        USER,
+        { recipientPreapprovalContractId: depositPreapproval }
+      )
+    );
+    expect(mint!.transaction).toEqual(SANDBOX.mint.envelope);
+    expect(
+      mintSource.requested.find((request) => request.flow === "mint")
+        ?.parameters["preapproval"]
+    ).toBe(depositPreapproval);
+
+    const releaseSource = parameterRecordingSource(recordedFlowSource());
+    const transferPreapproval = recordedRoleContractId(
+      SANDBOX.release.flow,
+      "recipient TransferPreapproval"
+    );
+    await collect(
+      nttOf("locking", { flowSource: releaseSource.source }).redeem(
+        [attestation(SANDBOX.release.vaa)],
+        USER,
+        { recipientPreapprovalContractId: transferPreapproval }
+      )
+    );
+    expect(
+      releaseSource.requested.find((request) => request.flow === "release")
+        ?.parameters["preapproval"]
+    ).toBe(transferPreapproval);
+  });
+
+  it("passes the custodian's preapproval contract id to the transfer flow", async () => {
+    const custodianPreapproval = recordedRoleContractId(
+      SANDBOX.lockTransfer.flow,
+      "custodian TransferPreapproval"
+    );
+    const recording = parameterRecordingSource(recordedFlowSource());
+    const { fetchFunction } = mockFetch({
+      "/v2/state/ledger-end": [{ json: { offset: 100 } }],
+      "/v2/state/active-contracts": [{ json: SANDBOX.lockTransfer.holdings }],
+    });
+    const [transfer] = await collect(
+      nttOf("locking", {
+        flowSource: recording.source,
+        ledgerFetch: fetchFunction,
+      }).transfer(
+        USER,
+        15_000_000_000n,
+        {
+          chain: "Ethereum",
+          address: new UniversalAddress("00".repeat(31) + "aa"),
+        },
+        {
+          queue: false,
+          recipientManager: new UniversalAddress(
+            "000000000000000000000000b1ff5e8b2c1f3a6d0a9b1c2d3e4f5a6b7c8d9e0f"
+          ),
+          nonce: 7,
+          custodianPreapprovalContractId: custodianPreapproval,
+        }
+      )
+    );
+    expect(transfer!.transaction).toEqual(SANDBOX.lockTransfer.envelope);
+    expect(
+      recording.requested.find((request) => request.flow === "transfer")
+        ?.parameters["preapproval"]
+    ).toBe(custodianPreapproval);
+  });
+
+  it("sends no preapproval parameter when the caller names none", async () => {
+    const recording = parameterRecordingSource(recordedFlowSource());
+    await collect(
+      nttOf("burning", { flowSource: recording.source }).redeem(
+        [attestation(SANDBOX.mint.vaa)],
+        USER
+      )
+    );
+    for (const request of recording.requested)
+      expect(request.parameters).not.toHaveProperty("preapproval");
+  });
+
+  it("refuses a preapproval that is not a contract id", async () => {
+    await expect(
+      collect(
+        nttOf("burning").redeem([attestation(SANDBOX.mint.vaa)], USER, {
+          recipientPreapprovalContractId: "not a contract id",
+        })
+      )
+    ).rejects.toThrow(/contract id/i);
+  });
+});
