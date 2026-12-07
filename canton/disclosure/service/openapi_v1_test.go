@@ -67,7 +67,10 @@ func TestV1API_EveryOperationConformsToSpec(t *testing.T) {
 		{srv, "/v1/flows/{flow}", "/v1/flows/nope", 404},
 		{missingCoreServer, "/v1/flows/{flow}", releasePath, 503},
 		{srv, "/v1/flows/{flow}", "/v1/flows/mint?manager=" + b.managerAddr + "&digest=" + b.digest + "&recipient=" + testRecipient, 409},
-		{srv, "/v1/flows/{flow}", "/v1/flows/release?x=" + strings.Repeat("a", maxFlowQueryBytes), 414},
+		{srv, "/v1/flows/{flow}", "/v1/flows/release?x=" + strings.Repeat("a", maxQueryBytesOfFlow("release")), 414},
+		{srv, "/v1/managers", "/v1/managers?managerAddress=" + b.managerAddr, 200},
+		{srv, "/v1/managers", "/v1/managers?managerAddress=zz", 400},
+		{srv, "/v1/managers", "/v1/managers?x=" + strings.Repeat("a", maxFlowQueryBytes), 414},
 	}
 	covered := make(map[string]bool)
 	for _, request := range requests {

@@ -28,8 +28,8 @@ const (
 	coreDisclosureRequestTimeout = 10 * time.Second
 	// maxCoreDisclosureResponseBytes bounds one core answer: one base64 blob and four short fields.
 	maxCoreDisclosureResponseBytes = 1 << 20
-	// maxCoreContractIDHexLength is the cantonclient.ParseContractID limit of the core service.
-	maxCoreContractIDHexLength = 254
+	// maxCantonContractIDHexLength is the cantonclient.ParseContractID limit.
+	maxCantonContractIDHexLength = 254
 )
 
 // pinnedCorePackageID is the main package id of canton/dars/wormhole-core-0.15.0.dar.
@@ -100,7 +100,7 @@ func coveringReplayNodeLookup(consumer partyID, namespace string, digest vaaDige
 		routePath:    coreRouteReplayNode,
 		query:        url.Values{"consumer": {string(consumer)}, "namespace": {namespace}, "digest": {digest.vaaDigestHexText}},
 		templateTail: tailGuardianGovernanceReplayNode,
-		role:         roleCoveringReplayNode,
+		role:         roleCoveringGuardianGovernanceReplayNode,
 	}
 }
 
@@ -109,7 +109,7 @@ func claimedRootsNodeLookup(consumer partyID, claimNamespace replayNamespace) co
 		routePath:    coreRouteClaimedRootsNode,
 		query:        url.Values{"consumer": {string(consumer)}, "namespace": {claimNamespace.replayNamespaceText}},
 		templateTail: tailGuardianGovernanceReplayNode,
-		role:         roleCoveringClaimedRootsNode,
+		role:         roleCoveringClaimedRootsGuardianGovernanceReplayNode,
 	}
 }
 
@@ -131,14 +131,14 @@ func parseCoreTemplateID(rawTemplateID, wantTail string) (coreTemplateID, error)
 	return coreTemplateID{coreTemplateIDText: rawTemplateID}, nil
 }
 
-// parseCoreContractID mirrors cantonclient.ParseContractID: a 00 or 01 version prefix, then
-// lowercase hex of even length, at most maxCoreContractIDHexLength characters.
-func parseCoreContractID(rawContractID string) (contractID, error) {
+// parseCantonContractID mirrors cantonclient.ParseContractID: a 00 or 01 version prefix, then
+// lowercase hex of even length, at most maxCantonContractIDHexLength characters.
+func parseCantonContractID(rawContractID string) (contractID, error) {
 	if len(rawContractID) <= 2 {
 		return "", fmt.Errorf("contractId %q is too short", rawContractID)
 	}
-	if len(rawContractID) > maxCoreContractIDHexLength {
-		return "", fmt.Errorf("contractId has %d characters, more than %d", len(rawContractID), maxCoreContractIDHexLength)
+	if len(rawContractID) > maxCantonContractIDHexLength {
+		return "", fmt.Errorf("contractId has %d characters, more than %d", len(rawContractID), maxCantonContractIDHexLength)
 	}
 	if len(rawContractID)%2 != 0 {
 		return "", fmt.Errorf("contractId %q has an odd length", rawContractID)
@@ -194,7 +194,7 @@ func parseCoreContractDisclosure(body []byte, wantTail string) (coreContractDisc
 	if err != nil {
 		return coreContractDisclosure{}, err
 	}
-	parsedContractID, err := parseCoreContractID(*wireBody.ContractID)
+	parsedContractID, err := parseCantonContractID(*wireBody.ContractID)
 	if err != nil {
 		return coreContractDisclosure{}, err
 	}

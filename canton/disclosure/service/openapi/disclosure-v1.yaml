@@ -52,7 +52,17 @@ paths:
     get:
       summary: "GET /v1/managers"
       operationId: listManagers
-      description: The visible NTT deployments, sorted by managerAddress.
+      description: |
+        The visible NTT deployments, sorted by managerAddress. With
+        managerAddress, the one deployment with that address, or none. A list
+        read that reaches a bound gives 503 with the error over_capacity.
+      parameters:
+        - name: managerAddress
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: '^[0-9A-Fa-f]{64}$'
       responses:
         '200':
           description: ok
@@ -60,6 +70,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ManagersResponse'
+        '400':
+          $ref: '#/components/responses/ClientError'
+        '414':
+          $ref: '#/components/responses/ClientError'
         '500':
           $ref: '#/components/responses/ServerError'
         '502':
@@ -75,7 +89,10 @@ paths:
       description: |
         The disclosure set of one flow. The query parameters of each flow are
         in README.md and in the /v1 index. A repeated or unknown parameter is
-        a 400.
+        a 400. The optional preapproval parameter of release, mint,
+        accept-admin and transfer names the preapproval contract id; the
+        service then reads that contract by id. A list read that reaches a
+        bound gives 503 with the error over_capacity.
       parameters:
         - name: flow
           in: path

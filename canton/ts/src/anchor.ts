@@ -411,7 +411,7 @@ function roleSpecs(
         coreContract(FLOW_CORE_TEMPLATES.Emitter)
       );
       add(
-        FLOW_ROLES.coveringReplayNode,
+        FLOW_ROLES.coveringGuardianGovernanceReplayNode,
         true,
         coreContract(FLOW_CORE_TEMPLATES.GuardianGovernanceReplayNode)
       );
@@ -421,7 +421,7 @@ function roleSpecs(
       if (context.recipient === undefined)
         throw new Error(`The ${flow} flow needs a recipient`);
       add(
-        FLOW_ROLES.coveringReplayNode,
+        FLOW_ROLES.coveringGuardianGovernanceReplayNode,
         true,
         coreContract(FLOW_CORE_TEMPLATES.GuardianGovernanceReplayNode)
       );
@@ -626,10 +626,12 @@ export function flowReplayNodeRecordsDigest(
   flow: VerifiedNttFlow,
   digest: string
 ): boolean {
-  const contract = flow.roles.get(FLOW_ROLES.coveringReplayNode);
+  const contract = flow.roles.get(
+    FLOW_ROLES.coveringGuardianGovernanceReplayNode
+  );
   if (!contract)
     throw new NttAnchorError(
-      `the ${flow.flow} flow has no "${FLOW_ROLES.coveringReplayNode}" role`
+      `the ${flow.flow} flow has no "${FLOW_ROLES.coveringGuardianGovernanceReplayNode}" role`
     );
   let node;
   try {

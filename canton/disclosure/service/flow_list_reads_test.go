@@ -230,6 +230,7 @@ func TestFlowNamedPreapprovalIsReadByID(t *testing.T) {
 	lockUnlock.pendingAdmin = lockUnlock.gg
 	burnMint := newBaseFixtures(tokenConfigBurnMint)
 	burnMint.pendingAdmin = burnMint.gg
+	burnMint.managerAddr = strings.Repeat("bc", 32)
 	potCid := "pot-cid-1"
 
 	namedDeposit := testContractID("named-deposit")
@@ -383,7 +384,7 @@ func TestParseFlagsParticipantListLimit(t *testing.T) {
 			_, err := parseFlags(args)
 			if tc.wantErr {
 				require.Error(t, err)
-				assert.Contains(t, err.Error(), "--participant-list-limit")
+				assert.Contains(t, err.Error(), "participant-list-limit")
 				return
 			}
 			require.NoError(t, err)
@@ -473,4 +474,41 @@ func TestFlowRolesNameTheGuardianGovernanceReplayNodeTemplate(t *testing.T) {
 	registerRoles := rolesOf(decodeFlowResponse(t, registerRecorder).Disclosures)
 	assert.Contains(t, registerRoles, "covering claimed-roots GuardianGovernanceReplayNode")
 	assert.Contains(t, registerRoles, "covering NTT governance GuardianGovernanceReplayNode")
+}
+
+func TestParseReportedParticipantListLimit(t *testing.T) {
+	cases := []struct {
+		name      string
+		body      string
+		wantLimit int64
+		wantFound bool
+	}{
+		{"Canton 413 body", participantListLimitResponse(1025, 1024), 1024, true},
+		{"limit at the scan bound", participantListLimitResponse(100001, 100000), 100000, true},
+		{"limit zero", participantListLimitResponse(1, 0), 0, true},
+		{"no limit in the body", `{"code":"FAKE_UPSTREAM_STATUS"}`, 0, false},
+		{"empty body", ``, 0, false},
+		{"limit above int64", `is greater than the node limit (99999999999999999999).`, 0, false},
+		{"limit with a sign", `is greater than the node limit (-5).`, 0, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotLimit, gotFound := parseReportedParticipantListLimit([]byte(tc.body))
+			assert.Equal(t, tc.wantFound, gotFound)
+			assert.Equal(t, tc.wantLimit, gotLimit)
+		})
+	}
+}
+
+func TestParticipantListLimitCheckKeepsTheLowestReport(t *testing.T) {
+	check := newParticipantListLimitCheck(minParticipantListLimit)
+	require.NoError(t, check.checkListLimit())
+	check.recordReportedLimit(minParticipantListLimit)
+	require.NoError(t, check.checkListLimit())
+	check.recordReportedLimit(1024)
+	require.ErrorIs(t, check.checkListLimit(), errParticipantListLimitBelowScanBound)
+	check.recordReportedLimit(minParticipantListLimit)
+	require.ErrorIs(t, check.checkListLimit(), errParticipantListLimitBelowScanBound, "a later higher report keeps the lowest")
+	require.ErrorIs(t, newParticipantListLimitCheck(1024).checkListLimit(), errParticipantListLimitBelowScanBound)
+	assert.Panics(t, func() { check.recordReportedLimit(-1) })
 }

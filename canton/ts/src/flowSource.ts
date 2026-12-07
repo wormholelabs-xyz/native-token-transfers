@@ -20,7 +20,7 @@ import type { NttTokenConfig } from "./nttContracts.js";
 
 /**
  * The flows this client reads. `set-peer` serves the governance path (SetPeerByVaa); it is read only for the
- * covering ReplayNode of a digest, the one flow that serves that node for either mode without a recipient
+ * covering GuardianGovernanceReplayNode of a digest, the one flow that serves that node for either mode without a recipient
  * (getIsExecuted).
  */
 export type NttFlowName = "transfer" | "release" | "mint" | "set-peer";
@@ -71,7 +71,12 @@ export interface NttFlowSource {
   ): Promise<NttFlow>;
   /** The visible deployments */
   managers(): Promise<NttManagerSummary[]>;
+  /** The deployment with this manager address (64 lowercase hex), or undefined */
+  manager(managerAddress: string): Promise<NttManagerSummary | undefined>;
 }
+
+/** The fixed error text of a flow service list read that reached a bound (HTTP 503) */
+export const FLOW_SERVICE_OVER_CAPACITY = "over_capacity";
 
 /** A request the flow service refused or could not serve */
 export class NttFlowServiceError extends Error {
@@ -95,9 +100,19 @@ export class NttFlowServiceError extends Error {
     return this.status === 404;
   }
 
-  /** 503: the service is busy or not ready; the same request can succeed later */
+  /**
+   * 503 over_capacity: a list read reached a bound. The same request fails again; a request that names the
+   * preapproval contract id skips the preapproval list read.
+   */
+  get overCapacity(): boolean {
+    return (
+      this.status === 503 && this.publicMessage === FLOW_SERVICE_OVER_CAPACITY
+    );
+  }
+
+  /** 503 other than over_capacity: the service is busy or not ready; the same request can succeed later */
   get retryable(): boolean {
-    return this.status === 503;
+    return this.status === 503 && !this.overCapacity;
   }
 }
 
@@ -342,6 +357,32 @@ export function parseManagersResponse(
   return parsed;
 }
 
+/** Parses a /v1/managers?managerAddress= response: at most one entry, with that address */
+export function parseManagerByAddressResponse(
+  responseJson: unknown,
+  managerAddress: string
+): NttManagerSummary | undefined {
+  const managers = parseManagersResponse(responseJson);
+  if (managers.length > 1)
+    throw new Error(
+      `NTT flow service: /v1/managers lists more than one manager for address ${managerAddress}`
+    );
+  const manager = managers[0];
+  if (manager !== undefined && manager.managerAddress !== managerAddress)
+    throw new Error(
+      `NTT flow service: /v1/managers answered another manager ${manager.managerAddress} for address ${managerAddress}`
+    );
+  return manager;
+}
+
+/** Requires 64 lowercase hex characters */
+function checkManagerAddressArgument(managerAddress: string): void {
+  if (!HEX_32.test(managerAddress))
+    throw new Error(
+      "NTT flow service: a manager address must be 64 lowercase hex characters"
+    );
+}
+
 export interface HttpNttFlowSourceOptions {
   /** Base URL of the service, for example an entry of nttFlowServiceUrls */
   baseUrl: string;
@@ -404,6 +445,17 @@ export class HttpNttFlowSource implements NttFlowSource {
   async managers(): Promise<NttManagerSummary[]> {
     return parseManagersResponse(await this.getJson("/v1/managers"));
   }
+
+  async manager(
+    managerAddress: string
+  ): Promise<NttManagerSummary | undefined> {
+    checkManagerAddressArgument(managerAddress);
+    const json = await this.getJson(
+      "/v1/managers",
+      new URLSearchParams({ managerAddress }).toString()
+    );
+    return parseManagerByAddressResponse(json, managerAddress);
+  }
 }
 
 /** One recorded flow of a StaticNttFlowSource, matched on its exact parameters */
@@ -444,5 +496,19 @@ export class StaticNttFlowSource implements NttFlowSource {
 
   async managers(): Promise<NttManagerSummary[]> {
     return [...this.entries.managers];
+  }
+
+  async manager(
+    managerAddress: string
+  ): Promise<NttManagerSummary | undefined> {
+    checkManagerAddressArgument(managerAddress);
+    const matches = this.entries.managers.filter(
+      (entry) => entry.managerAddress === managerAddress
+    );
+    if (matches.length > 1)
+      throw new Error(
+        `NTT flow source: more than one manager for address ${managerAddress}`
+      );
+    return matches[0];
   }
 }

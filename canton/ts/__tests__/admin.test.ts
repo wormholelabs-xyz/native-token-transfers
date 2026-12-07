@@ -170,6 +170,7 @@ describe("getIsExecuted and getIsApproved", () => {
         return recorded.flow(flow, parameters);
       },
       managers: () => recorded.managers(),
+      manager: (managerAddress: string) => recorded.manager(managerAddress),
     };
     await nttOf("burning", { flowSource: counting }).getIsExecuted(vaa);
     const query = new URL(SANDBOX.executed.after.flowUrl, "http://x")
@@ -194,8 +195,8 @@ describe("getIsExecuted and getIsApproved", () => {
     // The release flow's node is in the lock/unlock deployment's namespace.
     const otherTrie = copy(SANDBOX.executed.after.flow) as FlowBody;
     otherTrie.disclosures = otherTrie.disclosures.map((entry) =>
-      entry["role"] === "covering ReplayNode"
-        ? entryOf(SANDBOX.release.flow, "covering ReplayNode")
+      entry["role"] === "covering GuardianGovernanceReplayNode"
+        ? entryOf(SANDBOX.release.flow, "covering GuardianGovernanceReplayNode")
         : entry
     );
     await expect(
@@ -214,7 +215,7 @@ describe("getIsExecuted and getIsApproved", () => {
     const wrongLayout = copy(SANDBOX.executed.after.flow) as FlowBody;
     const coreState = entryOf(wrongLayout, "CoreState");
     wrongLayout.disclosures = wrongLayout.disclosures.map((entry) =>
-      entry["role"] === "covering ReplayNode"
+      entry["role"] === "covering GuardianGovernanceReplayNode"
         ? {
             ...entry,
             contractId: coreState.contractId,
@@ -421,6 +422,7 @@ describe("getters from the admin's own view", () => {
     const failing: NttFlowSource = {
       flow: () => Promise.reject(new Error("unreachable")),
       managers: () => Promise.reject(new Error("service down")),
+      manager: () => Promise.reject(new Error("service down")),
     };
     const own = nttOf("burning", {
       ledgerFetch: acsLedger(SANDBOX.unpause.acs).fetchFunction,

@@ -69,7 +69,7 @@ func TestParseFlowRequestRejectsBeforeUpstream(t *testing.T) {
 	}{
 		{"repeated manager", "release", validManagerDigest + "&manager=" + b.managerAddr, http.StatusBadRequest},
 		{"9000 repeated manager", "release", strings.Repeat("manager="+b.managerAddr+"&", 9000), http.StatusRequestURITooLong},
-		{"query one byte over the limit", "transfer", "manager=" + b.managerAddr + "&x=" + strings.Repeat("a", maxFlowQueryBytes-len("manager="+b.managerAddr+"&x=")+1), http.StatusRequestURITooLong},
+		{"query one byte over the limit", "consolidate", "manager=" + b.managerAddr + "&x=" + strings.Repeat("a", maxFlowQueryBytes-len("manager="+b.managerAddr+"&x=")+1), http.StatusRequestURITooLong},
 		{"unknown param template", "release", validManagerDigest + "&template=Token.CIP0056.Coin:Coin", http.StatusBadRequest},
 		{"param of another flow", "transfer", validManagerDigest, http.StatusBadRequest},
 		{"unknown flow", "not-a-flow", "manager=" + b.managerAddr, http.StatusNotFound},
@@ -143,8 +143,8 @@ func TestCheckFlowQuery(t *testing.T) {
 		{"repeated name", "release", "manager=a&manager=a", nil, http.StatusBadRequest},
 		{"unknown name", "transfer", "manager=a&template=x", nil, http.StatusBadRequest},
 		{"unknown flow", "nope", "", nil, http.StatusNotFound},
-		{"exactly the byte limit", "transfer", "manager=" + strings.Repeat("a", maxFlowQueryBytes-len("manager=")), map[string]string{"manager": strings.Repeat("a", maxFlowQueryBytes-len("manager="))}, 0},
-		{"one byte over the limit", "transfer", "manager=" + strings.Repeat("a", maxFlowQueryBytes-len("manager=")+1), nil, http.StatusRequestURITooLong},
+		{"exactly the byte limit", "consolidate", "manager=" + strings.Repeat("a", maxFlowQueryBytes-len("manager=")), map[string]string{"manager": strings.Repeat("a", maxFlowQueryBytes-len("manager="))}, 0},
+		{"one byte over the limit", "consolidate", "manager=" + strings.Repeat("a", maxFlowQueryBytes-len("manager=")+1), nil, http.StatusRequestURITooLong},
 		{"register one byte over the default limit", "register", "admin=" + strings.Repeat("a", maxFlowQueryBytes-len("admin=")+1), map[string]string{"admin": strings.Repeat("a", maxFlowQueryBytes-len("admin=")+1)}, 0},
 		{"register at its limit", "register", "admin=" + strings.Repeat("a", testRegisterQueryCapBytes-len("admin=")), map[string]string{"admin": strings.Repeat("a", testRegisterQueryCapBytes-len("admin="))}, 0},
 		{"register one byte over its limit", "register", "admin=" + strings.Repeat("a", testRegisterQueryCapBytes-len("admin=")+1), nil, http.StatusRequestURITooLong},
@@ -271,7 +271,7 @@ func TestParseFlowRequest_RegisterQueryCap(t *testing.T) {
 	}{
 		{"register at its limit", "register", maximalQuery, 0},
 		{"register one byte over its limit", "register", maximalQuery + "&", http.StatusRequestURITooLong},
-		{"transfer one byte over the default limit", "transfer", "manager=" + strings.Repeat("a", maxFlowQueryBytes-len("manager=")+1), http.StatusRequestURITooLong},
+		{"consolidate one byte over the default limit", "consolidate", "manager=" + strings.Repeat("a", maxFlowQueryBytes-len("manager=")+1), http.StatusRequestURITooLong},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

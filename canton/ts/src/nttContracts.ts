@@ -63,7 +63,7 @@ export const FLOW_ROLES = {
   NttManager: "NttManager",
   CoreState: "CoreState",
   transceiverEmitter: "transceiver Emitter",
-  coveringReplayNode: "covering ReplayNode",
+  coveringGuardianGovernanceReplayNode: "covering GuardianGovernanceReplayNode",
   LockedLedger: "LockedLedger",
   committedTransferFactory: "committed TransferFactory",
   committedCanonicalCoinFactory: "committed canonical CoinFactory",

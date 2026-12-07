@@ -366,7 +366,7 @@ function managerNamespaceOf(flow: unknown): string {
  */
 function lockingReplayNodeRecordingReleaseDigest(): Record<string, unknown> {
   const node = (copy(SANDBOX.executed.after.flow) as FlowBody).disclosures.find(
-    (entry) => entry["role"] === "covering ReplayNode"
+    (entry) => entry["role"] === "covering GuardianGovernanceReplayNode"
   )!;
   const blob = Buffer.from(node["createdEventBlob"] as string, "base64");
   const replaceOnce = (from: string, to: string) => {
@@ -407,7 +407,8 @@ function staleReleaseFlow(replayNode?: Record<string, unknown>) {
     .map((entry) =>
       entry.role === "LockedLedger"
         ? staleLedger
-        : entry.role === "covering ReplayNode" && releaseFlowNode
+        : entry.role === "covering GuardianGovernanceReplayNode" &&
+            releaseFlowNode
           ? releaseFlowNode
           : entry
     );
@@ -428,6 +429,7 @@ function sourceServing(releaseFlow: ReturnType<typeof staleReleaseFlow>) {
         return releaseFlow;
       },
       managers: () => recorded.managers(),
+      manager: (managerAddress: string) => recorded.manager(managerAddress),
     },
     served: () => served,
   };

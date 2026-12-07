@@ -30,6 +30,22 @@ const (
 	_ = uint(4098 - maxRegisterQueryBytes)
 )
 
+// maxNamedPreapprovalFlowQueryBytes fits the release parameters at their maximum length, the
+// recipient fully percent-encoded. A contract id is hex and has no encoding.
+const maxNamedPreapprovalFlowQueryBytes = len("manager=") + 64 +
+	len("&digest=") + 64 +
+	len("&recipient=") + percentEncodedBytesPerByte*maxPartyIDBytes +
+	len("&preapproval=") + maxCantonContractIDHexLength
+
+// Compile-time: maxNamedPreapprovalFlowQueryBytes == 1187.
+const (
+	_ = uint(maxNamedPreapprovalFlowQueryBytes - 1187)
+	_ = uint(1187 - maxNamedPreapprovalFlowQueryBytes)
+)
+
+// Compile-time: the longest named-preapproval request line fits maxInboundHeaderBytes.
+const _ = uint(maxInboundHeaderBytes - len("GET /v1/flows/accept-admin?") - maxNamedPreapprovalFlowQueryBytes - len(" HTTP/1.1\r\n"))
+
 // Compile-time: the longest register request line fits maxInboundHeaderBytes.
 const _ = uint(maxInboundHeaderBytes - len("GET /v1/flows/register?") - maxRegisterQueryBytes - len(" HTTP/1.1\r\n"))
 
@@ -38,6 +54,8 @@ func maxQueryBytesOfFlow(flowName string) int {
 	switch flowName {
 	case "register":
 		return maxRegisterQueryBytes
+	case "release", "mint", "accept-admin", "transfer":
+		return maxNamedPreapprovalFlowQueryBytes
 	default:
 		return maxFlowQueryBytes
 	}
@@ -45,11 +63,11 @@ func maxQueryBytesOfFlow(flowName string) int {
 
 // flowParamNames lists the only query parameters each flow accepts.
 var flowParamNames = map[string][]string{
-	"release":      {"manager", "digest", "recipient"},
-	"mint":         {"manager", "digest", "recipient"},
+	"release":      {"manager", "digest", "recipient", "preapproval"},
+	"mint":         {"manager", "digest", "recipient", "preapproval"},
 	"set-peer":     {"manager", "digest"},
-	"accept-admin": {"manager", "digest"},
-	"transfer":     {"manager"},
+	"accept-admin": {"manager", "digest", "preapproval"},
+	"transfer":     {"manager", "preapproval"},
 	"register":     {"gg", "by-vaa", "admin", "instrument-admin", "instrument-id", "vaa-digest"},
 	"consolidate":  {"manager"},
 }
@@ -57,7 +75,7 @@ var flowParamNames = map[string][]string{
 // checkFlowQuery returns each parameter's single value. A repeated or unknown parameter is a 400.
 func checkFlowQuery(flowName, rawQuery string) (map[string]string, error) {
 	maxQueryBytes := maxQueryBytesOfFlow(flowName)
-	if maxQueryBytes != maxFlowQueryBytes && maxQueryBytes != maxRegisterQueryBytes {
+	if maxQueryBytes != maxFlowQueryBytes && maxQueryBytes != maxRegisterQueryBytes && maxQueryBytes != maxNamedPreapprovalFlowQueryBytes {
 		panic("disclosure-service: maxQueryBytesOfFlow returned an unknown cap")
 	}
 	if len(rawQuery) > maxQueryBytes {
@@ -126,6 +144,27 @@ func parseHex64(raw, paramName string) (string, error) {
 	return trimmedHex, nil
 }
 
+// preapprovalContractID is the contract id of the DepositPreapproval or TransferPreapproval that a
+// client names. Only parsePreapprovalParam builds one.
+type preapprovalContractID struct{ preapprovalContractIDValue contractID }
+
+func (named preapprovalContractID) String() string {
+	return string(named.preapprovalContractIDValue)
+}
+
+// parsePreapprovalParam returns nil for an absent preapproval parameter.
+func parsePreapprovalParam(params map[string]string) (*preapprovalContractID, error) {
+	rawContractID, present, err := optionalParam(params, "preapproval")
+	if err != nil || !present {
+		return nil, err
+	}
+	parsedContractID, err := parseCantonContractID(rawContractID)
+	if err != nil {
+		return nil, newFlowError(http.StatusBadRequest, "preapproval is not a contract id: %s", truncateForError(err.Error()))
+	}
+	return &preapprovalContractID{preapprovalContractIDValue: parsedContractID}, nil
+}
+
 // parseByVAA reads the register flow's by-vaa value. An absent value is false.
 func parseByVAA(raw string, present bool) (bool, error) {
 	if !present {
@@ -145,15 +184,17 @@ type flowRequest interface {
 }
 
 type releaseRequest struct {
-	manager   managerAddressHex
-	digest    vaaDigestHex
-	recipient partyID // optional
+	manager          managerAddressHex
+	digest           vaaDigestHex
+	recipient        partyID                // optional
+	namedPreapproval *preapprovalContractID // optional; needs recipient
 }
 
 type mintRequest struct {
-	manager   managerAddressHex
-	digest    vaaDigestHex
-	recipient partyID
+	manager          managerAddressHex
+	digest           vaaDigestHex
+	recipient        partyID
+	namedPreapproval *preapprovalContractID // optional
 }
 
 type setPeerRequest struct {
@@ -162,12 +203,14 @@ type setPeerRequest struct {
 }
 
 type acceptAdminRequest struct {
-	manager managerAddressHex
-	digest  vaaDigestHex
+	manager          managerAddressHex
+	digest           vaaDigestHex
+	namedPreapproval *preapprovalContractID // optional: the nttCustody TransferPreapproval
 }
 
 type transferRequest struct {
-	manager managerAddressHex
+	manager          managerAddressHex
+	namedPreapproval *preapprovalContractID // optional: the reserve custodian TransferPreapproval
 }
 
 type registerRequest struct {
@@ -207,7 +250,14 @@ func parseFlowRequest(flowName, rawQuery string) (flowRequest, error) {
 		if err != nil {
 			return nil, err
 		}
-		return releaseRequest{manager: manager, digest: digest, recipient: recipient}, nil
+		namedPreapproval, err := parsePreapprovalParam(params)
+		if err != nil {
+			return nil, err
+		}
+		if namedPreapproval != nil && recipient == "" {
+			return nil, newFlowError(http.StatusBadRequest, "preapproval needs recipient")
+		}
+		return releaseRequest{manager: manager, digest: digest, recipient: recipient, namedPreapproval: namedPreapproval}, nil
 	case "mint":
 		manager, digest, err := parseManagerAndDigest(params)
 		if err != nil {
@@ -221,7 +271,11 @@ func parseFlowRequest(flowName, rawQuery string) (flowRequest, error) {
 		if err != nil {
 			return nil, err
 		}
-		return mintRequest{manager: manager, digest: digest, recipient: recipient}, nil
+		namedPreapproval, err := parsePreapprovalParam(params)
+		if err != nil {
+			return nil, err
+		}
+		return mintRequest{manager: manager, digest: digest, recipient: recipient, namedPreapproval: namedPreapproval}, nil
 	case "set-peer":
 		manager, digest, err := parseManagerAndDigest(params)
 		if err != nil {
@@ -233,13 +287,21 @@ func parseFlowRequest(flowName, rawQuery string) (flowRequest, error) {
 		if err != nil {
 			return nil, err
 		}
-		return acceptAdminRequest{manager: manager, digest: digest}, nil
+		namedPreapproval, err := parsePreapprovalParam(params)
+		if err != nil {
+			return nil, err
+		}
+		return acceptAdminRequest{manager: manager, digest: digest, namedPreapproval: namedPreapproval}, nil
 	case "transfer":
 		manager, err := parseManagerParam(params)
 		if err != nil {
 			return nil, err
 		}
-		return transferRequest{manager: manager}, nil
+		namedPreapproval, err := parsePreapprovalParam(params)
+		if err != nil {
+			return nil, err
+		}
+		return transferRequest{manager: manager, namedPreapproval: namedPreapproval}, nil
 	case "consolidate":
 		manager, err := parseManagerParam(params)
 		if err != nil {

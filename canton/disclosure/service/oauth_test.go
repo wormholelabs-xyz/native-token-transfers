@@ -649,6 +649,7 @@ func TestRunFailsOnStartupTokenError(t *testing.T) {
 				readerParties:           testReaderParties(),
 				maxContractsPerTemplate: defaultMaxContractsPerTemplate,
 				maxUpstreamConcurrency:  defaultMaxUpstreamConcurrency,
+				participantListLimit:    minParticipantListLimit,
 			}
 			var out syncBuffer
 			ctx, cancel := context.WithCancel(context.Background())

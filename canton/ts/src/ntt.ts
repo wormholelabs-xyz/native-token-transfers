@@ -182,6 +182,11 @@ export interface CantonNttTransferOptions extends Ntt.TransferOptions {
    * and on ledger, when the manager's peer for the destination chain has another manager address.
    */
   recipientManager: UniversalAddress;
+  /**
+   * Contract id of the reserve custodian's TransferPreapproval (lock/unlock). The flow service then reads it by id,
+   * so a flood of other preapprovals cannot stop the transfer flow.
+   */
+  custodianPreapprovalContractId?: string;
 }
 
 /** Canton options of a redeem */
@@ -190,6 +195,20 @@ export interface CantonNttRedeemOptions extends Ntt.RedeemOptions {
    * Recipient party; defaults to the payer when its hash is the VAA recipient (the VAA holds only the hash).
    */
   recipient?: string;
+  /**
+   * Contract id of the recipient's DepositPreapproval (burn/mint) or TransferPreapproval (lock/unlock). The flow
+   * service then reads it by id, so a flood of other preapprovals cannot stop the mint or release flow.
+   */
+  recipientPreapprovalContractId?: string;
+}
+
+/** The flow parameters that name a caller-supplied preapproval contract id */
+function preapprovalFlowParameters(
+  preapprovalContractId: string | undefined
+): Readonly<Record<string, string>> {
+  return preapprovalContractId === undefined
+    ? {}
+    : { preapproval: parseCantonContractId(preapprovalContractId) };
 }
 
 function modeOf(tokenConfig: NttTokenConfig): Ntt.Mode {
@@ -506,14 +525,12 @@ export class CantonNtt<N extends Network, C extends CantonChains>
 
   /** The /v1/managers entry of the configured manager; display only. */
   async managerSummary(): Promise<NttManagerSummary> {
-    const matches = (await this.flowSource().managers()).filter(
-      (manager) => manager.managerAddress === this.managerAddress
-    );
-    if (matches.length !== 1)
+    const manager = await this.flowSource().manager(this.managerAddress);
+    if (manager === undefined)
       throw new Error(
-        `The NTT flow service lists ${matches.length} managers with address ${this.managerAddress}`
+        `The NTT flow service lists 0 managers with address ${this.managerAddress}`
       );
-    return matches[0]!;
+    return manager;
   }
 
   /** The active contracts of a template of the pinned ntt packages in a party's own view */
@@ -631,11 +648,16 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     if ("manager" in parameters)
       throw new Error("A flow parameter cannot name the manager");
     const source = this.flowSource();
-    const [served, managers] = await Promise.all([
+    const [served, summary] = await Promise.all([
       source.flow(flow, { manager: this.managerAddress, ...parameters }),
-      source.managers(),
+      source.manager(this.managerAddress),
     ]);
-    return verifyFlow(served, managers, policy, context);
+    return verifyFlow(
+      served,
+      summary === undefined ? [] : [summary],
+      policy,
+      context
+    );
   }
 
   /**
@@ -916,7 +938,12 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     const flow = await this.verifiedFlow(
       "set-peer",
       { digest },
-      { uses: [FLOW_ROLES.NttManager, FLOW_ROLES.coveringReplayNode] }
+      {
+        uses: [
+          FLOW_ROLES.NttManager,
+          FLOW_ROLES.coveringGuardianGovernanceReplayNode,
+        ],
+      }
     );
     return flowReplayNodeRecordsDigest(flow, digest);
   }
@@ -1493,13 +1520,14 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     destination: ChainAddress,
     nonce: number,
     callerDecimals: number | undefined,
-    recipientManager: string
+    recipientManager: string,
+    preapprovalParameters: Readonly<Record<string, string>>
   ): Promise<CantonCommandEnvelope> {
     if (this.settings.reserveCustodian === undefined)
       throw new NttAnchorError(
         "a transfer needs the configured reserve custodian (contracts.ntt.canton.reserveCustodian)"
       );
-    const flow = await this.verifiedFlow("transfer", {});
+    const flow = await this.verifiedFlow("transfer", preapprovalParameters);
     const { manager } = flow;
     if (manager.paused) throw new NttAnchorError("the NttManager is paused");
     // amount is in the manager's tokenDecimals; a config or caller scale that differs would move a multiple.
@@ -1633,6 +1661,9 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     const recipientManager = encoding.hex.encode(
       options.recipientManager.toUint8Array()
     );
+    const preapprovalParameters = preapprovalFlowParameters(
+      options.custodianPreapprovalContractId
+    );
     const build = () =>
       this.transferEnvelope(
         user,
@@ -1640,7 +1671,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
         destination,
         nonce,
         callerDecimals,
-        recipientManager
+        recipientManager,
+        preapprovalParameters
       );
     const rebuild = async () => {
       await sleep(this.options.rebuildDelayMs ?? FLOW_REBUILD_DELAY_MS);
@@ -1753,7 +1785,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     recipient: string,
     vaaBytes: Uint8Array,
     digest: string,
-    wireAmount: CantonTrimmedAmount
+    wireAmount: CantonTrimmedAmount,
+    preapprovalParameters: Readonly<Record<string, string>>
   ): Promise<CantonCommandEnvelope> {
     for (let read = 1; read <= REDEEM_FLOW_READS; read++) {
       const envelope = await this.redeemEnvelopeFromFlow(
@@ -1762,6 +1795,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
         vaaBytes,
         digest,
         wireAmount,
+        preapprovalParameters,
         read === REDEEM_FLOW_READS
       );
       if (envelope !== undefined) return envelope;
@@ -1780,6 +1814,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     vaaBytes: Uint8Array,
     digest: string,
     wireAmount: CantonTrimmedAmount,
+    preapprovalParameters: Readonly<Record<string, string>>,
     lastRead: boolean
   ): Promise<CantonCommandEnvelope | undefined> {
     // The service's mint flow answers 404 when the recipient has no DepositPreapproval, so the
@@ -1790,7 +1825,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     try {
       flow = await this.verifiedFlow(
         flowName,
-        { digest, recipient },
+        { digest, recipient, ...preapprovalParameters },
         { recipient }
       );
     } catch (err) {
@@ -1825,7 +1860,10 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     const shared = {
       executor,
       coreStateCid: roleContractId(flow, FLOW_ROLES.CoreState),
-      replayNodeCid: roleContractId(flow, FLOW_ROLES.coveringReplayNode),
+      replayNodeCid: roleContractId(
+        flow,
+        FLOW_ROLES.coveringGuardianGovernanceReplayNode
+      ),
       vaaBytes,
       recipient,
     };
@@ -1936,13 +1974,17 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       );
     const vaaBytes = serialize(vaa);
     const digest = vaaDigest(vaa.hash);
+    const preapprovalParameters = preapprovalFlowParameters(
+      options.recipientPreapprovalContractId
+    );
     const build = () =>
       this.redeemEnvelope(
         executor,
         recipient,
         vaaBytes,
         digest,
-        transfer.trimmedAmount
+        transfer.trimmedAmount,
+        preapprovalParameters
       );
     const rebuild = async () => {
       await sleep(this.options.rebuildDelayMs ?? FLOW_REBUILD_DELAY_MS);

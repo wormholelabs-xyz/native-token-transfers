@@ -725,6 +725,7 @@ else
             manager: setup.burning.managerAddress,
           }),
         managers: () => flowSource.managers(),
+        manager: (managerAddress: string) => flowSource.manager(managerAddress),
       };
       await expect(
         send(nttOf(setup.locking, { flowSource: hostile }))

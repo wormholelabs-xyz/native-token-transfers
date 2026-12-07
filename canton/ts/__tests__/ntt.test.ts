@@ -36,6 +36,10 @@ import {
 register();
 
 const USER = new CantonAddress(SETUP.user) as never;
+
+const MANAGERS_BODY = SANDBOX.managers as {
+  managers: Array<Record<string, unknown>>;
+};
 const ETHEREUM_RECIPIENT = {
   chain: "Ethereum" as const,
   address: new UniversalAddress("00".repeat(31) + "aa"),
@@ -58,11 +62,13 @@ type FlowBody = { disclosures: Array<Record<string, unknown>> };
 /** The recorded executed set-peer flow with the release flow's ReplayNode, of the lock/unlock namespace */
 function replayNodeOfAnotherTrie(): { flowUrl: string; flow: unknown } {
   const releaseNode = (SANDBOX.release.flow as FlowBody).disclosures.find(
-    (entry) => entry["role"] === "covering ReplayNode"
+    (entry) => entry["role"] === "covering GuardianGovernanceReplayNode"
   )!;
   const flow = copy(SANDBOX.executed.after.flow) as FlowBody;
   flow.disclosures = flow.disclosures.map((entry) =>
-    entry["role"] === "covering ReplayNode" ? releaseNode : entry
+    entry["role"] === "covering GuardianGovernanceReplayNode"
+      ? releaseNode
+      : entry
   );
   return { flowUrl: SANDBOX.executed.after.flowUrl, flow };
 }
@@ -117,8 +123,18 @@ describe("registration and construction", () => {
   });
 
   it("uses the flow service URL of the config, and refuses to run without one", async () => {
+    const managersQuery = `/v1/managers?managerAddress=${SETUP.burning.managerAddress}`;
     const { fetchFunction, requests } = mockFetch({
-      "/v1/managers": [{ json: SANDBOX.managers }],
+      [managersQuery]: [
+        {
+          json: {
+            managers: MANAGERS_BODY.managers.filter(
+              (entry) =>
+                entry["managerAddress"] === SETUP.burning.managerAddress
+            ),
+          },
+        },
+      ],
     });
     const ledger = new CantonLedgerClient({
       baseUrl: "http://participant.test",
@@ -131,7 +147,7 @@ describe("registration and construction", () => {
       { fetch: fetchFunction }
     );
     expect(await withUrl.getMode()).toBe("burning");
-    expect(requests[0]!.path).toBe("/v1/managers");
+    expect(requests[0]!.path).toBe(managersQuery);
     const without = new CantonNtt(
       "Devnet",
       "Canton",
@@ -203,6 +219,7 @@ describe("configured tokenDecimals", () => {
     const summaryDown: NttFlowSource = {
       flow: (flow, parameters) => recorded.flow(flow, parameters),
       managers: () => Promise.reject(new Error("flow service down")),
+      manager: () => Promise.reject(new Error("flow service down")),
     };
     expect(
       await nttOf("burning", { flowSource: summaryDown }).getTokenDecimals()
@@ -858,6 +875,8 @@ describe("redeem", () => {
           return setPeerFlows.flow(flow, parameters);
         },
         managers: () => setPeerFlows.managers(),
+        manager: (managerAddress: string) =>
+          setPeerFlows.manager(managerAddress),
       };
       const refusal = await collect(
         nttOf("burning", { flowSource: source }).redeem(
@@ -894,6 +913,7 @@ describe("stale contracts", () => {
         return recorded.flow(flow, parameters);
       },
       managers: () => recorded.managers(),
+      manager: (managerAddress: string) => recorded.manager(managerAddress),
     };
     const ntt = nttOf("burning", {
       flowSource: counting,
@@ -978,6 +998,7 @@ describe("release coverage", () => {
           return releaseFlows[Math.min(served++, releaseFlows.length - 1)]!;
         },
         managers: () => recorded.managers(),
+        manager: (managerAddress: string) => recorded.manager(managerAddress),
       },
       served: () => served,
     };

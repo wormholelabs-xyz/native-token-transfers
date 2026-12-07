@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -41,23 +43,23 @@ const (
 
 // Role labels: one per set member, served to clients on each disclosure entry.
 const (
-	roleNttManager                      = "NttManager"
-	roleCoreState                       = "CoreState"
-	roleCoveringReplayNode              = "covering ReplayNode"
-	roleLockedLedger                    = "LockedLedger"
-	roleCommittedTransferFactory        = "committed TransferFactory"
-	roleCommittedCanonicalCoinFactory   = "committed canonical CoinFactory"
-	roleRecipientTransferPreapproval    = "recipient TransferPreapproval"
-	roleCustodianTransferPreapproval    = "custodian TransferPreapproval"
-	roleNewCustodianTransferPreapproval = "new custodian TransferPreapproval"
-	roleDepositPreapproval              = "DepositPreapproval"
-	roleTransceiverEmitter              = "transceiver Emitter"
-	roleNttGovernance                   = "NttGovernance"
-	roleEmitterRegistry                 = "EmitterRegistry"
-	roleReplayRootRegistry              = "ReplayRootRegistry"
-	roleCanonicalCoinFactory            = "canonical CoinFactory"
-	roleCoveringClaimedRootsNode        = "covering claimed-roots ReplayNode"
-	roleCoveringNttGovernanceNode       = "covering NTT governance ReplayNode"
+	roleNttManager                                        = "NttManager"
+	roleCoreState                                         = "CoreState"
+	roleCoveringGuardianGovernanceReplayNode              = "covering GuardianGovernanceReplayNode"
+	roleLockedLedger                                      = "LockedLedger"
+	roleCommittedTransferFactory                          = "committed TransferFactory"
+	roleCommittedCanonicalCoinFactory                     = "committed canonical CoinFactory"
+	roleRecipientTransferPreapproval                      = "recipient TransferPreapproval"
+	roleCustodianTransferPreapproval                      = "custodian TransferPreapproval"
+	roleNewCustodianTransferPreapproval                   = "new custodian TransferPreapproval"
+	roleDepositPreapproval                                = "DepositPreapproval"
+	roleTransceiverEmitter                                = "transceiver Emitter"
+	roleNttGovernance                                     = "NttGovernance"
+	roleEmitterRegistry                                   = "EmitterRegistry"
+	roleReplayRootRegistry                                = "ReplayRootRegistry"
+	roleCanonicalCoinFactory                              = "canonical CoinFactory"
+	roleCoveringClaimedRootsGuardianGovernanceReplayNode  = "covering claimed-roots GuardianGovernanceReplayNode"
+	roleCoveringNttGovernanceGuardianGovernanceReplayNode = "covering NTT governance GuardianGovernanceReplayNode"
 )
 
 // NttTokenConfig's two constructors, decoded as plain strings.
@@ -239,6 +241,24 @@ func (flowErr *flowError) Unwrap() error { return flowErr.cause }
 
 func newFlowError(status int, format string, args ...any) error {
 	return &flowError{status: status, msg: "disclosure-service: " + fmt.Sprintf(format, args...)}
+}
+
+// errFlowListReadOverCapacity marks a flow list read that reached a bound. The client can name its
+// preapproval by contract id (the preapproval parameter) to skip that list read.
+var errFlowListReadOverCapacity = errors.New("disclosure-service: over_capacity: a flow list read reached a bound")
+
+// isFlowListReadBoundError reports a list read that stopped at the participant list limit (413),
+// the scan bound, the response byte limit or the match cap.
+func isFlowListReadBoundError(err error) bool {
+	return isUpstreamReadBoundError(err) || errors.Is(err, errMatchCapExceeded)
+}
+
+// flowListBoundAsOverCapacity turns a list read bound into a 503 over_capacity; it keeps every other error.
+func flowListBoundAsOverCapacity(err error) error {
+	if !isFlowListReadBoundError(err) {
+		return err
+	}
+	return &flowError{status: http.StatusServiceUnavailable, msg: err.Error(), cause: errors.Join(errFlowListReadOverCapacity, err)}
 }
 
 // --- Generic decode + match helpers (pure once entries are in hand) ---
@@ -694,13 +714,10 @@ func (srv *server) fetchCommittedCanonicalCoinFactory(ctx context.Context, manag
 }
 
 // appendTransferPreapprovalOrMissing adds owner's TransferPreapproval for the deployment's instrument
-// under role, or names role as missing when its reader parties cannot see it.
-func (srv *server) appendTransferPreapprovalOrMissing(ctx context.Context, owner partyID, instrumentID daInstrumentId, role string, offset int64, disclosures []flowDisclosureEntry, missing []flowMissingEntry) ([]flowDisclosureEntry, []flowMissingEntry, error) {
-	preapprovals, err := fetchDecoded[daPreapproval](ctx, srv, tailTransferPreapproval, offset, preapprovalFieldMatches(owner, instrumentID)...)
-	if err != nil {
-		return nil, nil, err
-	}
-	preapproval, found, err := findPreapproval(preapprovals, owner, instrumentID, role)
+// under role, or names role as missing when its reader parties cannot see it. A named preapproval
+// is read by contract id; otherwise the service reads the TransferPreapproval list.
+func (srv *server) appendTransferPreapprovalOrMissing(ctx context.Context, owner partyID, instrumentID daInstrumentId, role string, namedPreapproval *preapprovalContractID, offset int64, disclosures []flowDisclosureEntry, missing []flowMissingEntry) ([]flowDisclosureEntry, []flowMissingEntry, error) {
+	preapproval, found, err := srv.fetchPreapproval(ctx, tailTransferPreapproval, owner, instrumentID, role, namedPreapproval, offset)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -708,6 +725,61 @@ func (srv *server) appendTransferPreapprovalOrMissing(ctx context.Context, owner
 		return append(disclosures, discloseAs(role, preapproval.entry)), missing, nil
 	}
 	return disclosures, append(missing, missingEntry(role)), nil
+}
+
+// fetchPreapproval reads owner's preapproval of tail for instrumentID: by contract id when the
+// client names it, else from the list. found is false when the reader parties see none.
+func (srv *server) fetchPreapproval(ctx context.Context, tail string, owner partyID, instrumentID daInstrumentId, role string, namedPreapproval *preapprovalContractID, offset int64) (decodedEntry[daPreapproval], bool, error) {
+	if namedPreapproval != nil {
+		return srv.fetchNamedPreapproval(ctx, tail, *namedPreapproval, owner, instrumentID, role)
+	}
+	preapprovals, err := fetchDecoded[daPreapproval](ctx, srv, tail, offset, preapprovalFieldMatches(owner, instrumentID)...)
+	if err != nil {
+		return decodedEntry[daPreapproval]{}, false, err
+	}
+	return findPreapproval(preapprovals, owner, instrumentID, role)
+}
+
+// fetchNamedPreapproval reads the named contract by id. It must be an active contract of tail,
+// with owner and instrumentID. found is false when the reader parties cannot see it.
+//
+// SECURITY: the client names the contract; the template, owner and instrument checks select it.
+func (srv *server) fetchNamedPreapproval(ctx context.Context, tail string, namedPreapproval preapprovalContractID, owner partyID, instrumentID daInstrumentId, role string) (decodedEntry[daPreapproval], bool, error) {
+	if tail != tailDepositPreapproval && tail != tailTransferPreapproval {
+		panic(fmt.Sprintf("disclosure-service: %s is not a preapproval template", tail))
+	}
+	entry, found, err := srv.acs.ActiveContractByID(ctx, srv.readersFor(tail), namedPreapproval.preapprovalContractIDValue)
+	if err != nil {
+		return decodedEntry[daPreapproval]{}, false, &flowError{status: upstreamErrorStatus(err), msg: fmt.Sprintf("disclosure-service: read %s %s: %v", role, namedPreapproval, err), cause: err}
+	}
+	if !found {
+		return decodedEntry[daPreapproval]{}, false, nil
+	}
+	if contractID(entry.ContractID) != namedPreapproval.preapprovalContractIDValue {
+		return decodedEntry[daPreapproval]{}, false, newFlowError(http.StatusBadGateway, "read %s %s returned contract %s", role, namedPreapproval, entry.ContractID)
+	}
+	if err := checkUpstreamTemplate(flowTemplateByTail[tail], entry.PackageName, entry.TemplateID); err != nil {
+		return decodedEntry[daPreapproval]{}, false, newFlowError(http.StatusConflict, "preapproval %s is not a %s", truncateForError(namedPreapproval.String()), tail)
+	}
+	var preapproval daPreapproval
+	if err := json.Unmarshal(entry.CreateArgument, &preapproval); err != nil {
+		return decodedEntry[daPreapproval]{}, false, newFlowError(http.StatusInternalServerError, "decode %s %s createArgument: %v", role, namedPreapproval, err)
+	}
+	if preapproval.Owner != owner {
+		return decodedEntry[daPreapproval]{}, false, newFlowError(http.StatusConflict, "preapproval %s has another owner than the %s owner", truncateForError(namedPreapproval.String()), role)
+	}
+	if preapproval.InstrumentId != instrumentID {
+		return decodedEntry[daPreapproval]{}, false, newFlowError(http.StatusConflict, "preapproval %s is for another instrument than this deployment's", truncateForError(namedPreapproval.String()))
+	}
+	return decodedEntry[daPreapproval]{entry: entry, value: preapproval}, true, nil
+}
+
+// refuseNamedPreapproval refuses a named preapproval for a flow that reads none.
+func refuseNamedPreapproval(namedPreapproval *preapprovalContractID, reason string) error {
+	if namedPreapproval == nil {
+		return nil
+	}
+	return newFlowError(http.StatusConflict, "preapproval: %s", reason)
 }
 
 // isCustodyPotHoldingTemplate reports whether pot has the package name and template of a custody holding.
@@ -827,7 +899,7 @@ func (srv *server) assembleRelease(ctx context.Context, request releaseRequest, 
 	disclosures := []flowDisclosureEntry{
 		discloseAs(roleNttManager, managerContract.entry),
 		discloseAs(roleCoreState, coreState.entry),
-		discloseAs(roleCoveringReplayNode, node.entry),
+		discloseAs(roleCoveringGuardianGovernanceReplayNode, node.entry),
 		discloseAs(roleLockedLedger, ledger.entry),
 	}
 	missing := make([]flowMissingEntry, 0)
@@ -843,7 +915,7 @@ func (srv *server) assembleRelease(ctx context.Context, request releaseRequest, 
 	}
 
 	if request.recipient != "" {
-		disclosures, missing, err = srv.appendTransferPreapprovalOrMissing(ctx, request.recipient, managerContract.value.InstrumentId, roleRecipientTransferPreapproval, offset, disclosures, missing)
+		disclosures, missing, err = srv.appendTransferPreapprovalOrMissing(ctx, request.recipient, managerContract.value.InstrumentId, roleRecipientTransferPreapproval, request.namedPreapproval, offset, disclosures, missing)
 		if err != nil {
 			return nil, err
 		}
@@ -870,13 +942,12 @@ func (srv *server) assembleMint(ctx context.Context, request mintRequest, offset
 		return nil, err
 	}
 
-	deposits, err := fetchDecoded[daPreapproval](ctx, srv, tailDepositPreapproval, offset, preapprovalFieldMatches(request.recipient, managerContract.value.InstrumentId)...)
+	depositPreapproval, found, err := srv.fetchPreapproval(ctx, tailDepositPreapproval, request.recipient, managerContract.value.InstrumentId, roleDepositPreapproval, request.namedPreapproval, offset)
 	if err != nil {
 		return nil, err
 	}
-	depositPreapproval, found, err := findPreapproval(deposits, request.recipient, managerContract.value.InstrumentId, roleDepositPreapproval)
-	if err != nil {
-		return nil, err
+	if !found && request.namedPreapproval != nil {
+		return nil, newFlowError(http.StatusNotFound, "DepositPreapproval %s is not active for the reader parties", truncateForError(request.namedPreapproval.String()))
 	}
 	if !found {
 		// The recipient has not opted in yet; the VAA stays deliverable once they do.
@@ -891,7 +962,7 @@ func (srv *server) assembleMint(ctx context.Context, request mintRequest, offset
 	disclosures := []flowDisclosureEntry{
 		discloseAs(roleNttManager, managerContract.entry),
 		discloseAs(roleCoreState, coreState.entry),
-		discloseAs(roleCoveringReplayNode, node.entry),
+		discloseAs(roleCoveringGuardianGovernanceReplayNode, node.entry),
 		discloseAs(roleDepositPreapproval, depositPreapproval.entry),
 		discloseAs(roleCommittedCanonicalCoinFactory, factoryEntry.entry),
 	}
@@ -921,7 +992,7 @@ func (srv *server) assembleSetPeer(ctx context.Context, request setPeerRequest, 
 		discloseAs(roleNttManager, managerContract.entry),
 		discloseAs(roleCoreState, coreState.entry),
 		discloseAs(roleTransceiverEmitter, emitter.entry),
-		discloseAs(roleCoveringReplayNode, node.entry),
+		discloseAs(roleCoveringGuardianGovernanceReplayNode, node.entry),
 	}
 	return &flowResponse{Flow: "set-peer", Disclosures: disclosures, Missing: make([]flowMissingEntry, 0)}, nil
 }
@@ -938,6 +1009,11 @@ func (srv *server) assembleAcceptAdmin(ctx context.Context, request acceptAdminR
 	if !pendingAdminIsGuardianGovernance(managerContract.value) {
 		return nil, newFlowError(http.StatusConflict, "flow accept-admin: the manager's pending admin is not guardianGovernance")
 	}
+	if managerContract.value.TokenConfig == tokenConfigBurnMint {
+		if err := refuseNamedPreapproval(request.namedPreapproval, "flow accept-admin of a BurnMint deployment reads no TransferPreapproval"); err != nil {
+			return nil, err
+		}
+	}
 	coreState, err := srv.fetchCoreState(ctx, managerContract.value.GuardianGovernance)
 	if err != nil {
 		return nil, err
@@ -950,7 +1026,7 @@ func (srv *server) assembleAcceptAdmin(ctx context.Context, request acceptAdminR
 	disclosures := []flowDisclosureEntry{
 		discloseAs(roleNttManager, managerContract.entry),
 		discloseAs(roleCoreState, coreState.entry),
-		discloseAs(roleCoveringReplayNode, node.entry),
+		discloseAs(roleCoveringGuardianGovernanceReplayNode, node.entry),
 	}
 	missing := make([]flowMissingEntry, 0)
 
@@ -962,6 +1038,11 @@ func (srv *server) assembleAcceptAdmin(ctx context.Context, request acceptAdminR
 		}
 		disclosures = append(disclosures, discloseAs(roleLockedLedger, ledger.entry))
 
+		if len(ledger.value.CustodyHoldingCids) == 0 {
+			if err := refuseNamedPreapproval(request.namedPreapproval, "the custody pot is empty, so flow accept-admin reads no TransferPreapproval"); err != nil {
+				return nil, err
+			}
+		}
 		if len(ledger.value.CustodyHoldingCids) > 0 {
 			disclosures, missing, err = srv.appendTrackedCustodyHoldingsOrMissing(ctx, ledger.value, disclosures, missing)
 			if err != nil {
@@ -974,7 +1055,7 @@ func (srv *server) assembleAcceptAdmin(ctx context.Context, request acceptAdminR
 
 			// AcceptAdminTransferByVaa requires newAdmin == gg, so the pot moves to nttCustody.
 			newCustodian := partyID(managerContract.value.NttCustody)
-			disclosures, missing, err = srv.appendTransferPreapprovalOrMissing(ctx, newCustodian, managerContract.value.InstrumentId, roleNewCustodianTransferPreapproval, offset, disclosures, missing)
+			disclosures, missing, err = srv.appendTransferPreapprovalOrMissing(ctx, newCustodian, managerContract.value.InstrumentId, roleNewCustodianTransferPreapproval, request.namedPreapproval, offset, disclosures, missing)
 			if err != nil {
 				return nil, err
 			}
@@ -1030,12 +1111,15 @@ func (srv *server) assembleTransfer(ctx context.Context, request transferRequest
 			return nil, err
 		}
 
-		disclosures, missing, err = srv.appendTransferPreapprovalOrMissing(ctx, partyID(managerContract.value.ReserveCustodian), managerContract.value.InstrumentId, roleCustodianTransferPreapproval, offset, disclosures, missing)
+		disclosures, missing, err = srv.appendTransferPreapprovalOrMissing(ctx, partyID(managerContract.value.ReserveCustodian), managerContract.value.InstrumentId, roleCustodianTransferPreapproval, request.namedPreapproval, offset, disclosures, missing)
 		if err != nil {
 			return nil, err
 		}
 
 	case tokenConfigBurnMint:
+		if err := refuseNamedPreapproval(request.namedPreapproval, "flow transfer of a BurnMint deployment reads no TransferPreapproval"); err != nil {
+			return nil, err
+		}
 		factoryEntry, err := srv.fetchCommittedCanonicalCoinFactory(ctx, managerContract.value, offset)
 		if err != nil {
 			return nil, err
@@ -1103,7 +1187,7 @@ func (srv *server) assembleRegister(ctx context.Context, request registerRequest
 	if err != nil {
 		return nil, err
 	}
-	disclosures = append(disclosures, discloseAs(roleCoveringClaimedRootsNode, claimedRootsNode.entry))
+	disclosures = append(disclosures, discloseAs(roleCoveringClaimedRootsGuardianGovernanceReplayNode, claimedRootsNode.entry))
 
 	if byVaa {
 		// SECURITY: RegisterManagerByVaa consumes the VAA digest in the governance replay trie of this root.
@@ -1112,7 +1196,7 @@ func (srv *server) assembleRegister(ctx context.Context, request registerRequest
 		if err != nil {
 			return nil, err
 		}
-		disclosures = append(disclosures, discloseAs(roleCoveringNttGovernanceNode, governanceNode.entry))
+		disclosures = append(disclosures, discloseAs(roleCoveringNttGovernanceGuardianGovernanceReplayNode, governanceNode.entry))
 	}
 
 	return &flowResponse{
@@ -1207,7 +1291,7 @@ func (srv *server) handleFlows(w http.ResponseWriter, r *http.Request) {
 		err = checkAssembledFlowResponse(resp)
 	}
 	if err != nil {
-		srv.writeFlowError(w, r, err)
+		srv.writeFlowError(w, r, flowListBoundAsOverCapacity(err))
 		return
 	}
 	srv.writeFlowResponse(w, r, resp)
@@ -1254,11 +1338,64 @@ type managerEntry struct {
 	Peers            *nttPeerMap    `json:"peers,omitempty"`
 }
 
-// handleManagers serves GET /v1/managers: every NttManager the gg reader party sees. Clients
-// read the managerAddress here to fill the flow endpoints' manager param.
+// managersRequest is the parsed /v1/managers query. A nil managerAddress lists every manager.
+type managersRequest struct {
+	managerAddress *managerAddressHex
+}
+
+// parseManagersRequest accepts one optional managerAddress parameter.
+func parseManagersRequest(rawQuery string) (managersRequest, error) {
+	if len(rawQuery) > maxFlowQueryBytes {
+		return managersRequest{}, newFlowError(http.StatusRequestURITooLong, "query is %d bytes, the limit is %d", len(rawQuery), maxFlowQueryBytes)
+	}
+	parsedQuery, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return managersRequest{}, newFlowError(http.StatusBadRequest, "malformed query")
+	}
+	for name, values := range parsedQuery {
+		if name != "managerAddress" {
+			return managersRequest{}, newFlowError(http.StatusBadRequest, "unknown parameter %q for /v1/managers", truncateForError(name))
+		}
+		if len(values) != 1 {
+			return managersRequest{}, newFlowError(http.StatusBadRequest, "parameter %s given %d times", name, len(values))
+		}
+	}
+	rawManagerAddress, present := parsedQuery["managerAddress"]
+	if !present {
+		return managersRequest{}, nil
+	}
+	managerAddress, err := parseHex64(rawManagerAddress[0], "managerAddress")
+	if err != nil {
+		return managersRequest{}, err
+	}
+	return managersRequest{managerAddress: &managerAddressHex{managerAddressHexText: managerAddress}}, nil
+}
+
+// managersQueryFor filters on managerAddress during the scan when the request names one; else it
+// lists every NttManager up to --max-contracts-per-template.
+func (srv *server) managersQueryFor(request managersRequest, offset int64) (activeContractsQuery, error) {
+	if request.managerAddress != nil {
+		return srv.flowQuery(tailNttManager, offset, hexFieldMatch(request.managerAddress.managerAddressHexText, "managerAddress", "value"))
+	}
+	managersQuery, err := srv.flowQuery(tailNttManager, offset)
+	if err != nil {
+		return activeContractsQuery{}, err
+	}
+	managersQuery.maxMatches = srv.maxContracts
+	return managersQuery, nil
+}
+
+// handleManagers serves GET /v1/managers: every NttManager the gg reader party sees, or the one
+// with the managerAddress parameter. Clients read the managerAddress here to fill the flow
+// endpoints' manager param.
 func (srv *server) handleManagers(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "disclosure-service: method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	request, err := parseManagersRequest(r.URL.RawQuery)
+	if err != nil {
+		srv.writeFlowError(w, r, err)
 		return
 	}
 	offset, err := srv.acs.LedgerEnd(r.Context())
@@ -1266,16 +1403,28 @@ func (srv *server) handleManagers(w http.ResponseWriter, r *http.Request) {
 		srv.writePublicError(w, r, upstreamErrorStatus(err), fmt.Errorf("ledger-end: %w", err))
 		return
 	}
-	managersQuery, err := srv.flowQuery(tailNttManager, offset)
+	managersQuery, err := srv.managersQueryFor(request, offset)
 	if err != nil {
 		srv.writeFlowError(w, r, err)
 		return
 	}
-	managersQuery.maxMatches = srv.maxContracts
 	managers, err := fetchDecodedQuery[daNttManager](r.Context(), srv, managersQuery)
 	if err != nil {
-		srv.writeFlowError(w, r, err)
+		srv.writeFlowError(w, r, flowListBoundAsOverCapacity(err))
 		return
+	}
+	if request.managerAddress != nil {
+		if len(managers) > 1 {
+			srv.writeFlowError(w, r, newFlowError(http.StatusInternalServerError, "%d NttManager contracts found for managerAddress %s, expected at most 1", len(managers), request.managerAddress))
+			return
+		}
+		//SECURITY: second check of the field match.
+		for _, manager := range managers {
+			if manager.value.ManagerAddress.nttManagerAddressHexText != request.managerAddress.managerAddressHexText {
+				srv.writeFlowError(w, r, newFlowError(http.StatusInternalServerError, "NttManager %s passed the managerAddress filter with address %s", manager.entry.ContractID, manager.value.ManagerAddress))
+				return
+			}
+		}
 	}
 	out := make([]managerEntry, 0, len(managers))
 	for _, manager := range managers {

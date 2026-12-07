@@ -73,11 +73,26 @@ function fakeNetwork(routes: Record<string, Reply[]>) {
       });
     const reply = queue.length > 1 ? queue.shift()! : queue[0]!;
     if ("error" in reply) throw reply.error;
-    return new Response(JSON.stringify(reply.json), {
-      status: reply.status ?? 200,
-    });
+    return new Response(
+      JSON.stringify(filteredManagersReply(parsed, reply.json)),
+      { status: reply.status ?? 200 }
+    );
   };
   return { fetchFunction, requests };
+}
+
+/** The flow service filter of /v1/managers?managerAddress= over a recorded managers body */
+function filteredManagersReply(url: URL, json: unknown): unknown {
+  const managerAddress = url.searchParams.get("managerAddress");
+  if (url.pathname !== "/v1/managers" || managerAddress === null) return json;
+  const managers = (json as { managers?: Array<{ managerAddress: string }> })
+    .managers;
+  if (!Array.isArray(managers)) return json;
+  return {
+    managers: managers.filter(
+      (manager) => manager.managerAddress === managerAddress
+    ),
+  };
 }
 
 function copy<T>(value: T): T {
@@ -637,7 +652,7 @@ describe("cantonRedeem", () => {
     };
   }
 
-  test("mint: replayNodeCid from the covering ReplayNode role, digest in the request, id from the digest", async () => {
+  test("mint: replayNodeCid from the covering GuardianGovernanceReplayNode role, digest in the request, id from the digest", async () => {
     const context = setup({
       deployment: "sbxburn",
       routes: {
@@ -667,7 +682,8 @@ describe("cantonRedeem", () => {
     const argument = exercise.choiceArgument;
     expect(argument.replayNodeCid).toBe(
       SANDBOX.mint.flow.disclosures.find(
-        (disclosure: any) => disclosure.role === "covering ReplayNode"
+        (disclosure: any) =>
+          disclosure.role === "covering GuardianGovernanceReplayNode"
       )!.contractId
     );
     expect(argument.executor).toBe(USER);
@@ -720,10 +736,11 @@ describe("cantonRedeem", () => {
     ).rejects.toThrow(/is not the hash of SdkOther/);
   });
 
-  test("flow without the covering ReplayNode: 0 submits", async () => {
+  test("flow without the covering GuardianGovernanceReplayNode: 0 submits", async () => {
     const flow: any = copy(SANDBOX.mint.flow);
     flow.disclosures = flow.disclosures.filter(
-      (disclosure: any) => disclosure.role !== "covering ReplayNode"
+      (disclosure: any) =>
+        disclosure.role !== "covering GuardianGovernanceReplayNode"
     );
     const context = setup({
       deployment: "sbxburn",
@@ -731,7 +748,7 @@ describe("cantonRedeem", () => {
     });
     await expect(
       cantonRedeem(context.clients, redeemInput(context), { dryRun: false })
-    ).rejects.toThrow(/covering ReplayNode/);
+    ).rejects.toThrow(/covering GuardianGovernanceReplayNode/);
     expect(context.submits()).toHaveLength(0);
   });
 

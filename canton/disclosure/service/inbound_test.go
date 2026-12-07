@@ -80,6 +80,7 @@ func TestRun_NonLoopbackBindWithoutProxyFlagStops(t *testing.T) {
 		readerParties:           testReaderParties(),
 		maxContractsPerTemplate: defaultMaxContractsPerTemplate,
 		maxUpstreamConcurrency:  defaultMaxUpstreamConcurrency,
+		participantListLimit:    minParticipantListLimit,
 	}
 	var stderr syncBuffer
 	done := make(chan error, 1)

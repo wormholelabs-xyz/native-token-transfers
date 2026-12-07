@@ -124,10 +124,10 @@ describe("HttpNttFlowSource.manager", () => {
       {
         managers: [
           ...filteredManagersBody(address).managers,
-          ...filteredManagersBody(address).managers,
+          ...filteredManagersBody(SETUP.locking.managerAddress).managers,
         ],
       },
-      /more than one/,
+      /more than one manager/,
     ],
     ["no managers array", {}, /no managers array/],
   ])("handles a response with %s", async (_name, body, expected) => {

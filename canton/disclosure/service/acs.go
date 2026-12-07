@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -281,6 +282,8 @@ type httpACSClient struct {
 	client           *http.Client
 	maxResponseBytes int64
 	now              func() time.Time // read time of the Coin totals
+	// participantListLimitReports receives the limit that each participant 413 body states; nil drops it.
+	participantListLimitReports *participantListLimitCheck
 }
 
 // newHTTPACSClient panics when baseURL breaks checkJSONAPIURL; parseFlags checks it first.
@@ -393,7 +396,7 @@ func (reader *boundedBodyReader) Read(buffer []byte) (int, error) {
 }
 
 // newUpstreamHTTPError keeps at most maxLoggedUpstreamBodyBytes of a non-200 body.
-func newUpstreamHTTPError(operation string, resp *http.Response) error {
+func newUpstreamHTTPError(operation string, resp *http.Response) *upstreamHTTPError {
 	bodyExcerpt, _ := io.ReadAll(io.LimitReader(resp.Body, maxLoggedUpstreamBodyBytes))
 	return &upstreamHTTPError{operation: operation, statusCode: resp.StatusCode, bodyExcerpt: bodyExcerpt}
 }
@@ -440,13 +443,15 @@ func (c *httpACSClient) ActiveContracts(ctx context.Context, query activeContrac
 		return nil, err
 	}
 
-	resp, err := c.sendUpstreamRequest(ctx, "active-contracts", http.MethodPost, "/v2/state/active-contracts", bodyBytes)
+	resp, err := c.sendUpstreamRequest(ctx, "active-contracts", http.MethodPost, activeContractsPathWithLimit, bodyBytes)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusRequestEntityTooLarge {
-		return nil, fmt.Errorf("%w: template %s: %w", errUpstreamListLimitExceeded, query.template, newUpstreamHTTPError("active-contracts", resp))
+		listLimitErr := newUpstreamHTTPError("active-contracts", resp)
+		c.reportParticipantListLimit(listLimitErr)
+		return nil, fmt.Errorf("%w: template %s: %w", errUpstreamListLimitExceeded, query.template, listLimitErr)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, newUpstreamHTTPError("active-contracts", resp)
@@ -456,6 +461,19 @@ func (c *httpACSClient) ActiveContracts(ctx context.Context, query activeContrac
 		return nil, fmt.Errorf("disclosure-service: active-contracts %s: %w", query.template, err)
 	}
 	return entries, nil
+}
+
+// activeContractsPathWithLimit asks the participant for at most one contract past the scan bound.
+var activeContractsPathWithLimit = "/v2/state/active-contracts?limit=" + strconv.Itoa(maxScannedContractsPerQuery+1)
+
+// reportParticipantListLimit passes the limit that a participant 413 body states to the check.
+func (c *httpACSClient) reportParticipantListLimit(listLimitErr *upstreamHTTPError) {
+	if c.participantListLimitReports == nil {
+		return
+	}
+	if reportedLimit, found := parseReportedParticipantListLimit(listLimitErr.bodyExcerpt); found {
+		c.participantListLimitReports.recordReportedLimit(reportedLimit)
+	}
 }
 
 // marshalActiveContractsRequest builds the request body: one template filter per reader party.

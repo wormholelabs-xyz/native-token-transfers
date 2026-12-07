@@ -403,6 +403,7 @@ func TestRun_FailsFastOnInvalidUpstreamTLSFile(t *testing.T) {
 		readerParties:           testReaderParties(),
 		maxContractsPerTemplate: defaultMaxContractsPerTemplate,
 		maxUpstreamConcurrency:  defaultMaxUpstreamConcurrency,
+		participantListLimit:    minParticipantListLimit,
 		upstreamTLS:             upstreamTLSFiles{caFile: missingCA},
 	}
 	var out syncBuffer

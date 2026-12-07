@@ -253,7 +253,7 @@ func TestParseRegistryInstrumentsFile(t *testing.T) {
 }
 
 func TestParseFlags_Registry(t *testing.T) {
-	base := []string{"--json-api", "http://127.0.0.1:6975", "--guardian-governance-party", registryTestGG, "--ntt-custody-party", registryTestNttCustody, "--core-disclosure-url", testCoreDisclosureURL}
+	base := []string{"--json-api", "http://127.0.0.1:6975", "--guardian-governance-party", registryTestGG, "--ntt-custody-party", registryTestNttCustody, "--core-disclosure-url", testCoreDisclosureURL, "--participant-list-limit", "100000"}
 	cases := []struct {
 		name     string
 		extra    []string

@@ -70,6 +70,7 @@ type server struct {
 	readiness              *readinessProbe
 	registry               *registryConfig // nil when the registry API is off
 	coreDisclosure         *coreDisclosureClient
+	participantListLimit   *participantListLimitCheck
 }
 
 const (
@@ -90,6 +91,7 @@ func newServer(opts *options, acs acsClient, coreDisclosure *coreDisclosureClien
 		inboundSlots:           make(chan struct{}, maxConcurrentInboundRequests),
 		inboundRequestDeadline: inboundRequestDeadline,
 		readiness:              newReadinessProbe(acs),
+		participantListLimit:   newParticipantListLimitCheck(opts.participantListLimit),
 	}
 	s.mux = http.NewServeMux()
 	s.mux.HandleFunc("/v1", s.handleIndex)
@@ -201,6 +203,11 @@ func (srv *server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "disclosure-service: method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	//SECURITY: a participant list limit below the scan bound lets a flood stop a flow below the scan bound.
+	if listLimitErr := srv.participantListLimit.checkListLimit(); listLimitErr != nil {
+		writeUnloggedPublicError(w, http.StatusServiceUnavailable, listLimitErr)
+		return
+	}
 	checkErr, ranUpstreamCheck := srv.readiness.checkLedgerEnd(r.Context())
 	if checkErr != nil {
 		readyzErr := fmt.Errorf("readyz: ledger-end: %w", checkErr)
@@ -219,14 +226,14 @@ func (srv *server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 var flowIndexEndpoints = []map[string]any{
 	{"method": "GET", "path": "/v1", "about": "this index"},
 	{"method": "GET", "path": "/v1/healthz", "about": "liveness: 200 while the process serves HTTP"},
-	{"method": "GET", "path": "/v1/readyz", "about": "readiness: 200 when the upstream answers, else 503"},
-	{"method": "GET", "path": "/v1/managers", "about": "visible NTT deployments with tokenDecimals, admin and peers; read managerAddress here for the flow endpoints' manager param"},
+	{"method": "GET", "path": "/v1/readyz", "about": "readiness: 200 when the upstream answers and no participant 413 reported a list limit below the scan bound, else 503"},
+	{"method": "GET", "path": "/v1/managers", "params": []string{"managerAddress (optional)"}, "about": "visible NTT deployments with tokenDecimals, admin and peers, or the one with managerAddress; read managerAddress here for the flow endpoints' manager param"},
 	{"method": "GET", "path": "/v1/flows/{flow}", "about": "one flow's assembled disclosure set, role-labeled, plus a missing list the client supplies; each entry carries the contract's createArgument (JSON Ledger API encoding) when the upstream returned one", "flows": map[string][]string{
-		"release":      {"manager", "digest", "recipient (optional)"},
-		"mint":         {"manager", "digest", "recipient"},
+		"release":      {"manager", "digest", "recipient (optional)", "preapproval (optional, with recipient)"},
+		"mint":         {"manager", "digest", "recipient", "preapproval (optional)"},
 		"set-peer":     {"manager", "digest"},
-		"accept-admin": {"manager", "digest"},
-		"transfer":     {"manager"},
+		"accept-admin": {"manager", "digest", "preapproval (optional)"},
+		"transfer":     {"manager", "preapproval (optional)"},
 		"register":     {"admin", "instrument-admin", "instrument-id", "gg (optional)", "by-vaa (optional bool)", "vaa-digest (with by-vaa)"},
 		"consolidate":  {"manager"},
 	}},
