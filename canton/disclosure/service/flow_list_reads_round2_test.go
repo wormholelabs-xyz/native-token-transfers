@@ -48,6 +48,11 @@ func TestTransferFlowOmitsTheCustodianPreapproval(t *testing.T) {
 		{"lock/unlock: omit-preapproval=false reads the list", lockUnlock, "manager=" + lockUnlock.managerAddr + "&omit-preapproval=false", http.StatusServiceUnavailable, nil, nil},
 		{"omit-preapproval with a named preapproval", lockUnlock, "manager=" + lockUnlock.managerAddr + "&omit-preapproval=true&preapproval=" + testContractID("x"), http.StatusBadRequest, nil, nil},
 		{"omit-preapproval is not a bool", lockUnlock, "manager=" + lockUnlock.managerAddr + "&omit-preapproval=yes", http.StatusBadRequest, nil, nil},
+		{"omit-preapproval=1", lockUnlock, "manager=" + lockUnlock.managerAddr + "&omit-preapproval=1", http.StatusBadRequest, nil, nil},
+		{"omit-preapproval=t", lockUnlock, "manager=" + lockUnlock.managerAddr + "&omit-preapproval=t", http.StatusBadRequest, nil, nil},
+		{"omit-preapproval=TRUE", lockUnlock, "manager=" + lockUnlock.managerAddr + "&omit-preapproval=TRUE", http.StatusBadRequest, nil, nil},
+		{"omit-preapproval=True", lockUnlock, "manager=" + lockUnlock.managerAddr + "&omit-preapproval=True", http.StatusBadRequest, nil, nil},
+		{"omit-preapproval=0", lockUnlock, "manager=" + lockUnlock.managerAddr + "&omit-preapproval=0", http.StatusBadRequest, nil, nil},
 		{"omit-preapproval is empty", lockUnlock, "manager=" + lockUnlock.managerAddr + "&omit-preapproval=", http.StatusBadRequest, nil, nil},
 	}
 	for _, tc := range cases {

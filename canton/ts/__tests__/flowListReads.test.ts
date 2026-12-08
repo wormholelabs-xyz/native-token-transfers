@@ -10,6 +10,8 @@ import { CantonAddress } from "@wormhole-foundation/sdk-canton";
 import type { NttFlowName, NttFlowSource } from "../src/index.js";
 import {
   HttpNttFlowSource,
+  NttAnchorError,
+  parseFlowResponse,
   NttFlowServiceError,
   StaticNttFlowSource,
   register,
@@ -21,6 +23,7 @@ import {
   collect,
   copy,
   floodedCustodianPreapprovalListSource,
+  flowSourceOf,
   mockFetch,
   nttOf,
   recordedFlowSource,
@@ -409,5 +412,75 @@ describe("a flooded custodian TransferPreapproval list (lock/unlock)", () => {
         },
       })
     ).toThrow(/burning/);
+  });
+});
+
+describe("review round 3", () => {
+  it("refuses a custodian preapproval setting on a burn/mint manager before the transfer flow, when no mode is configured", async () => {
+    const recording = parameterRecordingSource(recordedFlowSource());
+    const error = await collect(
+      nttOf("burning", {
+        flowSource: recording.source,
+        canton: { custodianPreapprovalContractId: `00${"66".repeat(33)}` },
+      }).transfer(
+        USER,
+        1_000_000n,
+        {
+          chain: "Ethereum",
+          address: new UniversalAddress("00".repeat(31) + "aa"),
+        },
+        {
+          queue: false,
+          recipientManager: new UniversalAddress(
+            "000000000000000000000000b1ff5e8b2c1f3a6d0a9b1c2d3e4f5a6b7c8d9e0f"
+          ),
+          nonce: 7,
+        }
+      )
+    ).catch((err) => err);
+    expect(error).toBeInstanceOf(NttAnchorError);
+    expect(error.message).toMatch(/custodian preapproval .* BurnMint/);
+    expect(
+      recording.requested.some(
+        (request) => request.parameters["preapproval"] !== undefined
+      )
+    ).toBe(false);
+  });
+
+  it("reports a named DepositPreapproval the service cannot see, with what the replay node says of the digest", async () => {
+    const named = `00${"44".repeat(33)}`;
+    const mintFlow = parseFlowResponse(SANDBOX.mint.flow, "mint");
+    const mintWithoutDeposit = {
+      ...mintFlow,
+      disclosures: mintFlow.disclosures.filter(
+        (entry) => entry.role !== "DepositPreapproval"
+      ),
+      missingRoles: ["DepositPreapproval"],
+    };
+    const setPeerFlows = flowSourceOf(
+      [SANDBOX.executed.before],
+      SANDBOX.managers
+    );
+    const source: NttFlowSource = {
+      flow: async (flow, parameters) =>
+        flow === "mint"
+          ? mintWithoutDeposit
+          : setPeerFlows.flow(flow, parameters),
+      managers: () => setPeerFlows.managers(),
+      manager: (managerAddress) => setPeerFlows.manager(managerAddress),
+    };
+    const refusal = await collect(
+      nttOf("burning", { flowSource: source }).redeem(
+        [attestation(SANDBOX.executed.vaa)],
+        USER,
+        { recipientPreapprovalContractId: named }
+      )
+    ).catch((err: Error) => err);
+    expect(refusal).toBeInstanceOf(Error);
+    expect((refusal as Error).message).toMatch(
+      new RegExp(
+        `^the named DepositPreapproval ${named} is not visible to the flow service \\(archived, a wrong contract id, or not disclosed to guardianGovernance\\); nothing has been submitted; the flow service reports the digest not consumed \\(unverified; the ledger decides on submit\\)$`
+      )
+    );
   });
 });
