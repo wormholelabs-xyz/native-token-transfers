@@ -55,6 +55,33 @@ jobs:
       - name: Build all Canton packages
         run: dpm build --all
 
+      # Source of dars/token-cip0056-0.3.0.dar: CantonExamples tag token-cip0056-v0.3.0.
+      - name: Check out the token-cip0056 source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          repository: wormholelabs-xyz/CantonExamples
+          ref: 4a3a8440b968b617faef4a5cb14c356caaf8f935
+          path: token-cip0056-source
+          persist-credentials: false
+
+      - name: token-cip0056 DAR provenance
+        env:
+          TOKEN_SOURCE_COMMIT: 4a3a8440b968b617faef4a5cb14c356caaf8f935
+          VENDORED_TOKEN_DAR: dars/token-cip0056-0.3.0.dar
+        run: |
+          set -euo pipefail
+          source_dir="$GITHUB_WORKSPACE/token-cip0056-source"
+          test "$(git -C "$source_dir" rev-parse HEAD)" = "$TOKEN_SOURCE_COMMIT"
+          (cd "$source_dir/tokens/cip0056" && dpm build)
+          built="$(dpm damlc inspect-dar --json "$source_dir/tokens/cip0056/.daml/dist/token-cip0056-0.3.0.dar" | jq -r .main_package_id)"
+          vendored="$(dpm damlc inspect-dar --json "$VENDORED_TOKEN_DAR" | jq -r .main_package_id)"
+          echo "built token-cip0056 package:    $built"
+          echo "vendored token-cip0056 package: $vendored"
+          if [[ ! "$built" =~ ^[0-9a-f]{64}$ || "$built" != "$vendored" ]]; then
+            echo "error: built token-cip0056 package $built, vendored $vendored" >&2
+            exit 1
+          fi
+
       # The TS SDK job has no dpm; canton/ts/__tests__/packageIds.test.ts skips this pin there.
       - name: NTT_PACKAGE_ID of canton/ts is the built ntt package
         run: |

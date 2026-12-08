@@ -139,13 +139,20 @@ Developers work on it in `wormholelabs-xyz/CantonExamples` under
 `tokens/cip0056`. This repo uses it as a pinned artifact, as it uses
 `wormhole-core` above.
 
-Provenance: built from `wormholelabs-xyz/CantonExamples` branch `dev` at
-commit `b448589d8742ef5983ec8dc7c6ddd275ceccd1b7` — package `token-cip0056`
-version `0.2.0`, sdk-version 3.5.1, LF target 2.3.
+Provenance: built from `wormholelabs-xyz/CantonExamples` tag
+`token-cip0056-v0.3.0` (commit `4a3a8440b968b617faef4a5cb14c356caaf8f935`,
+branch `dev`). The package is `token-cip0056` version `0.3.0`, SDK 3.7.3,
+LF target 2.3. The main package id is
+`10b1612151b417b17832368cd1d9bc99e0dba52c7ca842b671f44b2d6216862c`.
+The sha256 of the DAR is
+`45b2b9c0062af2ca9b7d6c4227726e7f2215ad34da71cd8a893f370674a1ada1`.
 
-The SDK 3.7.3 packages use this DAR without a rebuild. LF 2.3 is valid on
-protocol versions 36 and 37. A rebuild makes a new package id, and each `gg`
-host vets the package id.
+Version 0.3.0 uses the same SDK (3.7.3) and LF target as the other Canton
+packages. It has no `upgrades:` baseline. A rebuild makes a new package id,
+and each `gg` host vets the package id.
+
+The `Canton CI` workflow builds `tokens/cip0056` at that commit. It fails
+when the main package id is different from the vendored DAR.
 
 ## `splice-amulet` (test only: the LocalNet Amulet registry)
 
@@ -178,7 +185,7 @@ interfaces. The V1 interface package ids are the same as the vendored
 | DAR                                                    | consumed by  | sha256                                                             |
 | ------------------------------------------------------ | ------------ | ------------------------------------------------------------------ |
 | `wormhole-core-0.15.0.dar`                             | each package | `284d42c32c40a2d01d4d627fef7cefa1d40fbf4ff4314b1e3d8d742876b6067c` |
-| `token-cip0056-0.2.0.dar`                              | each package | `fd193587c74f590bd6a1c782e56a351301e596f57ca3c4cb3dd180cfd3a19e02` |
+| `token-cip0056-0.3.0.dar`                              | each package | `45b2b9c0062af2ca9b7d6c4227726e7f2215ad34da71cd8a893f370674a1ada1` |
 | `splice-api-token-metadata-v1-1.0.0.dar`               | each package | `455eb160cb5abd4ae9918a6fbb9dad471f721adda39f0e5c76feef08d05637fc` |
 | `splice-api-token-holding-v1-1.0.0.dar`                | each package | `ef75f8eb41a65810221784fdb78bb9dfac7cb22245aba14fa7cb7f69c34e0175` |
 | `splice-api-token-allocation-v1-1.0.0.dar`             | each package | `c3f3b447142577ea4fa7d912ca11cd6821de7588e324e8877425932a02fccaa1` |

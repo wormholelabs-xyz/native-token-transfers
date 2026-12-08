@@ -742,9 +742,9 @@ It serves the API for the burn/mint instruments that `gg` administers.
 Canton wallets use this API to show, send and receive the tokens that NTT
 mints on Canton. In this section, the Daml files are in
 `tokens/cip0056/daml/Token/CIP0056/` of the CantonExamples repository. The
-line numbers are for commit `b448589`. The sources in the vendored
-`canton/dars/token-cip0056-0.2.0.dar` are the same as the sources at that
-commit.
+line numbers are for tag `token-cip0056-v0.3.0`. The sources in the vendored
+`canton/dars/token-cip0056-0.3.0.dar` are the same as the sources at that
+tag.
 
 ### Endpoints
 
@@ -783,7 +783,7 @@ The metadata of an instrument comes from these sources:
 
 `totalSupply` does not include value in transit. A `CoinTransferInstruction`
 and a `CoinAllocation` hold their amount directly. The choice that makes them
-archives the input `Coin` contracts (`CoinTransfer.daml:51-53`, `143`,
+archives the input `Coin` contracts (`CoinTransfer.daml:51-53`, `144`,
 `CoinAllocation.daml:10-11`). Thus `totalSupply` goes down by each pending
 amount until the receiver accepts, or the sender gets the value back. A
 holder can lower the shown value with an offer of its balance. Wallets must
@@ -857,12 +857,12 @@ that the choice fetches and that the controller cannot see.
 
 | Endpoint                                 | Choice body                                                                             | `choiceContextData`                                | `disclosedContracts`                 |
 | ---------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------- | ------------------------------------ |
-| `transfer-factory`, `self`               | `CoinFactory.daml:56-77`, `CoinTransfer.daml:159-162`                                   | `{"values": {}}`                                   | `CoinFactory`                        |
-| `transfer-factory`, `direct`             | `CoinTransfer.daml:163-167`, `TransferPreapproval_Receive` at `CoinTransfer.daml:39-49` | `token-cip0056.transferPreapprovalCid` (see below) | `CoinFactory`, `TransferPreapproval` |
-| `transfer-factory`, `offer`              | `CoinTransfer.daml:168`, `CoinFactory.daml:69-77`                                       | `{"values": {}}`                                   | `CoinFactory`                        |
-| `accept`, `reject`, `withdraw`           | `CoinTransfer.daml:77-88`                                                               | `{"values": {}}`                                   | None                                 |
-| `allocation-factory`                     | `CoinFactory.daml:87-104`                                                               | `{"values": {}}`                                   | `CoinFactory`                        |
-| `execute-transfer`, `withdraw`, `cancel` | `CoinAllocation.daml:22-36`                                                             | `{"values": {}}`                                   | None                                 |
+| `transfer-factory`, `self`               | `CoinFactory.daml:56-77`, `CoinTransfer.daml:160-163`                                   | `{"values": {}}`                                   | `CoinFactory`                        |
+| `transfer-factory`, `direct`             | `CoinTransfer.daml:164-168`, `TransferPreapproval_Receive` at `CoinTransfer.daml:39-49` | `token-cip0056.transferPreapprovalCid` (see below) | `CoinFactory`, `TransferPreapproval` |
+| `transfer-factory`, `offer`              | `CoinTransfer.daml:169`, `CoinFactory.daml:69-77`                                       | `{"values": {}}`                                   | `CoinFactory`                        |
+| `accept`, `reject`, `withdraw`           | `CoinTransfer.daml:78-89`                                                               | `{"values": {}}`                                   | None                                 |
+| `allocation-factory`                     | `CoinFactory.daml:87-109`                                                               | `{"values": {}}`                                   | `CoinFactory`                        |
+| `execute-transfer`, `withdraw`, `cancel` | `CoinAllocation.daml:24-38`                                                             | `{"values": {}}`                                   | None                                 |
 
 The `CoinFactory` has the signatory `gg` only (`CoinFactory.daml:26`). Thus
 the sender cannot see it. The service returns the `CoinFactory` that the
@@ -887,7 +887,7 @@ the sender cannot see it. The service returns the `CoinFactory` that the
 
 An `offer` in place of a `direct` is safe. With no preapproval value,
 `lookupTransferPreapprovalCid` returns `None` (`CoinTransfer.daml:20-24`).
-Then `transferCore` returns `CorePendingNeeded` (`CoinTransfer.daml:168`),
+Then `transferCore` returns `CorePendingNeeded` (`CoinTransfer.daml:169`),
 and the factory creates a `CoinTransferInstruction` for the receiver
 (`CoinFactory.daml:69-77`). The receiver gets the value when it accepts.
 
@@ -1008,10 +1008,10 @@ transfer into an offer:
   A node cannot change the contents of a disclosed contract.
 - The `CoinFactory` code checks `expectedAdmin`
   (`CoinFactory.daml:57-58`) and the instrument admin
-  (`CoinTransfer.daml:155-156`).
+  (`CoinTransfer.daml:156-157`).
 - With no preapproval value, or a value with a different tag,
   `lookupTransferPreapprovalCid` returns `None`. The transfer then becomes an
-  offer (`CoinTransfer.daml:20-24`, `168`).
+  offer (`CoinTransfer.daml:20-24`, `169`).
 - A preapproval ID of an archived contract, or of a different template, makes
   the exercise fail.
 - A preapproval of a different owner or a different instrument fails the

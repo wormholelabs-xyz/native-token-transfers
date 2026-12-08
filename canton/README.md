@@ -32,7 +32,7 @@ the trust model.
 | `genesis-test` (`wormhole-genesis-test`) | The Daml Script tests of `wormhole-genesis` (`Test.TestAcceptGenesis`).                                                                                                                                                                                                                                                                                                                      |
 | `disclosure/service`                     | The production disclosure service: a Go binary that serves each flow's disclosure set over HTTP; see [`disclosure/README.md`](disclosure/README.md).                                                                                                                                                                                                                                         |
 | `test` (`ntt-test`)                      | The Daml Script test suite (`Test.TestNtt`). It has a copied subset of core test helpers (`Test.TestCore`, `Test.TestReplay`, `Test.MockToken`). NTT runs end to end under `dpm test`.                                                                                                                                                                                                       |
-| `dars/`                                  | Vendored DAR binaries: the pinned `wormhole-core` DAR and the CIP-0056 interface DARs. Provenance and sha256 in [`dars/README.md`](dars/README.md).                                                                                                                                                                                                                                          |
+| `dars/`                                  | Vendored DAR binaries: the pinned `wormhole-core` DAR, the `token-cip0056` DAR and the CIP-0056 interface DARs. Provenance and sha256 in [`dars/README.md`](dars/README.md).                                                                                                                                                                                                                 |
 
 The manager drives the CIP-0056 token-standard interfaces (`Holding`,
 `TransferFactory`, `BurnMintFactory`) directly. Any conforming token works
@@ -52,12 +52,21 @@ These paths are in scope:
 
 These paths are out of scope:
 
-| Path                                                                                       | Reason                                                                                            |
-| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `vendor/*.tgz`, `vendor/sdk-base-6.1.6-canton.patch`                                       | Vendored from `wormhole-sdk-ts`. `.github/workflows/vendor-provenance.yml` checks the provenance. |
-| `canton/ts/__tests__/fixtures`, `canton/ci/fixtures`                                       | Recorded test data.                                                                               |
-| `canton/ts/__tests__/integration`                                                          | The opt-in recorder of `canton/ts/__tests__/fixtures/sandbox.ts`. CI does not run it.             |
-| Root `package.json` overrides, `solana/package.json` `bn.js`, and their `bun.lock` changes | Security pins of transitive dependencies (commit `0c672164`). They are not related to Canton.     |
+| Path                                                                                       | Reason                                                                                        |
+| ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `canton/ts/__tests__/fixtures`, `canton/ci/fixtures`                                       | Recorded test data.                                                                           |
+| `canton/ts/__tests__/integration`                                                          | The opt-in recorder of `canton/ts/__tests__/fixtures/sandbox.ts`. CI does not run it.         |
+| Root `package.json` overrides, `solana/package.json` `bn.js`, and their `bun.lock` changes | Security pins of transitive dependencies (commit `0c672164`). They are not related to Canton. |
+
+### Reviewed in another repository
+
+These artifacts are in the audit scope of their source repository. A CI check
+binds each artifact to its source commit.
+
+| Artifact                                                              | Source                                                                                                                              | CI check                                                                                                                                                                                 |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `canton/dars/token-cip0056-0.3.0.dar`                                 | `wormholelabs-xyz/CantonExamples`, tag `token-cip0056-v0.3.0` (commit `4a3a8440b968b617faef4a5cb14c356caaf8f935`), `tokens/cip0056` | `.github/workflows/canton.yml`, step `token-cip0056 DAR provenance`: builds the source and compares the main package id with the vendored DAR.                                           |
+| `vendor/*.tgz`, `vendor/sdk-base-6.1.6-canton.patch` (the Canton SDK) | `wormholelabs-xyz/wormhole-sdk-ts`, branch `upstream-main` (commit `24056f583789740bfd35b63bf08afc836394de86`), review PR #13       | `.github/workflows/vendor-provenance.yml` builds `sdk-canton` and `sdk-canton-core` from that commit, and `sdk-base` from tag `6.1.6` plus the patch. It compares each tar content hash. |
 
 ## Build & test
 
@@ -112,19 +121,23 @@ One version number identifies one build. Do not use a version number again
 for a different build. Participants use the package name and version to put
 the upgrades of a package in order.
 
-### Version 0.13.0 is not upgrade-compatible
+### Version 0.14.0 is not upgrade-compatible
 
-Version 0.13.0 builds against core 0.15.0 (`1c9e2ffa...`, SDK 3.7.3) and has
-the package id
-`7cdf56820e9a7a623002d53c286847104950120d2008ca71f0ba01e51ce42970`.
-`wormhole-genesis` 0.9.0 builds against `ntt` 0.13.0 and core 0.15.0. It has
-the package id
-`fcb134b25e2cb797e04e8f80396a8448908bd26a8d9346c99f645128e842e9e1`.
+Version 0.14.0 builds against core 0.15.0 (`1c9e2ffa...`) and
+`token-cip0056` 0.3.0 (`10b16121...`), with SDK 3.7.3. It has the package id
+`f9b0beef9e5ecf9c3e637eac1d6788c9fa201a0c94a22d1f3d9da38533d56a93`.
+`wormhole-genesis` 0.10.0 builds against `ntt` 0.14.0, core 0.15.0 and
+`token-cip0056` 0.3.0. It has the package id
+`e31f617b616b7c9107e17ca4213966f10d1c0abec2c3f5a5282d703137ce049f`.
+
+The NTT Daml source is the same as in the earlier version. Only the
+`token-cip0056` dependency changes. A new dependency gives a new package id,
+thus a new version.
 
 `ntt/daml.yaml` has no `upgrades:` field. Use participants that have no
 earlier `ntt` package.
 
-Version 0.13.0 has these properties:
+Version 0.14.0 has these properties:
 
 - A burn/mint manager namespace is `nttBurnMintNamespaceFor instrumentId`:
   `"ntt:" ‖ keccak256("wormhole:ntt-burn-mint-namespace:v1" ‖ instrument.admin ‖ instrument.id)`.
@@ -200,7 +213,7 @@ transaction must archive the earlier root and create the new root. If the
 earlier root stays active, both roots accept one registration VAA. Both
 roots compute one namespace. The core rejects the second claim of that pair
 in the one claimed-roots tree of the `gg`, with "digest already consumed".
-For roots of `ntt` 0.13.0 and core 0.15.0, a re-genesis (`ReGenesisReplacing`,
+For roots of `ntt` 0.14.0 and core 0.15.0, a re-genesis (`ReGenesisReplacing`,
 see "Genesis") is this transaction. It replaces the core roots and the NTT
 root together. `EarlierGenesisRoots` names the templates of these package
 versions. Thus a breaking `ntt` or core version also needs a new

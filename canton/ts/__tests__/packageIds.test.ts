@@ -10,12 +10,12 @@ const CORE_DAR_PATH = new URL(
   import.meta.url
 );
 const TOKEN_DAR_PATH = new URL(
-  "../../dars/token-cip0056-0.2.0.dar",
+  "../../dars/token-cip0056-0.3.0.dar",
   import.meta.url
 );
 const NTT_DAR_PATH =
   process.env["CANTON_NTT_DAR"] ??
-  new URL("../../ntt/.daml/dist/ntt-0.13.0.dar", import.meta.url);
+  new URL("../../ntt/.daml/dist/ntt-0.14.0.dar", import.meta.url);
 const itWithNttDar = fs.existsSync(NTT_DAR_PATH) ? it : it.skip;
 
 describe("pinned package ids", () => {
@@ -26,7 +26,7 @@ describe("pinned package ids", () => {
   });
 
   itWithNttDar(
-    "NTT_PACKAGE_ID is the main package of the ntt 0.13.0 DAR",
+    "NTT_PACKAGE_ID is the main package of the ntt 0.14.0 DAR",
     () => {
       expect(readMainPackageIdOfDar(fs.readFileSync(NTT_DAR_PATH))).toBe(
         NTT_PACKAGE_ID
