@@ -173,7 +173,7 @@ func TestParseHex64RefusesNonCanonicalInput(t *testing.T) {
 			require.NoError(t, digestErr)
 		})
 	}
-	_, err := parseFlowRequest("register", testRegisterClaimQuery()+"&gg="+testGuardianGovernanceParty+"&by-vaa=true&vaa-digest="+strings.ToUpper(testRegistrationVAADigestHex))
+	_, err := parseFlowRequest("register", testBurnMintRegisterQuery()+"&gg="+testGuardianGovernanceParty+"&by-vaa=true&vaa-digest="+strings.ToUpper(testRegistrationVAADigestHex))
 	requireFlowErrorStatus(t, err, http.StatusBadRequest)
 }
 

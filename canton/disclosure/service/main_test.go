@@ -1822,7 +1822,7 @@ func TestHandleFlows_Register_BurnMintClaimsTheInstrumentNamespace(t *testing.T)
 			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 			resp := decodeFlowResponse(t, rr)
 			assert.Equal(t,
-				[]string{roleNttGovernance, roleEmitterRegistry, roleReplayRootRegistry, roleCoreState, roleCoveringClaimedRootsNode},
+				[]string{roleNttGovernance, roleEmitterRegistry, roleReplayRootRegistry, roleCoreState, roleCoveringClaimedRootsGuardianGovernanceReplayNode},
 				rolesOf(resp.Disclosures))
 			assert.Equal(t, tc.wantClaimedRootsNode, resp.Disclosures[len(resp.Disclosures)-1].ContractID)
 			claim := decodeRegisterClaimResponse(t, rr)
