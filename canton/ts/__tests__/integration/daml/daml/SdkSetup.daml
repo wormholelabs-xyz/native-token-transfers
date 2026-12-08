@@ -19,7 +19,7 @@
 -- needs one). The locking custodian (nttCustody) gets a TransferPreapproval too (a lock into
 -- custody needs it).
 --
--- Byte values cross the JSON boundary as lowercase hex Text, as in Test.TiltE2E.
+-- Byte values cross the JSON boundary as lowercase hex Text.
 module SdkSetup where
 
 import Daml.Script
