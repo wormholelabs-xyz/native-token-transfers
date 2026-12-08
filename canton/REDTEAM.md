@@ -36,7 +36,7 @@ The `NttGovernance` root has a separate custody party, `nttCustody`.
 | O2   | Redeem one inbound VAA two times: same deployment, a foreign trie, a sibling deployment, an admin-claimed root                                           | `TestNttOperatorIndependence:testInboundVaaRedeemsOncePerDeployment` | Held                 |
 | N2b  | Registry reports a bad deposit or change: wrong owner or instrument, locked, unsigned, duplicate, or an input                                            | `testRedTeamRegistryMisreportedHoldingsRejected`                     | Held                 |
 | N3   | Outbound wire fields one step outside the range, 63-character or 65-character addresses, and boundary values                                             | `testRedTeamTransferWireFieldBounds`                                 | Fixed (F3)           |
-| N4   | A third-party relayer releases Canton Coin from an aged custody pot                                                                                      | LocalNet, `NTT_RELEASE_AFTER_ROUNDS=5 ntt_lock_unlock.sh`            | Held                 |
+| N4   | A third-party relayer releases Canton Coin from an aged custody pot                                                                                      | LocalNet run (see N4 below)                                          | Held                 |
 | N5   | The DSO expires an idle custody pot of Canton Coin as dust                                                                                               | Splice 0.10.2 source                                                 | Open (F4)            |
 | N6   | A lock/unlock admin alone publishes on its gg-owned `Emitter`, sets a burn/mint factory, hands the admin role to gg, or registers a burn/mint deployment | `testRedTeamLockUnlockAdminCannotUseGgAuthority`                     | Held                 |
 | N7   | Claim one (`gg`, namespace) pair two times, or claim with a wrong claimed-roots node                                                                     | `testRegistrationClaimsTheDeploymentPairOnce`                        | Held                 |
@@ -109,7 +109,7 @@ gg never owns a lock/unlock reserve.
 After the fix, the registry body has the authority of the registry admin and `nttCustody`.
 Each attack above fails with an authorization error that names gg.
 
-From `ntt` 0.9.1, `settleSyncTransfer` rejects gg as the sender of each transfer.
+`settleSyncTransfer` rejects gg as the sender of each transfer.
 This covers the user of `Transfer`.
 It also covers the donor of `TopUpCustody` and of `ReplaceCustodyByDonation`.
 The registry transfer body runs with the authority of the sender only.
@@ -117,7 +117,7 @@ The registry transfer body runs with the authority of the sender only.
 
 ### Governance registration replay
 
-From `ntt` 0.10.0, `RegisterManagerByVaa` consumes each registration VAA digest in the governance replay trie of the `NttGovernance` root (namespace `ntt-governance:<rootIdentity>`).
+`RegisterManagerByVaa` consumes each registration VAA digest in the governance replay trie of the `NttGovernance` root (namespace `ntt-governance:<rootIdentity>`).
 The trie keeps each digest, so a registration VAA applies once, in any timestamp order.
 Only `RegisterManagerByVaa` consumes into this namespace. Each other NTT `VerifyAndConsumeGuardianGovernanceVAA` call passes the stored `manager.namespace`.
 The first genesis records the claim pair of the namespace, so no claim creates a second root.
@@ -255,7 +255,7 @@ Before the fix, value stayed safe, but an inbound unlock needed the recipient to
 
 ### Cause
 
-- `executeSyncTransfer` fetches each receiver holding to check the delivered amount (`ntt/daml/Wormhole/Ntt/Cip56.daml:586`).
+- `executeSyncTransfer` fetches each receiver holding to check the delivered amount (`Wormhole.Ntt.Cip56`).
 - A fetch needs an authorizer that is a stakeholder of the contract.
 - In `Release`, the authorizers are the manager signatories and the executor.
 - A production holding has the issuer and the recipient as stakeholders. Neither is an authorizer.
@@ -321,11 +321,11 @@ Before the fix, a wrong client input burned or locked value, and no peer could r
 
 ### Cause
 
-`Transfer` (`Manager.daml:799`) does not check these fields:
+`Transfer` (`choice Transfer` in `Wormhole.Ntt.Manager`) does not check these fields:
 
 - `consistencyLevel` must be a uint8. `SetPeer` and registration check this; `Transfer` does not.
 - `nonce` must be a uint32.
-- `recipientAddress` must be 32 bytes. `leftPadTo` keeps an address that is longer than 32 bytes (`Manager.daml:901`).
+- `recipientAddress` must be 32 bytes. The left pad keeps an address that is longer than 32 bytes.
 - `recipientAddress` must not be zero. The reference `transfer` rejects a zero recipient.
 
 ### Reproduction
@@ -392,7 +392,7 @@ Thus the input view total less the change is equal to the release amount for eac
 
 ### Live result
 
-LocalNet ran Splice 0.10.2 with ntt package `8b9c3ee1`.
+LocalNet ran Splice 0.10.2 with an earlier ntt build (package `8b9c3ee1`).
 The open round was 21.
 The rate per round of the pot was 0.00380518 CC.
 
@@ -451,7 +451,7 @@ signed the handoff.
 
 The manager has one `configEpoch`. Each `SetPeer`, `SetFactory`,
 `SetFactoryByVaa`, `TransferAdmin`, `SetPaused` and governance-VAA change
-increases it by 1. From `ntt` 0.11.0, `ProposeAdminTransfer` sets
+increases it by 1. `ProposeAdminTransfer` sets
 `pendingAdmin` on the manager, and each increase of `configEpoch` clears it.
 The governance actions pin `configEpoch` at the same wire position as before.
 
@@ -533,7 +533,7 @@ so this is a governance error and not an external attack.
 
 ### Fix
 
-From `ntt` 0.13.0, a burn/mint namespace is
+A burn/mint namespace is
 `keccak256("wormhole:ntt-burn-mint-namespace:v1" ‖ instrument.admin ‖ instrument.id)`.
 It has no admin and no `managerId`. The `gg` claimed-roots tree records each
 `(gg, namespace)` claim one time. Thus a second burn/mint registration of an
@@ -551,6 +551,4 @@ new tag version in a later package can replace it. Tests:
 
 ## Observations with no finding
 
-- `ConsolidateCustody` is permissionless. A caller can merge the pot of a sibling deployment with the same admin into one pot. The ledger caps still hold. The sibling hint then points to an archived holding, and the sibling must use explicit holdings or a new consolidation.
-- An inbound amount that overflows the 64-bit `Int` after rescale makes the VAA fail. Examples are wire decimals 0 with a very large amount, or wire decimals 255. A correct peer does not send these values.
 - A fetch of a holding that the caller does not own fails at the ledger before the NTT custodian check. The result is the same rejection.

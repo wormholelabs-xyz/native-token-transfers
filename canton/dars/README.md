@@ -42,20 +42,9 @@ Version 0.15.0 has these changes for `ntt`:
   `GuardianGovernanceReplayNode` namespace is a core namespace or one of these
   prefixes and 64 lowercase hex digits.
 
-Version 0.14.0 adds `RetireEmitter`: the emitter owner archives an emitter. The
-address of a retired emitter can never be registered again. Version 0.14.0 has
-no `upgrades:` baseline.
-
-Version 0.13.0 has no `upgrades:` baseline. It records governance digests in
-the core governance replay trie, not in `CoreState`, and reserves the replay
-namespace prefix `wormhole-core:`. It removes the re-genesis replay merge.
-Version 0.12.6 replaced 0.12.5. Version 0.12.5
-is not upgrade-compatible with 0.12.4. Version 0.12.0 is not
-upgrade-compatible with 0.11.1: the `GuardianSet` type and the VAA choice
-signatures changed. A contract of an earlier version cannot run under 0.12.x,
-so 0.12.x starts from a fresh genesis.
-
-Version 0.12.0 has these changes for `ntt`:
+A contract of an earlier core version cannot run under 0.15.0, so 0.15.0
+starts from a fresh genesis. The core API that `ntt` uses also has these
+properties:
 
 - Each byte value has a constrained type with a private constructor
   (`Wormhole.Core.Bytes`). On the Ledger API, each value is a variant
@@ -63,25 +52,12 @@ Version 0.12.0 has these changes for `ntt`:
 - `CoreState` holds the public key of each guardian.
   `ParseAndVerifyVAA`, `VerifyAndConsumeVAA` and `SubmitGovernanceVAA` have
   no `pubKeys` argument.
-- `CoreState.consumedGovernance` mapped each digest to its VAA timestamp. It
-  held 32 digests or fewer, with an eviction floor. Version 0.13.0 removes it.
-
-Version 0.12.1 accepts a `TransferFees` VAA for chain 0 or for the Canton
-chain. Version 0.12.2 adds `tryGovernanceReplayRecordForRegenesisFromRecords`.
-It merges replay records, so `wormhole-genesis` uses it for the NTT replay
-record too.
-
-Version 0.12.3 permits one replay root for each (consumer, namespace) pair.
-`ClaimReplayRoot` takes `claimedRootsNodeCid`, the node of the `gg`
-claimed-roots tree that covers `claimedRootDigest consumer namespace`. The
-choice consumes that digest in the tree. A first genesis creates the tree
-with `mkInitialClaimedRootsNode gg`. A re-genesis with the same `gg` keeps
-the tree.
-
-Version 0.12.4 changes comments and private names only.
-
-Version 0.12.5 has these changes for `ntt`:
-
+- The core governance replay trie records each governance digest. The core
+  reserves the replay namespace prefix `wormhole-core:`.
+- One replay root exists for each (consumer, namespace) pair.
+  `ClaimReplayRoot` takes `claimedRootsNodeCid`, the node of the `gg`
+  claimed-roots tree that covers `claimedRootDigest consumer namespace`. The
+  choice consumes that digest in the tree.
 - `VAA.sequence` is a `VaaSequence`: 8 bytes, 16 lowercase hex digits. It
   has no conversion to `Int`.
 - `CoreState` has `messageFeeGovernanceTimestampSeconds`. `SetMessageFee`
@@ -89,10 +65,11 @@ Version 0.12.5 has these changes for `ntt`:
   `tryMessageFeeGovernanceTimestampForRegenesis` gives the value for a
   re-genesis.
 - `ConsumeDigest` has the controllers consumer and `guardianGovernance`.
-  `ReplayNode` and `ClaimReplayRoot` have no `splitThreshold`.
 - `RegisterEmitter` and `ClaimReplayRoot` take `coreStateCid` and
   `feeAllocation` as required arguments. The registration fee and the claim
   fee are 1 or more (`minimumRegistrationFee`, `minimumClaimFee`).
+- `RetireEmitter` lets the emitter owner archive an emitter. Nobody can
+  register the address of a retired emitter again.
 
 `guardianGovernance` (`gg`) is the only core anchor. It signs `CoreState`,
 `EmitterRegistry`, `ReplayRootRegistry`, each `Emitter` and each
@@ -110,13 +87,12 @@ The `CoreState` precondition has these rules:
 - The current guardian set exists and has no expiry. Each other set has a
   lower index and an expiry. `CoreState` stores 4 sets or fewer.
 - Each byte value passes the rule of its type.
-- The governance replay record holds 32 digests or fewer, each above the
-  floor.
 - With no governance history, each guardian has a public key that derives its
   address.
 
 When a fee is due, `chargeFee` repeats the rules for the payer, the fee
-recipient and the fee instrument admin. The test setups use a placeholder
+recipient and the fee instrument admin. It executes each fee allocation in
+`FeeChargeAuthorityScope`. The test setups use a placeholder
 fee instrument admin that is a separate party.
 
 `ntt` data-depends on `wormhole-core` by package id, so each NTT call into
@@ -130,8 +106,7 @@ Canton Network have vetted. `ntt` drives them all directly: `holding` and
 `metadata` (holdings and choice context), `transfer-instruction` (plain
 transfers), `allocation` + `allocation-instruction` (DvP/atomic settlement),
 and `burn-mint` (NTT's own internal, non-standard bridge mint/burn mechanism —
-deliberately excluded from the Token Standard family, see
-`Wormhole.Ntt.CoinFactory`'s module header). All copies must be the same
+deliberately excluded from the Token Standard family). All copies must be the same
 network-vetted packages: damlc dedupes transitive DALFs by package-id, and
 mixing incompatible copies risks conflicts.
 
@@ -167,9 +142,6 @@ Developers work on it in `wormholelabs-xyz/CantonExamples` under
 Provenance: built from `wormholelabs-xyz/CantonExamples` branch `dev` at
 commit `b448589d8742ef5983ec8dc7c6ddd275ceccd1b7` — package `token-cip0056`
 version `0.2.0`, sdk-version 3.5.1, LF target 2.3.
-
-Version 0.12.6 executes each fee allocation in `FeeChargeAuthorityScope`. The
-`ntt` API of the core does not change.
 
 The SDK 3.7.3 packages use this DAR without a rebuild. LF 2.3 is valid on
 protocol versions 36 and 37. A rebuild makes a new package id, and each `gg`
