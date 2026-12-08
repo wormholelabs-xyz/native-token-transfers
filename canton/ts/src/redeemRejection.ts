@@ -1,5 +1,6 @@
-// Ledger rejections of a redeem command that prove its VAA digest consumed. The texts are the JSON Ledger API
-// answers of the participant (pinned by __tests__/redeemStatus.test.ts and the sandbox integration test).
+// Ledger rejections that prove an earlier effect: a redeem whose VAA digest is consumed, and a command the
+// participant accepted before. The texts are the JSON Ledger API answers of the participant (pinned by
+// __tests__/redeemStatus.test.ts and the sandbox integration test).
 import { CantonLedgerError } from "@wormhole-foundation/sdk-canton";
 import { redeemCommandId } from "./commandIds.js";
 
@@ -20,6 +21,8 @@ const DUPLICATE_COMMAND_CODE = "DUPLICATE_COMMAND";
 const DUPLICATE_COMMAND_CAUSE = "Command submission already exists.";
 /** ChangeId(<userId>,<commandId>,Set(<actAs parties>)); user ids, command ids and party ids hold no comma or parenthesis */
 const DUPLICATE_CHANGE_ID = /^ChangeId\(([^,()]+),([^,()]+),Set\(([^()]*)\)\)$/;
+/** completion_offset of a DUPLICATE_COMMAND context: a positive absolute offset */
+const COMPLETION_OFFSET_PATTERN = /^[1-9][0-9]{0,15}$/;
 /** The commandId field of the rejected submission's commands text: "{..., commandId: '<id>', ...}" */
 const COMMANDS_COMMAND_ID_FIELD = /(?:\{|, )commandId: '([^']*)'(?=, |\})/g;
 
@@ -85,6 +88,37 @@ function isDuplicateOfAcceptedCommand(
   const changeId = body.context["changeId"];
   if (typeof changeId !== "string") return false;
   return commandIdOfChangeId(changeId) === commandId;
+}
+
+/** An earlier submission of the same command that the participant accepted */
+export interface AcceptedDuplicateCommand {
+  /** Offset of the earlier submission's completion, when the answer names one */
+  completionOffset: number | undefined;
+}
+
+/**
+ * The accepted earlier submission that `rejection`, thrown by a Canton signer for `commandId`, reports:
+ * DUPLICATE_COMMAND with accepted "true" and the command id in its changeId. Undefined for any other answer.
+ *
+ * SECURITY: only a CantonLedgerError counts (the participant's HTTP answer); the match is on the exact code,
+ * cause and accepted flag, plus the command id parsed from the changeId.
+ */
+export function acceptedDuplicateOfCommand(
+  rejection: unknown,
+  commandId: string
+): AcceptedDuplicateCommand | undefined {
+  if (!(rejection instanceof CantonLedgerError)) return undefined;
+  const body = parseLedgerRejectionBody(rejection);
+  if (body === undefined) return undefined;
+  if (!isDuplicateOfAcceptedCommand(body, commandId)) return undefined;
+  const offsetText = body.context["completion_offset"];
+  const completionOffset =
+    typeof offsetText === "string" && COMPLETION_OFFSET_PATTERN.test(offsetText)
+      ? Number(offsetText)
+      : undefined;
+  if (completionOffset !== undefined && !Number.isSafeInteger(completionOffset))
+    return { completionOffset: undefined };
+  return { completionOffset };
 }
 
 /**

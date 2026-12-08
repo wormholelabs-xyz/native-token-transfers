@@ -26,6 +26,8 @@ import type {
   CantonChains,
   CantonCommand,
   CantonCommandEnvelope,
+  CantonHolding,
+  CantonInstrumentId,
   CantonLedgerClient,
   CantonPlatformType,
   CorePackageIds,
@@ -47,9 +49,12 @@ import {
   partyAddress,
   pinnedCorePackageIds,
   readCreatedEventBlob,
+  holdingAmountRaw,
   readHoldings,
+  sameInstrument,
   selectInputHoldings,
   DAML_DECIMAL_SCALE,
+  INPUT_HOLDINGS_MAX,
 } from "@wormhole-foundation/sdk-canton";
 import { extractPublishedMessages } from "@wormhole-foundation/sdk-canton-core";
 import type {
@@ -177,7 +182,10 @@ export interface OwnNttManager {
 
 /** Ntt.TransferOptions plus the Canton ones */
 export interface CantonNttTransferOptions extends Ntt.TransferOptions {
-  /** Transfer nonce (uint32); random when absent. A retry with the same nonce is deduplicated. */
+  /**
+   * Transfer nonce (uint32); random when absent. A retry with the same nonce has the same command id, which the
+   * participant deduplicates only within its deduplication period. Pin inputHoldingCids for a retry.
+   */
   nonce?: number;
   /**
    * Decimals the caller scaled the amount with. The transfer is refused when the NttManager has other
@@ -194,6 +202,12 @@ export interface CantonNttTransferOptions extends Ntt.TransferOptions {
    * so a flood of other preapprovals cannot stop the transfer flow.
    */
   custodianPreapprovalContractId?: string;
+  /**
+   * Input holdings to spend instead of a fresh selection: 1 to INPUT_HOLDINGS_MAX active, unlocked holdings of
+   * the sender in the manager's instrument that together cover the amount. A retry pins the first submission's
+   * holdings, so it fails when the first command committed and archived them.
+   */
+  inputHoldingCids?: readonly string[];
 }
 
 /** Canton options of a redeem */
@@ -383,6 +397,74 @@ function summaryDifferences(
     }
   }
   return differences;
+}
+
+/** The shape of options.inputHoldingCids: 1 to INPUT_HOLDINGS_MAX distinct contract ids */
+function parsePinnedInputHoldingCids(
+  inputHoldingCids: readonly string[]
+): readonly string[] {
+  if (
+    inputHoldingCids.length < 1 ||
+    inputHoldingCids.length > INPUT_HOLDINGS_MAX
+  )
+    throw new Error(
+      `options.inputHoldingCids must name 1 to ${INPUT_HOLDINGS_MAX} holdings, got ${inputHoldingCids.length}; nothing has been submitted`
+    );
+  const seen = new Set<string>();
+  for (const holdingCid of inputHoldingCids) {
+    parseCantonContractId(holdingCid);
+    if (seen.has(holdingCid))
+      throw new Error(
+        `pinned input holding ${holdingCid} is named twice; nothing has been submitted`
+      );
+    seen.add(holdingCid);
+  }
+  return [...inputHoldingCids];
+}
+
+/**
+ * The pinned input holdings, checked against the owner's active holdings: each is active, owned by `owner`,
+ * unlocked and of the instrument, and together they cover `amountAtScale` (units of `scale` decimals).
+ *
+ * SECURITY: a retry pins the holdings of its first submission. A committed first command archived them, so the
+ * retry stops here, and the ledger refuses it again if a holding was archived after this read. Burning relies
+ * on BurnMintFactory_BurnMint of the gg-administered factory archiving the inputs. Locking relies on the
+ * CIP-0056 registry's TransferFactory_Transfer archiving every input holding: Cip56.daml checks the amounts
+ * and that no change holding reuses an input (checkSenderOutflowEqualsAmount); the archive of the inputs is the registry's.
+ */
+export function checkPinnedInputHoldings(
+  holdings: readonly CantonHolding[],
+  pinnedHoldingCids: readonly string[],
+  owner: string,
+  instrumentId: CantonInstrumentId,
+  amountAtScale: bigint,
+  scale: number
+): string[] {
+  parsePinnedInputHoldingCids(pinnedHoldingCids);
+  let pinnedAtScale = 0n;
+  for (const holdingCid of pinnedHoldingCids) {
+    const holding = holdings.find(
+      (candidate) => candidate.contractId === holdingCid
+    );
+    if (holding === undefined || holding.owner !== owner)
+      throw new Error(
+        `pinned input holding ${holdingCid} is not an active holding of ${owner}: the first command committed, or the holding was spent elsewhere; the first command can no longer commit; nothing has been submitted`
+      );
+    if (!sameInstrument(holding.instrumentId, instrumentId))
+      throw new Error(
+        `pinned input holding ${holdingCid} is of instrument ${holding.instrumentId.id}, not ${instrumentId.id} (admin ${instrumentId.admin}); nothing has been submitted`
+      );
+    if (holding.locked)
+      throw new Error(
+        `pinned input holding ${holdingCid} is locked; nothing has been submitted`
+      );
+    pinnedAtScale += holdingAmountRaw(holding.amount, scale);
+  }
+  if (pinnedAtScale < amountAtScale)
+    throw new Error(
+      `the pinned input holdings cover ${pinnedAtScale} units of ${scale} decimals; ${amountAtScale} needed; nothing has been submitted`
+    );
+  return [...pinnedHoldingCids];
 }
 
 function randomNonce(): number {
@@ -1539,6 +1621,35 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     });
   }
 
+  /**
+   * The input holdings a Transfer of `amount` (in the manager's tokenDecimals) from `sender` spends without
+   * options.inputHoldingCids: the sender's unlocked holdings of the anchored manager's instrument, largest
+   * first. A caller that journals them before the submit passes them as options.inputHoldingCids.
+   */
+  async selectTransferInputHoldings(
+    sender: AccountAddress<C>,
+    amount: bigint
+  ): Promise<string[]> {
+    const user = new CantonAddress(
+      sender as unknown as AnyCantonAddress
+    ).toParty();
+    const { manager } = await this.verifiedFlow(
+      "transfer",
+      TRANSFER_FLOW_WITHOUT_PREAPPROVAL,
+      { uses: [FLOW_ROLES.NttManager] }
+    );
+    if (this.tokenDecimals !== manager.tokenDecimals)
+      throw new NttAnchorError(
+        `the NttManager has tokenDecimals ${manager.tokenDecimals}, the config ${this.tokenDecimals}`
+      );
+    return selectInputHoldings(
+      await readHoldings(this.connection, user),
+      manager.instrumentId,
+      amount * 10n ** BigInt(DAML_DECIMAL_SCALE - manager.tokenDecimals),
+      DAML_DECIMAL_SCALE
+    );
+  }
+
   private async transferEnvelope(
     user: string,
     rawAmount: bigint,
@@ -1546,7 +1657,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     nonce: number,
     callerDecimals: number | undefined,
     recipientManager: string,
-    preapprovalParameters: Readonly<Record<string, string>>
+    preapprovalParameters: Readonly<Record<string, string>>,
+    pinnedInputHoldingCids: readonly string[] | undefined
   ): Promise<CantonCommandEnvelope> {
     if (this.settings.reserveCustodian === undefined)
       throw new NttAnchorError(
@@ -1605,12 +1717,25 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     if (/^0+$/.test(recipient))
       throw new Error("The transfer recipient address is zero");
     // Select at the 10 decimals of a Daml Decimal, so a holding with finer digits is still usable.
-    const inputHoldingCids = selectInputHoldings(
-      await readHoldings(this.connection, user),
-      manager.instrumentId,
-      rawAmount * 10n ** BigInt(DAML_DECIMAL_SCALE - manager.tokenDecimals),
-      DAML_DECIMAL_SCALE
-    );
+    const holdings = await readHoldings(this.connection, user);
+    const amountAtDamlScale =
+      rawAmount * 10n ** BigInt(DAML_DECIMAL_SCALE - manager.tokenDecimals);
+    const inputHoldingCids =
+      pinnedInputHoldingCids === undefined
+        ? selectInputHoldings(
+            holdings,
+            manager.instrumentId,
+            amountAtDamlScale,
+            DAML_DECIMAL_SCALE
+          )
+        : checkPinnedInputHoldings(
+            holdings,
+            pinnedInputHoldingCids,
+            user,
+            manager.instrumentId,
+            amountAtDamlScale,
+            DAML_DECIMAL_SCALE
+          );
     const locking = manager.tokenConfig === "LockUnlock";
     const preapproval = flowNeedsTransferPreapproval(flow)
       ? roleContractId(flow, FLOW_ROLES.custodianTransferPreapproval)
@@ -1659,8 +1784,9 @@ export class CantonNtt<N extends Network, C extends CantonChains>
    * sender's unlocked holdings and publishes the NTT message. A configured or options.tokenDecimals that differs
    * from the manager's is refused, as is dust the peer cannot represent (sendableAmount), and a destination peer
    * whose manager is not options.recipientManager (the ledger checks it again). The command id derives
-   * from transfer and nonce, so a same-nonce retry is deduplicated. Read the message id with
-   * messageIdFromTransaction or getMessageId.
+   * from transfer and nonce. The participant deduplicates a same-nonce retry only within its deduplication
+   * period; a retry that pins the first submission's options.inputHoldingCids fails at any time once the first
+   * command committed. Read the message id with messageIdFromTransaction or getMessageId.
    */
   async *transfer(
     sender: AccountAddress<C>,
@@ -1705,6 +1831,10 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       options.custodianPreapprovalContractId ??
         this.settings.custodianPreapprovalContractId
     );
+    const pinnedInputHoldingCids =
+      options.inputHoldingCids === undefined
+        ? undefined
+        : parsePinnedInputHoldingCids(options.inputHoldingCids);
     const build = () =>
       this.transferEnvelope(
         user,
@@ -1713,7 +1843,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
         nonce,
         callerDecimals,
         recipientManager,
-        preapprovalParameters
+        preapprovalParameters,
+        pinnedInputHoldingCids
       );
     const rebuild = async () => {
       await sleep(this.options.rebuildDelayMs ?? FLOW_REBUILD_DELAY_MS);

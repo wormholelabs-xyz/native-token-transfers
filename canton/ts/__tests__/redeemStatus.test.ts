@@ -10,6 +10,7 @@ import {
 } from "@wormhole-foundation/sdk-canton";
 import {
   NttAnchorError,
+  acceptedDuplicateOfCommand,
   parseFlowResponse,
   redeemCommandId,
   redeemRejectionProvesDigestConsumed,
@@ -74,6 +75,64 @@ function duplicateRejection(edit: (body: RejectionBody) => void = () => {}) {
   edit(body);
   return ledgerRejection(409, body);
 }
+
+describe("acceptedDuplicateOfCommand", () => {
+  const MINT_COMMAND_ID = redeemCommandId(MINT_DIGEST);
+
+  it("the recorded accepted duplicate names its completion offset", () => {
+    expect(
+      acceptedDuplicateOfCommand(duplicateRejection(), MINT_COMMAND_ID)
+    ).toEqual({ completionOffset: 1176 });
+  });
+
+  it.each([
+    ["no completion_offset", undefined],
+    ["a completion_offset of 0", "0"],
+    ["a completion_offset that is not a number", "1176x"],
+  ])("%s: accepted, the offset unknown", (_caseName, offsetText) => {
+    const rejection = duplicateRejection((body) => {
+      if (offsetText === undefined) delete body.context["completion_offset"];
+      else body.context["completion_offset"] = offsetText;
+    });
+    expect(acceptedDuplicateOfCommand(rejection, MINT_COMMAND_ID)).toEqual({
+      completionOffset: undefined,
+    });
+  });
+
+  it.each([
+    [
+      "accepted false",
+      () =>
+        duplicateRejection((body) => {
+          body.context["accepted"] = "false";
+        }),
+      MINT_COMMAND_ID,
+    ],
+    ["another command id", () => duplicateRejection(), "ntt-private-send-x"],
+    [
+      "the same body, not from the participant",
+      () => new Error(SANDBOX.mintDuplicateError),
+      MINT_COMMAND_ID,
+    ],
+    [
+      "SUBMISSION_ALREADY_IN_FLIGHT",
+      () =>
+        ledgerRejection(409, {
+          code: "SUBMISSION_ALREADY_IN_FLIGHT",
+          cause: "The submission is already in flight",
+          context: {},
+        } as unknown as RejectionBody),
+      MINT_COMMAND_ID,
+    ],
+  ] as const)(
+    "%s is not an accepted duplicate",
+    (_caseName, rejection, commandId) => {
+      expect(
+        acceptedDuplicateOfCommand(rejection(), commandId)
+      ).toBeUndefined();
+    }
+  );
+});
 
 describe("redeemRejectionProvesDigestConsumed", () => {
   it("pins the recorded rejection texts of the replay assertion and the duplicate command id", () => {
