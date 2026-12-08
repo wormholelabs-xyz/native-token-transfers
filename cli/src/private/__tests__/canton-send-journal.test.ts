@@ -1,9 +1,12 @@
 // The local journal of Canton sends: strict parsing, one entry per command id, bounded size.
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  closeSync,
   existsSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -15,6 +18,8 @@ import * as path from "node:path";
 
 import {
   CantonSendJournal,
+  entryLockFileText,
+  type CantonSendJournalLockHooks,
   defaultCantonSendJournalDirectory,
   parseCantonSendCommandId,
   parseCantonSendJournalEntry,
@@ -377,7 +382,7 @@ describe("CantonSendJournal outcome compare-and-set", () => {
     const journal = journalOf();
     journal.createEntry(entryOf(1));
     const lockPath = `${journal.entryPath(commandIdOf(1))}.lock`;
-    writeFileSync(lockPath, String(process.ppid));
+    writeFileSync(lockPath, entryLockFileText(process.ppid));
     expect(() => journal.recordPending(commandIdOf(1))).toThrow(
       new RegExp(`locked by running process ${process.ppid}`)
     );
@@ -385,9 +390,145 @@ describe("CantonSendJournal outcome compare-and-set", () => {
       kind: "pending",
       attemptId: FIRST_ATTEMPT_ID,
     });
-    writeFileSync(lockPath, String(2 ** 22 + 1));
+    writeFileSync(lockPath, entryLockFileText(EXITED_PROCESS_ID));
     journal.recordPending(commandIdOf(1));
     expect(existsSync(lockPath)).toBe(false);
+    expect(existsSync(`${lockPath}.steal`)).toBe(false);
+  });
+});
+
+const EXITED_PROCESS_ID = 2 ** 22 + 1;
+
+describe("CantonSendJournal entry lock: steal and release", () => {
+  function lockedJournal(hooks: CantonSendJournalLockHooks) {
+    const setupJournal = journalOf();
+    setupJournal.createEntry(entryOf(1));
+    const lockPath = `${setupJournal.entryPath(commandIdOf(1))}.lock`;
+    const journal = new CantonSendJournal(
+      setupJournal.directory,
+      undefined,
+      hooks
+    );
+    return { journal, lockPath };
+  }
+
+  test("a live lock that replaced the exited holder's before the steal guard stays in place; a third process cannot take the lock path during the steal", () => {
+    let lockPath = "";
+    let thirdProcessOpen = "";
+    let guardEntries = 0;
+    const { journal, lockPath: entryLockPath } = lockedJournal({
+      afterExitedHolderObserved: () => {
+        // A running process took the lock after the stealer read the exited holder.
+        rmSync(lockPath);
+        writeFileSync(lockPath, entryLockFileText(process.ppid));
+      },
+      insideStealGuard: () => {
+        guardEntries++;
+        try {
+          const descriptor = openSync(lockPath, "wx");
+          closeSync(descriptor);
+          thirdProcessOpen = "opened";
+        } catch (err) {
+          thirdProcessOpen = (err as NodeJS.ErrnoException).code ?? "";
+        }
+      },
+    });
+    lockPath = entryLockPath;
+    writeFileSync(lockPath, entryLockFileText(EXITED_PROCESS_ID));
+    expect(() => journal.recordPending(commandIdOf(1))).toThrow(
+      new RegExp(`locked by running process ${process.ppid}`)
+    );
+    expect(guardEntries).toBe(1);
+    expect(thirdProcessOpen).toBe("EEXIST");
+    expect(readFileSync(lockPath, "utf8")).toBe(
+      entryLockFileText(process.ppid)
+    );
+    expect(existsSync(`${lockPath}.steal`)).toBe(false);
+  });
+
+  test("a holder releases only a lock that still holds its own process id", () => {
+    let lockPath = "";
+    let critical = 0;
+    const { journal, lockPath: entryLockPath } = lockedJournal({
+      insideEntryLock: () => {
+        critical++;
+        // Another process's lock took the lock path while this holder ran.
+        rmSync(lockPath);
+        writeFileSync(lockPath, entryLockFileText(process.ppid));
+      },
+    });
+    lockPath = entryLockPath;
+    journal.recordPending(commandIdOf(1));
+    expect(critical).toBe(1);
+    expect(readFileSync(lockPath, "utf8")).toBe(
+      entryLockFileText(process.ppid)
+    );
+  });
+
+  test("a steal guard of an exited stealer refuses with a manual-removal message naming the guard", () => {
+    const { journal, lockPath } = lockedJournal({});
+    writeFileSync(lockPath, entryLockFileText(EXITED_PROCESS_ID));
+    mkdirSync(`${lockPath}.steal`);
+    writeFileSync(
+      `${lockPath}.steal/owner`,
+      entryLockFileText(EXITED_PROCESS_ID)
+    );
+    let error: Error | undefined;
+    try {
+      journal.recordPending(commandIdOf(1));
+    } catch (err) {
+      error = err as Error;
+    }
+    expect(error?.message).toContain(`${lockPath}.steal`);
+    expect(error?.message).toMatch(/exited process \d+.*remove/);
+    expect(readFileSync(lockPath, "utf8")).toBe(
+      entryLockFileText(EXITED_PROCESS_ID)
+    );
+  });
+
+  test("a lock of another process namespace is never stolen", () => {
+    const { journal, lockPath } = lockedJournal({});
+    const foreignLockText = entryLockFileText(
+      EXITED_PROCESS_ID,
+      "other-host|pid:[1]|boot"
+    );
+    writeFileSync(lockPath, foreignLockText);
+    expect(() => journal.recordPending(commandIdOf(1))).toThrow(
+      new RegExp(
+        `another process namespace.*${lockPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`
+      )
+    );
+    expect(readFileSync(lockPath, "utf8")).toBe(foreignLockText);
+  });
+
+  test("an eviction candidate that a retry made pending after the listing is kept", () => {
+    const setupJournal = journalOf(2);
+    setupJournal.createEntry(entryOf(1));
+    setupJournal.recordRejected(
+      commandIdOf(1),
+      FIRST_ATTEMPT_ID,
+      "DAML_FAILURE"
+    );
+    setupJournal.createEntry(entryOf(2));
+    let retryAttemptId = "";
+    const journal = new CantonSendJournal(setupJournal.directory, 2, {
+      afterTerminalEntriesListed: () => {
+        retryAttemptId = setupJournal.recordPending(commandIdOf(1));
+      },
+    });
+    expect(() => journal.createEntry(entryOf(3))).toThrow(/is full/);
+    expect(journal.readEntry(commandIdOf(1))!.outcome).toEqual({
+      kind: "pending",
+      attemptId: retryAttemptId,
+    });
+    expect(journal.readEntry(commandIdOf(3))).toBeUndefined();
+  });
+
+  test("a steal guard counts toward the bound", () => {
+    const journal = journalOf(2);
+    journal.createEntry(entryOf(1));
+    mkdirSync(`${journal.entryPath(commandIdOf(9))}.lock.steal`);
+    expect(() => journal.createEntry(entryOf(2))).toThrow(/is full/);
   });
 });
 
@@ -416,18 +557,20 @@ describe("CantonSendJournal entry lock across processes", () => {
       `${path.basename(journal.directory)}-sections.log`
     );
     directories.push(sectionLog);
-    writeFileSync(lockPath, String(2 ** 22 + 1));
+    writeFileSync(lockPath, entryLockFileText(EXITED_PROCESS_ID));
     const workers = Array.from({ length: 6 }, () =>
       spawnScript(`import { appendFileSync } from "node:fs";
 import { CantonSendJournal, parseCantonSendCommandId } from ${JSON.stringify(modulePath)};
-const journal = new CantonSendJournal(${JSON.stringify(journal.directory)});
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-try {
-  journal.runUnderEntryLock(parseCantonSendCommandId(${JSON.stringify(commandIdOf(1))}), () => {
+const journal = new CantonSendJournal(${JSON.stringify(journal.directory)}, undefined, {
+  insideEntryLock: () => {
     appendFileSync(${JSON.stringify(sectionLog)}, "enter " + process.pid + "\\n");
     pause(15);
     appendFileSync(${JSON.stringify(sectionLog)}, "leave " + process.pid + "\\n");
-  });
+  },
+});
+try {
+  journal.recordPending(parseCantonSendCommandId(${JSON.stringify(commandIdOf(1))}));
   console.log("ran");
 } catch (err) { console.log("refused " + err.message); }`)
     );
@@ -447,12 +590,10 @@ try {
       expect(leaveProcess).toBe(enterProcess);
     }
     expect(existsSync(lockPath)).toBe(false);
-    expect(
-      readdirSync(journal.directory).filter((name) => name.includes(".stale."))
-    ).toEqual([]);
+    expect(existsSync(`${lockPath}.steal`)).toBe(false);
   });
 
-  test("an eviction racing recordPending: the entry that became pending under its lock survives", async () => {
+  test("an eviction racing a retry in another process: the entry that became pending under its lock survives", async () => {
     const journal = journalOf(2);
     journal.createEntry(entryOf(1));
     journal.recordRejected(commandIdOf(1), FIRST_ATTEMPT_ID, "DAML_FAILURE");
@@ -463,98 +604,26 @@ try {
       `${path.basename(journal.directory)}-locked`
     );
     directories.push(lockedSignal);
-    const retryAttemptId = "00000000-0000-4000-8000-000000000002";
-    const pendingEntry = JSON.stringify({
-      ...entryOf(1),
-      outcome: { kind: "pending", attemptId: retryAttemptId },
-    });
-    // The child holds entry 1's lock, signals, waits, then writes the pending outcome a retry writes.
+    // The child's retry holds entry 1's lock, signals, waits, then writes its pending outcome.
     const retry = spawnScript(`import { writeFileSync } from "node:fs";
 import { CantonSendJournal, parseCantonSendCommandId } from ${JSON.stringify(modulePath)};
-const journal = new CantonSendJournal(${JSON.stringify(journal.directory)});
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-const commandId = parseCantonSendCommandId(${JSON.stringify(commandIdOf(1))});
-journal.runUnderEntryLock(commandId, () => {
-  writeFileSync(${JSON.stringify(lockedSignal)}, "locked");
-  pause(150);
-  writeFileSync(journal.entryPath(commandId), ${JSON.stringify(pendingEntry)});
+const journal = new CantonSendJournal(${JSON.stringify(journal.directory)}, undefined, {
+  insideEntryLock: () => {
+    writeFileSync(${JSON.stringify(lockedSignal)}, "locked");
+    pause(150);
+  },
 });
-console.log("pending written");`);
-    const pause = (ms: number) =>
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+console.log(journal.recordPending(parseCantonSendCommandId(${JSON.stringify(commandIdOf(1))})));`);
     for (let wait = 0; wait < 200 && !existsSync(lockedSignal); wait++)
-      pause(10);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
     expect(existsSync(lockedSignal)).toBe(true);
     expect(() => journal.createEntry(entryOf(3))).toThrow(/is full/);
-    expect(await outputOf(retry)).toBe("pending written");
+    const retryAttemptId = await outputOf(retry);
     expect(journal.readEntry(commandIdOf(1))!.outcome).toEqual({
       kind: "pending",
       attemptId: retryAttemptId,
     });
     expect(journal.readEntry(commandIdOf(3))).toBeUndefined();
-  });
-
-  test("a fresh lock taken between the exited holder's observation and the steal is linked back, never entered", () => {
-    const setupJournal = journalOf();
-    setupJournal.createEntry(entryOf(1));
-    const lockPath = `${setupJournal.entryPath(commandIdOf(1))}.lock`;
-    writeFileSync(lockPath, String(2 ** 22 + 1));
-    let observations = 0;
-    const journal = new CantonSendJournal(setupJournal.directory, undefined, {
-      afterExitedHolderObserved: () => {
-        // Between the read of the exited holder and the rename, a running process takes the lock.
-        if (++observations === 1) {
-          rmSync(lockPath);
-          writeFileSync(lockPath, String(process.ppid));
-        }
-      },
-    });
-    let entered = false;
-    expect(() =>
-      journal.runUnderEntryLock(commandIdOf(1), () => {
-        entered = true;
-      })
-    ).toThrow(new RegExp(`locked by running process ${process.ppid}`));
-    expect(entered).toBe(false);
-    expect(observations).toBe(1);
-    expect(readFileSync(lockPath, "utf8")).toBe(String(process.ppid));
-    expect(
-      readdirSync(journal.directory).filter((name) => name.includes(".stale."))
-    ).toEqual([]);
-  });
-
-  test("an eviction candidate that a retry made pending after the listing is kept", () => {
-    const setupJournal = journalOf(2);
-    setupJournal.createEntry(entryOf(1));
-    setupJournal.recordRejected(
-      commandIdOf(1),
-      FIRST_ATTEMPT_ID,
-      "DAML_FAILURE"
-    );
-    setupJournal.createEntry(entryOf(2));
-    let retryAttemptId = "";
-    const journal = new CantonSendJournal(setupJournal.directory, 2, {
-      afterTerminalEntriesListed: () => {
-        retryAttemptId = setupJournal.recordPending(commandIdOf(1));
-      },
-    });
-    expect(() => journal.createEntry(entryOf(3))).toThrow(/is full/);
-    expect(journal.readEntry(commandIdOf(1))!.outcome).toEqual({
-      kind: "pending",
-      attemptId: retryAttemptId,
-    });
-    expect(journal.readEntry(commandIdOf(3))).toBeUndefined();
-  });
-
-  test("leftover .stale files of exited stealers are removed; they count toward the bound until then", () => {
-    const journal = journalOf(2);
-    journal.createEntry(entryOf(1));
-    const deadStale = `${journal.entryPath(commandIdOf(9))}.lock.stale.${2 ** 22 + 1}`;
-    writeFileSync(deadStale, String(2 ** 22 + 1));
-    const liveStale = `${journal.entryPath(commandIdOf(8))}.lock.stale.${process.ppid}`;
-    writeFileSync(liveStale, String(2 ** 22 + 1));
-    expect(() => journal.createEntry(entryOf(2))).toThrow(/is full/);
-    expect(existsSync(deadStale)).toBe(false);
-    expect(existsSync(liveStale)).toBe(true);
   });
 });

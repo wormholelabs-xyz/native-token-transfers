@@ -246,6 +246,14 @@ function isProcessRunning(processId: number): boolean {
   }
 }
 
+/** Stub until the namespace marker lands: the old lock text */
+export function entryLockFileText(
+  processId: number,
+  _namespaceMarker?: string
+): string {
+  return String(processId);
+}
+
 /** Test seams of the entry lock and the eviction */
 export interface CantonSendJournalLockHooks {
   /** Runs after a stealer read an exited holder's process id, before it renames the lock */
