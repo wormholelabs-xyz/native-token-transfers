@@ -18,10 +18,11 @@
 #   ntt-trie: exercise of CoreState VerifyAndConsumeGuardianGovernanceVAA or
 #     ReplayRootRegistry ClaimGuardianGovernanceReplayRoot: the allowed ntt package.
 #
-# The allowed ntt and wormhole-genesis packages are the main packages of the
-# --allowed-ntt-dar and --allowed-genesis-dar DARs. A scanned package is one of
-# them only when its package id and its DALF bytes are equal to that main
-# package. The package name alone allows nothing.
+# The core, allowed ntt and allowed wormhole-genesis packages are the main
+# packages of the --core-dar, --allowed-ntt-dar and --allowed-genesis-dar DARs.
+# A scanned package is one of them only when its package id and its DALF bytes
+# are equal to that main package. The package name alone allows nothing; a
+# package named wormhole-core-* that is not the core package fails the DAR.
 #
 # For each rule the script computes, from the core package in each DAR, every
 # top-level core definition that reaches the operation, transitively. A
@@ -30,12 +31,12 @@
 # unqualified, so the core package passes. The other core template choices
 # are its API and stay allowed.
 #
-# Usage: check_dars_never_exercise_consume_digest.sh --allowed-ntt-dar <dar> --allowed-genesis-dar <dar> <dar>...
+# Usage: check_dars_never_exercise_consume_digest.sh --core-dar <dar> --allowed-ntt-dar <dar> --allowed-genesis-dar <dar> <dar>...
 # Exit 0: no DAR breaks a rule. Exit 1: at least one does. Exit 2: usage or input error.
 set -euo pipefail
 
 readonly core_definition_reference=':Wormhole\.Core\.[A-Za-z]+:'
-readonly core_package_metadata='^metadata wormhole-core-'
+readonly core_name_metadata='^metadata wormhole-core-'
 readonly package_id_line='^package [0-9a-f]{64}$'
 readonly max_dalfs_per_dar=512
 readonly max_reachability_rounds=4096
@@ -123,24 +124,34 @@ stderr_tail() {
 
 usage_error() {
   echo "error: $*" >&2
-  echo "usage: $0 --allowed-ntt-dar <dar> --allowed-genesis-dar <dar> <dar>..." >&2
+  echo "usage: $0 --core-dar <dar> --allowed-ntt-dar <dar> --allowed-genesis-dar <dar> <dar>..." >&2
   exit 2
 }
 
+core_dar=""
 allowed_ntt_dar=""
 allowed_genesis_dar=""
 dars=()
 while (($# > 0)); do
   case "$1" in
-    --allowed-ntt-dar | --allowed-genesis-dar)
+    --core-dar | --allowed-ntt-dar | --allowed-genesis-dar)
       (($# >= 2)) || usage_error "$1 needs a DAR"
-      if [[ "$1" == --allowed-ntt-dar ]]; then
-        [[ -z "$allowed_ntt_dar" ]] || usage_error "$1 given twice"
-        allowed_ntt_dar="$2"
-      else
-        [[ -z "$allowed_genesis_dar" ]] || usage_error "$1 given twice"
-        allowed_genesis_dar="$2"
-      fi
+      [[ -n "$2" ]] || usage_error "$1 has an empty value"
+      [[ "$2" != -* ]] || usage_error "$1 needs a DAR, got the option $2"
+      case "$1" in
+        --core-dar)
+          [[ -z "$core_dar" ]] || usage_error "$1 given twice"
+          core_dar="$2"
+          ;;
+        --allowed-ntt-dar)
+          [[ -z "$allowed_ntt_dar" ]] || usage_error "$1 given twice"
+          allowed_ntt_dar="$2"
+          ;;
+        --allowed-genesis-dar)
+          [[ -z "$allowed_genesis_dar" ]] || usage_error "$1 given twice"
+          allowed_genesis_dar="$2"
+          ;;
+      esac
       shift 2
       ;;
     -*) usage_error "unknown option $1" ;;
@@ -150,6 +161,7 @@ while (($# > 0)); do
       ;;
   esac
 done
+[[ -n "$core_dar" ]] || usage_error "no --core-dar"
 [[ -n "$allowed_ntt_dar" ]] || usage_error "no --allowed-ntt-dar"
 [[ -n "$allowed_genesis_dar" ]] || usage_error "no --allowed-genesis-dar"
 ((${#dars[@]} > 0)) || usage_error "no DAR to check"
@@ -157,44 +169,47 @@ done
 work_root="$(mktemp -d)"
 trap 'rm -rf "$work_root"' EXIT
 
-# Extracts the main DALF of an allowed DAR to <work_root>/allowed/<role>.dalf and
+# Extracts the main DALF of a pinned DAR to <work_root>/pinned/<role>.dalf and
 # prints its package id. Exits 2 unless the main package is named expected_name.
-allowed_main_package_id() {
+pinned_main_package_id() {
   local role="$1" dar="$2" expected_name="$3"
-  local work="$work_root/allowed/$role"
+  local work="$work_root/pinned/$role"
   mkdir -p "$work"
-  [[ -f "$dar" ]] || input_error "no allowed $role DAR at $dar"
+  [[ -f "$dar" ]] || input_error "no $role DAR at $dar"
   local dar_json main_package_id main_package_name main_dalf_path
-  dar_json="$(dpm damlc inspect-dar --json "$dar" 2>"$work/stderr")" || input_error "damlc inspect-dar fails on the allowed $role DAR $dar: $(stderr_tail "$work/stderr")"
+  dar_json="$(dpm damlc inspect-dar --json "$dar" 2>"$work/stderr")" || input_error "damlc inspect-dar fails on the $role DAR $dar: $(stderr_tail "$work/stderr")"
   main_package_id="$(jq -r '.main_package_id' <<<"$dar_json")"
-  [[ "$main_package_id" =~ ^[0-9a-f]{64}$ ]] || input_error "the allowed $role DAR $dar has no main package id"
+  [[ "$main_package_id" =~ ^[0-9a-f]{64}$ ]] || input_error "the $role DAR $dar has no main package id"
   main_package_name="$(jq -r --arg id "$main_package_id" '.packages[$id].name' <<<"$dar_json")"
-  [[ "$main_package_name" == "$expected_name" ]] || input_error "the main package of the allowed $role DAR $dar is $main_package_name, expected $expected_name"
+  [[ "$main_package_name" == "$expected_name" ]] || input_error "the main package of the $role DAR $dar is $main_package_name, expected $expected_name"
   main_dalf_path="$(jq -r --arg id "$main_package_id" '.packages[$id].path' <<<"$dar_json")"
-  unzip -p "$dar" "$main_dalf_path" >"$work_root/allowed/$role.dalf" 2>"$work/stderr" || input_error "unzip cannot extract the main DALF of the allowed $role DAR $dar: $(stderr_tail "$work/stderr")"
-  dpm damlc inspect "$work_root/allowed/$role.dalf" >"$work/main.lf" 2>"$work/stderr" || input_error "damlc inspect fails on the main DALF of the allowed $role DAR $dar: $(stderr_tail "$work/stderr")"
+  unzip -p "$dar" "$main_dalf_path" >"$work_root/pinned/$role.dalf" 2>"$work/stderr" || input_error "unzip cannot extract the main DALF of the $role DAR $dar: $(stderr_tail "$work/stderr")"
+  dpm damlc inspect "$work_root/pinned/$role.dalf" >"$work/main.lf" 2>"$work/stderr" || input_error "damlc inspect fails on the main DALF of the $role DAR $dar: $(stderr_tail "$work/stderr")"
   local inspected_id_line
   inspected_id_line="$(head -n 1 "$work/main.lf")"
-  [[ "$inspected_id_line" == "package $main_package_id" ]] || input_error "the main DALF of the allowed $role DAR $dar is $inspected_id_line, its manifest says $main_package_id"
+  [[ "$inspected_id_line" == "package $main_package_id" ]] || input_error "the main DALF of the $role DAR $dar is $inspected_id_line, its manifest says $main_package_id"
   echo "$main_package_id"
 }
 
-allowed_ntt_package_id="$(allowed_main_package_id ntt "$allowed_ntt_dar" ntt)"
-allowed_genesis_package_id="$(allowed_main_package_id genesis "$allowed_genesis_dar" wormhole-genesis)"
-[[ "$allowed_ntt_package_id" != "$allowed_genesis_package_id" ]] || input_error "the allowed ntt and wormhole-genesis DARs have the same main package $allowed_ntt_package_id"
+pinned_core_package_id="$(pinned_main_package_id core "$core_dar" wormhole-core)"
+pinned_ntt_package_id="$(pinned_main_package_id ntt "$allowed_ntt_dar" ntt)"
+pinned_genesis_package_id="$(pinned_main_package_id genesis "$allowed_genesis_dar" wormhole-genesis)"
+[[ "$pinned_ntt_package_id" != "$pinned_genesis_package_id" ]] || input_error "the allowed ntt and wormhole-genesis DARs have the same main package $pinned_ntt_package_id"
+[[ "$pinned_core_package_id" != "$pinned_ntt_package_id" ]] || input_error "the core and allowed ntt DARs have the same main package $pinned_core_package_id"
+[[ "$pinned_core_package_id" != "$pinned_genesis_package_id" ]] || input_error "the core and allowed wormhole-genesis DARs have the same main package $pinned_core_package_id"
 
-# Prints ntt or genesis when the inspected DALF is that allowed main package, else nothing.
-# Exits 2 when a DALF has an allowed package id but other bytes.
-allowed_package_role() {
+# Prints core, ntt or genesis when the inspected DALF is that pinned main package, else nothing.
+# Exits 2 when a DALF has a pinned package id but other bytes.
+pinned_package_role() {
   local dalf="$1" lf_file="$2"
   local package_id role
   package_id="$(head -n 1 "$lf_file")"
   [[ "$package_id" =~ $package_id_line ]] || input_error "damlc inspect of $(basename "$dalf") starts with '$package_id', expected 'package <id>'"
   package_id="${package_id#package }"
-  for role in ntt genesis; do
-    local allowed_id_variable="allowed_${role}_package_id"
-    [[ "$package_id" == "${!allowed_id_variable}" ]] || continue
-    cmp -s "$dalf" "$work_root/allowed/$role.dalf" || input_error "$(basename "$dalf") has the id of the allowed $role package, but other bytes"
+  for role in core ntt genesis; do
+    local pinned_id_variable="pinned_${role}_package_id"
+    [[ "$package_id" == "${!pinned_id_variable}" ]] || continue
+    cmp -s "$dalf" "$work_root/pinned/$role.dalf" || input_error "$(basename "$dalf") has the id of the pinned $role package, but other bytes"
     echo "$role"
     return 0
   done
@@ -246,16 +261,21 @@ for dar in "${dars[@]}"; do
   ((${#dalfs[@]} == dalf_count)) || input_error "$dar extracts ${#dalfs[@]} DALFs, its listing has $dalf_count"
 
   core_lf_files=()
+  dalf_roles=()
   dalf_index=0
   for dalf in "${dalfs[@]}"; do
     dalf_index=$((dalf_index + 1))
     lf_file="$dar_work/lf/$dalf_index"
     dpm damlc inspect "$dalf" >"$lf_file" 2>"$dar_work/stderr" || input_error "damlc inspect fails on package $(basename "$dalf") of $dar: $(stderr_tail "$dar_work/stderr")"
-    if grep -q "$core_package_metadata" "$lf_file"; then
+    dalf_role="$(pinned_package_role "$dalf" "$lf_file")"
+    dalf_roles+=("$dalf_role")
+    if [[ "$dalf_role" == core ]]; then
       core_lf_files+=("$lf_file")
+    elif grep -q "$core_name_metadata" "$lf_file"; then
+      input_error "package $(basename "$dalf") of $dar is named wormhole-core-* but is not the core package $pinned_core_package_id"
     fi
   done
-  ((${#core_lf_files[@]} == 1)) || input_error "$dar holds ${#core_lf_files[@]} wormhole-core packages, expected 1"
+  ((${#core_lf_files[@]} == 1)) || input_error "$dar holds ${#core_lf_files[@]} copies of the core package $pinned_core_package_id, expected 1"
 
   for rule_index in "${!rule_names[@]}"; do
     rule="${rule_names[rule_index]}"
@@ -275,9 +295,9 @@ for dar in "${dars[@]}"; do
   for dalf in "${dalfs[@]}"; do
     dalf_index=$((dalf_index + 1))
     lf_file="$dar_work/lf/$dalf_index"
-    grep -q "$core_package_metadata" "$lf_file" && continue
+    dalf_role="${dalf_roles[dalf_index - 1]}"
+    [[ "$dalf_role" == core ]] && continue
     tr -s '[:space:]' ' ' <"$lf_file" >"$lf_file.folded"
-    dalf_role="$(allowed_package_role "$dalf" "$lf_file")"
     for rule_index in "${!rule_names[@]}"; do
       rule="${rule_names[rule_index]}"
       allowed_role="${rule_allowed_package_roles[rule_index]}"
@@ -295,7 +315,7 @@ for dar in "${dars[@]}"; do
     done
   done
   if ((dar_status == 0)); then
-    echo "ok: no package of $dar ($dalf_count DALFs) breaks a rule ($(cat "$dar_work"/reaching_core_definitions.* | wc -l | tr -d ' ') core definitions checked; allowed ntt $allowed_ntt_package_id, wormhole-genesis $allowed_genesis_package_id)"
+    echo "ok: no package of $dar ($dalf_count DALFs) breaks a rule ($(cat "$dar_work"/reaching_core_definitions.* | wc -l | tr -d ' ') core definitions checked; core $pinned_core_package_id, allowed ntt $pinned_ntt_package_id, wormhole-genesis $pinned_genesis_package_id)"
   else
     status=1
   fi

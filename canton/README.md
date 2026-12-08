@@ -108,9 +108,10 @@ Version 0.12.0 changes these values:
   `GuardianGovernanceReplayNode` contracts. `GenesisRoots` holds their
   contract ids.
 - The CI script `ci/check_dars_never_exercise_consume_digest.sh` has two more
-  rules. Only `wormhole-genesis` can create a `GuardianGovernanceReplayNode`.
-  Only `ntt` can exercise `VerifyAndConsumeGuardianGovernanceVAA` or
-  `ClaimGuardianGovernanceReplayRoot`.
+  rules. Only the built `wormhole-genesis` package (by package id and DALF
+  bytes) can create a `GuardianGovernanceReplayNode`. Only the built `ntt`
+  package (by package id and DALF bytes) can exercise
+  `VerifyAndConsumeGuardianGovernanceVAA` or `ClaimGuardianGovernanceReplayRoot`.
 
 ### Version 0.11.0 is not upgrade-compatible
 

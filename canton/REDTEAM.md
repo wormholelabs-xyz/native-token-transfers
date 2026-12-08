@@ -243,7 +243,8 @@ possible in these cases:
   `ClaimGuardianGovernanceReplayRoot` or
   `VerifyAndConsumeGuardianGovernanceVAA`. The CI script
   `ci/check_dars_never_exercise_consume_digest.sh` checks these rules for the
-  `ntt` and `wormhole-genesis` DARs. The canonical `CoinFactory` package does not depend on
+  `ntt` and `wormhole-genesis` DARs. It allows each by its main package id and
+  DALF bytes. The canonical `CoinFactory` package does not depend on
   `wormhole-core`. Each `gg` host vets each new `token-cip0056` version.
 
 ## F2: a third-party relayer cannot deliver a release
