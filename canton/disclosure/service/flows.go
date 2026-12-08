@@ -750,7 +750,7 @@ func (srv *server) fetchNamedPreapproval(ctx context.Context, tail string, named
 	if tail != tailDepositPreapproval && tail != tailTransferPreapproval {
 		panic(fmt.Sprintf("disclosure-service: %s is not a preapproval template", tail))
 	}
-	entry, found, err := srv.clientNamedContractACS.ActiveContractByID(ctx, srv.readersFor(tail), namedPreapproval.preapprovalContractIDValue)
+	entry, found, err := srv.untrustedContractIDACS.ActiveContractByID(ctx, srv.readersFor(tail), namedPreapproval.preapprovalContractIDValue)
 	if err != nil {
 		return decodedEntry[daPreapproval]{}, false, &flowError{status: upstreamErrorStatus(err), msg: fmt.Sprintf("disclosure-service: read %s %s: %v", role, namedPreapproval, err), cause: err}
 	}
@@ -856,11 +856,42 @@ func (srv *server) fetchTransceiverEmitter(ctx context.Context, manager daNttMan
 	return findTransceiverEmitter(emitters, manager.TransceiverEmitterId, manager.GuardianGovernance)
 }
 
+// fetchRegistrantChosenTransferFactory reads a lock/unlock deployment's committed TransferFactory.
+// found is true only for an active CoinFactory that a reader party sees.
+//
+// SECURITY: the registrant or the admin chooses this id (Governance.daml, Manager.daml SetFactory:
+// LockUnlock checks nothing), so it is untrusted like a client-named id. Every other contract
+// reads as not found, through the uncached ACS, so the response does not tell what it is.
+func (srv *server) fetchRegistrantChosenTransferFactory(ctx context.Context, factory daNttFactory) (decodedEntry[daCoinFactory], bool, error) {
+	if err := requireFactoryTag(factory, factoryTagTransfer); err != nil {
+		return decodedEntry[daCoinFactory]{}, false, err
+	}
+	factoryEntry, found, err := srv.untrustedContractIDACS.ActiveContractByID(ctx, srv.readersFor(tailCoinFactory), contractID(factory.Value))
+	if err != nil {
+		return decodedEntry[daCoinFactory]{}, false, newFlowError(upstreamErrorStatus(err), "read committed factory %s: %v", factory.Value, err)
+	}
+	if !found {
+		return decodedEntry[daCoinFactory]{}, false, nil
+	}
+	if contractID(factoryEntry.ContractID) != contractID(factory.Value) {
+		return decodedEntry[daCoinFactory]{}, false, newFlowError(http.StatusBadGateway, "read committed factory %s returned contract %s", factory.Value, factoryEntry.ContractID)
+	}
+	if checkUpstreamTemplate(flowTemplateByTail[tailCoinFactory], factoryEntry.PackageName, factoryEntry.TemplateID) != nil {
+		return decodedEntry[daCoinFactory]{}, false, nil
+	}
+	var coinFactory daCoinFactory
+	if err := json.Unmarshal(factoryEntry.CreateArgument, &coinFactory); err != nil {
+		return decodedEntry[daCoinFactory]{}, false, newFlowError(http.StatusInternalServerError, "decode committed factory %s createArgument: %v", factory.Value, err)
+	}
+	return decodedEntry[daCoinFactory]{entry: factoryEntry, value: coinFactory}, true, nil
+}
+
 // appendCommittedTransferFactoryOrMissing discloses a lock/unlock deployment's committed
-// TransferFactory, or names it missing when no reader party can see it. A registry factory such
+// TransferFactory, or names it missing when no reader party sees an active CoinFactory under its
+// id. A registry factory such
 // as the Canton Coin factory comes from the transfer-factory API of that registry.
 func (srv *server) appendCommittedTransferFactoryOrMissing(ctx context.Context, manager daNttManager, disclosures []flowDisclosureEntry, missing []flowMissingEntry) ([]flowDisclosureEntry, []flowMissingEntry, error) {
-	factoryEntry, found, err := srv.fetchCommittedFactoryIfVisible(ctx, manager.Factory, factoryTagTransfer)
+	factoryEntry, found, err := srv.fetchRegistrantChosenTransferFactory(ctx, manager.Factory)
 	if err != nil {
 		return nil, nil, err
 	}

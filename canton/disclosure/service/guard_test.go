@@ -702,3 +702,20 @@ func TestNamedPreapprovalReadSkipsTheCache(t *testing.T) {
 	}
 	assert.Equal(t, int64(1), upstream.byIDCalls.Load())
 }
+
+// TestCommittedTransferFactoryReadSkipsTheCache: a lock/unlock registrant chooses the committed
+// factory id, so its read reaches the participant each time, like a client-named contract.
+func TestCommittedTransferFactoryReadSkipsTheCache(t *testing.T) {
+	upstream := &countingACS{}
+	srv := newServer(&options{readerParties: testReaderParties(), maxContractsPerTemplate: 10}, newCachingACS(upstream, 5*time.Second), nil)
+	manager := daNttManager{
+		Factory:      daNttFactory{Tag: factoryTagTransfer, Value: testContractID("registrant-chosen")},
+		InstrumentId: daInstrumentId{Admin: "dso::1", Id: "instrument"},
+	}
+	for range 2 {
+		_, missing, err := srv.appendCommittedTransferFactoryOrMissing(context.Background(), manager, nil, nil)
+		require.NoError(t, err)
+		require.Equal(t, []string{roleCommittedTransferFactory}, missingRolesOf(missing))
+	}
+	assert.Equal(t, int64(2), upstream.byIDCalls.Load())
+}

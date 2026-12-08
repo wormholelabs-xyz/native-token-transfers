@@ -59,13 +59,13 @@ func templateTail(templateID string) string {
 // ---------------------------------------------------------------------------
 
 // server is the disclosure-service's http.Handler. Its upstream reads go through a short TTL
-// cache, except the reads of a contract id that the client names.
+// cache, except the reads of an untrusted contract id.
 type server struct {
 	opts *options
 	acs  acsClient
-	// clientNamedContractACS reads a contract id that the client names. It has no cache: a cached
-	// answer is faster only when the readers see the contract.
-	clientNamedContractACS acsClient
+	// untrustedContractIDACS reads a contract id that a client or a lock/unlock registrant chose.
+	// It has no cache: a cached answer is faster only when the readers see the contract.
+	untrustedContractIDACS acsClient
 	maxContracts           int // cap per template; exceeding it is an error
 	mux                    *http.ServeMux
 	logger                 *log.Logger
@@ -88,7 +88,7 @@ func newServer(opts *options, acs acsClient, coreDisclosure *coreDisclosureClien
 	s := &server{
 		opts:                   opts,
 		acs:                    acs,
-		clientNamedContractACS: uncachedACSOf(acs),
+		untrustedContractIDACS: uncachedACSOf(acs),
 		coreDisclosure:         coreDisclosure,
 		maxContracts:           opts.maxContractsPerTemplate,
 		logger:                 log.New(os.Stderr, "", log.LstdFlags),
