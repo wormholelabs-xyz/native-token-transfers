@@ -1,7 +1,12 @@
 // Local journal of Canton sends: one JSON file per command id, written before the submit. A retry reads
 // its entry to pin the first submission's input holdings and to start the completions check.
+// Do not share the journal directory across process-id namespaces (for example a devcontainer that
+// mounts ~/.ntt-cli): a live writer there reads as exited (ESRCH). Locks carry a namespace marker and
+// are never stolen across markers; temporary files of the other namespace can be removed, which
+// fails that writer's create before its submit.
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import {
   INPUT_HOLDINGS_MAX,
@@ -27,11 +32,14 @@ const ENTRY_FILE_PATTERN = /^ntt-private-send-[0-9a-f]{64}\.json$/;
 /** "<entry file>.<writer process id>.tmp" */
 const TEMPORARY_FILE_PATTERN =
   /^ntt-private-send-[0-9a-f]{64}\.json\.([1-9][0-9]{0,9})\.tmp$/;
-/** "<entry file>.lock", holding the process id of the writer of an outcome */
+/** "<entry file>.lock": "<process id>\n<namespace marker>" of the writer of an outcome */
 const LOCK_FILE_PATTERN = /^ntt-private-send-[0-9a-f]{64}\.json\.lock$/;
-/** "<lock file>.stale.<stealer process id>", a lock being stolen */
-const STALE_LOCK_FILE_PATTERN =
-  /^ntt-private-send-[0-9a-f]{64}\.json\.lock\.stale\.([1-9][0-9]{0,9})$/;
+/** "<lock file>.steal": the directory one stealer holds, with an "owner" file like a lock */
+const STEAL_GUARD_PATTERN =
+  /^ntt-private-send-[0-9a-f]{64}\.json\.lock\.steal$/;
+const STEAL_GUARD_OWNER_FILE = "owner";
+const LOCK_TEXT_PATTERN = /^([1-9][0-9]{0,9})\n([\x21-\x7e]{1,512})$/;
+const LOCK_TEXT_MAX_BYTES = 1024;
 const ENTRY_LOCK_ATTEMPTS_MAX = 20;
 const ENTRY_LOCK_WAIT_MS = 25;
 const LEDGER_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,127}$/;
@@ -246,18 +254,72 @@ function isProcessRunning(processId: number): boolean {
   }
 }
 
-/** Stub until the namespace marker lands: the old lock text */
+/** Hostname, and on Linux the pid namespace and the boot id: who can check a process id */
+function readProcessNamespaceMarker(): string {
+  const parts = [os.hostname()];
+  for (const readPart of [
+    () => fs.readlinkSync("/proc/self/ns/pid"),
+    () => fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
+  ]) {
+    try {
+      parts.push(readPart());
+    } catch {
+      // Not Linux: hostname only.
+    }
+  }
+  return parts
+    .join("|")
+    .replace(/[^\x21-\x7e]/g, "_")
+    .slice(0, 512);
+}
+
+const OWN_PROCESS_NAMESPACE_MARKER = readProcessNamespaceMarker();
+
+/** The text of a lock or steal guard owner file */
 export function entryLockFileText(
   processId: number,
-  _namespaceMarker?: string
+  namespaceMarker: string = OWN_PROCESS_NAMESPACE_MARKER
 ): string {
-  return String(processId);
+  return `${processId}\n${namespaceMarker}`;
+}
+
+interface LockHolder {
+  processId: number;
+  namespaceMarker: string;
+}
+
+/** The holder named by a lock file; undefined when it vanished or is not complete yet */
+function readLockHolder(lockPath: string): LockHolder | undefined {
+  let text: string;
+  try {
+    if (fs.statSync(lockPath).size > LOCK_TEXT_MAX_BYTES) return undefined;
+    text = fs.readFileSync(lockPath, "utf8");
+  } catch (err) {
+    if (isMissingFileError(err)) return undefined;
+    throw err;
+  }
+  const match = LOCK_TEXT_PATTERN.exec(text);
+  if (match === null) return undefined;
+  return { processId: Number(match[1]), namespaceMarker: match[2]! };
+}
+
+function isOwnNamespace(holder: LockHolder): boolean {
+  return holder.namespaceMarker === OWN_PROCESS_NAMESPACE_MARKER;
+}
+
+/** True for a holder of this namespace whose process exited */
+function isExitedHolder(holder: LockHolder): boolean {
+  return isOwnNamespace(holder) && !isProcessRunning(holder.processId);
 }
 
 /** Test seams of the entry lock and the eviction */
 export interface CantonSendJournalLockHooks {
-  /** Runs after a stealer read an exited holder's process id, before it renames the lock */
+  /** Runs after a stealer read an exited holder, before it takes the steal guard */
   afterExitedHolderObserved?: () => void;
+  /** Runs while the stealer holds the steal guard, before it reads the lock again */
+  insideStealGuard?: () => void;
+  /** Runs while this process holds the entry lock, before the outcome write */
+  insideEntryLock?: () => void;
   /** Runs after the eviction read the committed and rejected entries, before it locks each */
   afterTerminalEntriesListed?: () => void;
 }
@@ -385,88 +447,109 @@ export class CantonSendJournal {
 
   /**
    * Runs `criticalSection` while this process holds "<entry file>.lock" (created exclusively, holding
-   * the process id). Waits at most ENTRY_LOCK_ATTEMPTS_MAX x ENTRY_LOCK_WAIT_MS for a running
-   * holder. The lock of an exited holder is stolen by a rename to "<lock>.stale.<own process id>":
-   * of concurrent stealers one rename succeeds. A stealer whose renamed file names another process
-   * took a fresh lock and links it back.
+   * the process id and namespace marker). Waits at most ENTRY_LOCK_ATTEMPTS_MAX x ENTRY_LOCK_WAIT_MS
+   * for a running holder. The lock of an exited holder of this namespace is removed under the steal
+   * guard; a lock of another namespace is never removed.
    */
-  runUnderEntryLock(
+  private runUnderEntryLock(
     commandId: CantonSendCommandId,
     criticalSection: () => void
   ): void {
-    const lockPath = `${this.entryPath(commandId)}.lock`;
-    let holderProcessId = 0;
+    const entryPath = this.entryPath(commandId);
+    const lockPath = `${entryPath}.lock`;
+    let lastWaitReason = `${lockPath} holds no process id. Remove it when no ntt send runs`;
     for (let attempt = 1; attempt <= ENTRY_LOCK_ATTEMPTS_MAX; attempt++) {
       let descriptor: number;
       try {
         descriptor = fs.openSync(lockPath, "wx", 0o600);
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-        holderProcessId = this.lockHolderProcessId(lockPath);
-        // 0: the holder has not written its process id yet.
-        if (holderProcessId === 0 || isProcessRunning(holderProcessId))
+        const holder = readLockHolder(lockPath);
+        if (holder === undefined) {
+          lastWaitReason = `${lockPath} holds no process id. Remove it when no ntt send runs`;
           pauseMs(ENTRY_LOCK_WAIT_MS);
-        else this.stealExitedHolderLock(lockPath, holderProcessId);
+        } else if (!isOwnNamespace(holder)) {
+          lastWaitReason = `process ${holder.processId} of another process namespace (${holder.namespaceMarker}) holds ${lockPath}. Remove it when no ntt send runs there`;
+          pauseMs(ENTRY_LOCK_WAIT_MS);
+        } else if (isProcessRunning(holder.processId)) {
+          lastWaitReason = `locked by running process ${holder.processId}`;
+          pauseMs(ENTRY_LOCK_WAIT_MS);
+        } else {
+          const guardWaitReason = this.removeExitedHolderLock(lockPath, holder);
+          if (guardWaitReason !== undefined) {
+            lastWaitReason = guardWaitReason;
+            pauseMs(ENTRY_LOCK_WAIT_MS);
+          }
+        }
         continue;
       }
       try {
-        fs.writeSync(descriptor, String(process.pid));
+        fs.writeSync(descriptor, entryLockFileText(process.pid));
       } finally {
         fs.closeSync(descriptor);
       }
       try {
+        this.lockHooks.insideEntryLock?.();
         criticalSection();
       } finally {
-        fs.rmSync(lockPath, { force: true });
+        this.releaseOwnLock(lockPath);
       }
       return;
     }
-    throw new Error(
-      holderProcessId > 0
-        ? `journal entry ${this.entryPath(commandId)} is locked by running process ${holderProcessId}`
-        : `journal entry ${this.entryPath(commandId)} is locked; ${lockPath} holds no process id. Remove it when no ntt send runs`
-    );
+    throw new Error(`journal entry ${entryPath} is locked: ${lastWaitReason}`);
   }
 
-  /** Removes the lock of `exitedHolderProcessId`; a fresh lock taken in between goes back in place */
-  private stealExitedHolderLock(
+  /** Removes the lock only while it holds this process's own id and namespace */
+  private releaseOwnLock(lockPath: string): void {
+    const holder = readLockHolder(lockPath);
+    if (
+      holder !== undefined &&
+      holder.processId === process.pid &&
+      isOwnNamespace(holder)
+    )
+      fs.rmSync(lockPath, { force: true });
+  }
+
+  /**
+   * Under "<lock>.steal" (an exclusive mkdir): reads the lock again and removes it only while it
+   * still names `exitedHolder`. Returns why it waits when another stealer holds the guard. Throws
+   * for a guard left by an exited stealer: it needs manual removal.
+   */
+  private removeExitedHolderLock(
     lockPath: string,
-    exitedHolderProcessId: number
-  ): void {
+    exitedHolder: LockHolder
+  ): string | undefined {
     this.lockHooks.afterExitedHolderObserved?.();
-    const stalePath = `${lockPath}.stale.${process.pid}`;
+    const guardPath = `${lockPath}.steal`;
+    const guardOwnerPath = path.join(guardPath, STEAL_GUARD_OWNER_FILE);
     try {
-      fs.renameSync(lockPath, stalePath);
+      fs.mkdirSync(guardPath, { mode: 0o700 });
     } catch (err) {
-      // Another stealer renamed it first, or the holder released it.
-      if (isMissingFileError(err)) return;
-      throw err;
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      const guardOwner = readLockHolder(guardOwnerPath);
+      if (guardOwner !== undefined && isExitedHolder(guardOwner))
+        throw new Error(
+          `the steal guard ${guardPath} of exited process ${guardOwner.processId} is left over; remove it when no ntt send runs`
+        );
+      return `another process steals ${lockPath} under ${guardPath}; if none runs, remove the guard`;
     }
-    const renamedHolderProcessId = this.lockHolderProcessId(stalePath);
-    if (renamedHolderProcessId !== exitedHolderProcessId) {
-      try {
-        fs.linkSync(stalePath, lockPath);
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === "EEXIST")
-          throw new Error(
-            `the lock ${lockPath} of process ${renamedHolderProcessId} was taken while it was out of place (${stalePath}); stop every ntt send, then remove both files`
-          );
-        throw err;
-      }
-    }
-    fs.rmSync(stalePath, { force: true });
-  }
-
-  /** The process id in a lock file; 0 when it vanished or holds no process id */
-  private lockHolderProcessId(lockPath: string): number {
-    let text: string;
     try {
-      text = fs.readFileSync(lockPath, "utf8");
-    } catch (err) {
-      if (isMissingFileError(err)) return 0;
-      throw err;
+      fs.writeFileSync(guardOwnerPath, entryLockFileText(process.pid), {
+        mode: 0o600,
+      });
+      this.lockHooks.insideStealGuard?.();
+      const currentHolder = readLockHolder(lockPath);
+      if (
+        currentHolder !== undefined &&
+        currentHolder.processId === exitedHolder.processId &&
+        currentHolder.namespaceMarker === exitedHolder.namespaceMarker
+      )
+        fs.rmSync(lockPath, { force: true });
+    } finally {
+      fs.rmSync(guardOwnerPath, { force: true });
+      fs.rmdirSync(guardPath);
     }
-    return /^[1-9][0-9]{0,9}$/.test(text) ? Number(text) : 0;
+    return undefined;
   }
 
   private existingEntryError(commandId: CantonSendCommandId): Error {
@@ -559,16 +642,20 @@ export class CantonSendJournal {
     let liveTemporaryFiles = 0;
     for (const name of names) {
       const filePath = path.join(this.directory, name);
-      const writerProcessId = LOCK_FILE_PATTERN.test(name)
-        ? this.lockHolderProcessId(filePath)
-        : Number(
-            TEMPORARY_FILE_PATTERN.exec(name)?.[1] ??
-              STALE_LOCK_FILE_PATTERN.exec(name)?.[1] ??
-              Number.NaN
-          );
-      if (Number.isNaN(writerProcessId)) continue;
-      if (writerProcessId === 0 || isProcessRunning(writerProcessId))
+      if (STEAL_GUARD_PATTERN.test(name)) {
         liveTemporaryFiles++;
+        continue;
+      }
+      if (LOCK_FILE_PATTERN.test(name)) {
+        const holder = readLockHolder(filePath);
+        if (holder !== undefined && isExitedHolder(holder))
+          this.removeExitedHolderLockIfFree(filePath, holder);
+        if (fs.existsSync(filePath)) liveTemporaryFiles++;
+        continue;
+      }
+      const writerProcessId = TEMPORARY_FILE_PATTERN.exec(name)?.[1];
+      if (writerProcessId === undefined) continue;
+      if (isProcessRunning(Number(writerProcessId))) liveTemporaryFiles++;
       else fs.rmSync(filePath, { force: true });
     }
     const commandIds = names
@@ -604,6 +691,18 @@ export class CantonSendJournal {
         `the Canton send journal ${this.directory} is full: ${pending.length} pending entries and ${liveTemporaryFiles} temporary files of running sends. Committed and rejected entries are removed automatically. Remove a pending entry only after the ledger shows a completion of its command id; until then its command can still commit. The oldest pending entry: ${pending.length > 0 ? this.entryPath(pending[0]!.commandId) : "none"}. Nothing has been submitted`
       );
     this.syncDirectory();
+  }
+
+  /** Cleanup of a lock left by an exited holder; a held steal guard leaves it in place */
+  private removeExitedHolderLockIfFree(
+    lockPath: string,
+    exitedHolder: LockHolder
+  ): void {
+    try {
+      this.removeExitedHolderLock(lockPath, exitedHolder);
+    } catch (err) {
+      console.log(`  ${(err as Error).message}`);
+    }
   }
 
   /** Under the entry lock: removes the entry when it is still committed or rejected */

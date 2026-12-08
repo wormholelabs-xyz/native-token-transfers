@@ -249,6 +249,11 @@ Limits:
 - A `--transfer-nonce` without a journal entry stops. Examine the first submission on the ledger.
   Then use `--force-unjournaled-retry` to send with new input holdings.
 - A dry run with `--transfer-nonce` reads the journal entry and the completions. It writes nothing.
+- Do not share `~/.ntt-cli/canton-send-journal` across process-id namespaces, for example with a
+  devcontainer that mounts `~/.ntt-cli`. A running writer in the other namespace looks like an exited
+  writer. A lock holds the host name. On Linux, it also holds the pid namespace and the boot id. The CLI never
+  removes a lock of another namespace. It can remove a temporary file of the other namespace. Then the
+  send of that namespace stops before its submit.
 - The journal keeps at most 1024 files, temporary files included. When it is full, the CLI removes
   the oldest committed and rejected entries. When only pending entries remain, the send stops.
   Remove a pending entry only after the ledger shows a completion of its command id.
