@@ -28,6 +28,8 @@ export const CANTON_SEND_JOURNAL_ENTRIES_MAX = 1024;
 const JOURNAL_ENTRY_MAX_BYTES = 16_384;
 const JOURNAL_ENTRY_VERSION = 1;
 const SEND_COMMAND_ID_PATTERN = /^ntt-private-send-[0-9a-f]{64}$/;
+/** Present once the parents of the journal directory are synced */
+const PARENT_DIRECTORIES_SYNCED_MARKER = ".parent-directories-synced";
 const ENTRY_FILE_PATTERN = /^ntt-private-send-[0-9a-f]{64}\.json$/;
 /** "<entry file>.<writer process id>.tmp" */
 const TEMPORARY_FILE_PATTERN =
@@ -401,6 +403,8 @@ export interface CantonSendJournalTestHooks {
   afterVanishedEntryObserved?: (commandId: CantonSendCommandId) => void;
   /** Runs after each directory fsync */
   afterDirectorySynced?: (directory: string) => void;
+  /** Replaces the stop check of the parent directory walk (default: owned, parent writable) */
+  couldThisUserHaveCreatedDirectory?: (directory: string) => boolean;
 }
 
 const RETRY_BOUND_ENTRY_FIELDS = [
@@ -497,12 +501,9 @@ export class CantonSendJournal {
   createEntry(entry: CantonSendJournalEntry): string {
     const checked = parseCantonSendJournalEntry(entry);
     const entryPath = this.entryPath(checked.commandId);
-    const firstCreatedDirectory = fs.mkdirSync(this.directory, {
-      recursive: true,
-      mode: 0o700,
-    });
-    if (firstCreatedDirectory !== undefined)
-      this.syncParentsOfCreatedDirectories(firstCreatedDirectory);
+    fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+    if (!fs.existsSync(this.parentDirectoriesSyncedMarkerPath()))
+      this.syncParentDirectoriesAndWriteMarker();
     if (this.readEntry(checked.commandId) !== undefined)
       throw this.existingEntryError(checked.commandId);
     this.makeRoomForOneEntry();
@@ -770,35 +771,52 @@ export class CantonSendJournal {
     this.testHooks.afterDirectorySynced?.(directory);
   }
 
-  /** Makes the links of new directories durable: the parent of each, from this.directory up to `firstCreatedDirectory` */
-  private syncParentsOfCreatedDirectories(firstCreatedDirectory: string): void {
-    const journalDirectory = path.resolve(this.directory);
-    const firstCreated = path.resolve(firstCreatedDirectory);
-    const relativeToFirstCreated = path.relative(
-      firstCreated,
-      journalDirectory
-    );
-    if (
-      relativeToFirstCreated.startsWith("..") ||
-      path.isAbsolute(relativeToFirstCreated)
-    )
+  private parentDirectoriesSyncedMarkerPath(): string {
+    return path.join(this.directory, PARENT_DIRECTORIES_SYNCED_MARKER);
+  }
+
+  /** Owned by this user, in a parent this user can write */
+  private couldThisUserHaveCreatedDirectory(directory: string): boolean {
+    if (this.testHooks.couldThisUserHaveCreatedDirectory !== undefined)
+      return this.testHooks.couldThisUserHaveCreatedDirectory(directory);
+    const userId = process.getuid?.();
+    if (userId === undefined)
       throw new Error(
-        `mkdir created ${firstCreated}, which is not ${journalDirectory} or one of its parents`
+        "the Canton send journal needs a POSIX user id; nothing has been submitted"
       );
-    const createdDirectoryCount =
-      relativeToFirstCreated === ""
-        ? 1
-        : relativeToFirstCreated.split(path.sep).length + 1;
-    let createdDirectory = journalDirectory;
-    for (let index = 0; index < createdDirectoryCount; index++) {
-      const parentDirectory = path.dirname(createdDirectory);
-      this.syncDirectory(parentDirectory);
-      createdDirectory = parentDirectory;
+    if (fs.statSync(directory).uid !== userId) return false;
+    try {
+      fs.accessSync(path.dirname(directory), fs.constants.W_OK);
+    } catch {
+      return false;
     }
-    if (createdDirectory !== path.dirname(firstCreated))
-      throw new Error(
-        `synced up to ${createdDirectory}, not the parent of ${firstCreated}`
-      );
+    return true;
+  }
+
+  /** Until the marker exists: syncs the parent of each directory this user could have created, then writes the marker */
+  private syncParentDirectoriesAndWriteMarker(): void {
+    let directory = path.resolve(this.directory);
+    const pathDepth = directory.split(path.sep).length;
+    for (let step = 0; step < pathDepth; step++) {
+      const parentDirectory = path.dirname(directory);
+      const parentIsFileSystemRoot =
+        path.dirname(parentDirectory) === parentDirectory;
+      if (parentIsFileSystemRoot) break;
+      if (!this.couldThisUserHaveCreatedDirectory(directory)) break;
+      this.syncDirectory(parentDirectory);
+      directory = parentDirectory;
+    }
+    const descriptor = fs.openSync(
+      this.parentDirectoriesSyncedMarkerPath(),
+      "w",
+      0o600
+    );
+    try {
+      fs.fsyncSync(descriptor);
+    } finally {
+      fs.closeSync(descriptor);
+    }
+    this.syncDirectory();
   }
 
   private checkEntryReadsBack(entry: CantonSendJournalEntry): void {
