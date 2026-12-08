@@ -216,3 +216,66 @@ func TestCommittedTransferFactoryMissingRule(t *testing.T) {
 		}
 	}
 }
+
+// TestCommittedTransferFactoryResponseHidesWhatTheContractIs: a lock/unlock registrant chooses the
+// committed factory id. A contract under that id that is not an active CoinFactory gives the same
+// response as an unknown id.
+func TestCommittedTransferFactoryResponseHidesWhatTheContractIs(t *testing.T) {
+	for _, admin := range []struct {
+		name            string
+		instrumentAdmin string
+		wantStatus      int
+	}{
+		{"admin is a third party", "dso::1", http.StatusOK},
+		{"admin is gg", testGuardianGovernanceParty, http.StatusInternalServerError},
+	} {
+		bodyOf := func(t *testing.T, contractUnderFactoryID func(b baseFixtures, fixtures flowFixtures)) string {
+			lockUnlock := newBaseFixtures(tokenConfigLockUnlock)
+			lockUnlock.instrumentAdmin = admin.instrumentAdmin
+			fixtures := flowFixtures{
+				tailNttManager:          jsonArray(lockUnlock.managerJSON()),
+				tailEmitter:             jsonArray(lockUnlock.emitterJSON()),
+				tailCoreState:           jsonArray(lockUnlock.coreStateJSON()),
+				tailLockedLedger:        jsonArray(lockUnlock.ledgerJSON(nil)),
+				tailTransferPreapproval: jsonArray(lockUnlock.transferPreapprovalJSON(lockUnlock.reserveCustodian())),
+			}
+			contractUnderFactoryID(lockUnlock, fixtures)
+			srv := newFlowTestServer(t, fixtures)
+			srv.logger, _ = newCapturedLogger()
+			recorder := requestFlow(t, srv, "transfer", "manager="+lockUnlock.managerAddr)
+			require.Equal(t, admin.wantStatus, recorder.Code, recorder.Body.String())
+			if admin.wantStatus != http.StatusOK {
+				// An error body differs only in its random requestId.
+				var errorBody map[string]string
+				require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &errorBody))
+				require.NotEmpty(t, errorBody["requestId"])
+				delete(errorBody, "requestId")
+				return fmt.Sprint(errorBody)
+			}
+			response := decodeFlowResponse(t, recorder)
+			assert.Contains(t, missingRolesOf(response.Missing), roleCommittedTransferFactory)
+			assert.NotContains(t, rolesOf(response.Disclosures), roleCommittedTransferFactory)
+			return recorder.Body.String()
+		}
+		unknownBody := bodyOf(t, func(baseFixtures, flowFixtures) {})
+		for _, otherContract := range []struct {
+			name  string
+			place func(b baseFixtures, fixtures flowFixtures)
+		}{
+			{"an active Coin", func(b baseFixtures, fixtures flowFixtures) {
+				fixtures[tailCoin] = jsonArray(acsContractJSONWithArg("pkg:"+tailCoin, b.factoryCid, "Y29pbg==", "sync1", "{}"))
+			}},
+			{"an active TransferPreapproval", func(b baseFixtures, fixtures flowFixtures) {
+				fixtures[tailCoin] = jsonArray(preapprovalJSON(tailTransferPreapproval, b.factoryCid, testRecipient, b))
+			}},
+			{"an archived CoinFactory", func(b baseFixtures, fixtures flowFixtures) {
+				fixtures[tailCoinFactory] = jsonArray(b.factoryJSON())
+				fixtures[archivedFixtureKey(b.factoryCid)] = ""
+			}},
+		} {
+			t.Run(admin.name+": "+otherContract.name+" reads as an unknown id", func(t *testing.T) {
+				assert.Equal(t, unknownBody, bodyOf(t, otherContract.place))
+			})
+		}
+	}
+}

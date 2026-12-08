@@ -410,10 +410,11 @@ The service keeps each upstream answer for `--cache-ttl`. This includes a
 failed read. Thus a template above a bound costs one upstream read in each
 cache window. A local `service busy` result is not kept.
 
-The read of a contract ID in `preapproval` does not use the cache. Each
-such request reads the participant. A cached answer is faster, so it would
-tell if the reader parties see the contract. The upstream cap of 8 also
-applies to this read.
+Two reads do not use the cache: the contract ID in `preapproval`, and the
+committed factory of a lock/unlock deployment. The registrant chooses that
+factory ID. Each such request reads the participant. A cached answer is
+faster, so it would tell if the reader parties see the contract. The upstream
+cap also applies to these reads.
 
 The cache key holds the parameter values of the request: `manager`,
 `digest`, `recipient`, and `gg`. This has a cost:
@@ -451,6 +452,9 @@ The routes are public. The owner accepts this exposure by design:
   with `recipient` tells the same for a `TransferPreapproval`. The caller
   must know the party id. A request with `preapproval` tells only if that
   contract ID is an active preapproval of the owner.
+- A lock/unlock registrant chooses the committed factory ID. A flow of that
+  deployment tells only if that contract ID is an active `CoinFactory` that
+  `gg` sees. The flow then discloses that `CoinFactory`.
 - `/v1/managers` gives the `instrumentId.admin`, `reserveCustodian` and
   `admin` party ids and the peers of each deployment. The probes do not give
   party ids.
