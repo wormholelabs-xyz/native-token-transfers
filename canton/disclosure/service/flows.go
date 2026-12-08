@@ -740,10 +740,11 @@ func (srv *server) fetchPreapproval(ctx context.Context, tail string, owner part
 }
 
 // fetchNamedPreapproval reads the named contract by id, at the current ledger state (not at the
-// response offset). It must be an active contract of tail, with owner and instrumentID; another
-// contract is a 422. found is false when the reader parties cannot see it.
+// response offset). found is true only for an active contract of tail with owner and instrumentID.
 //
 // SECURITY: the client names the contract; the template, owner and instrument checks select it.
+// Every other contract reads as not found, the same as an unknown id: the public route must not
+// tell the template, owner or activity of a contract that the reader parties can see.
 func (srv *server) fetchNamedPreapproval(ctx context.Context, tail string, namedPreapproval preapprovalContractID, owner partyID, instrumentID daInstrumentId, role string) (decodedEntry[daPreapproval], bool, error) {
 	if tail != tailDepositPreapproval && tail != tailTransferPreapproval {
 		panic(fmt.Sprintf("disclosure-service: %s is not a preapproval template", tail))
@@ -758,18 +759,18 @@ func (srv *server) fetchNamedPreapproval(ctx context.Context, tail string, named
 	if contractID(entry.ContractID) != namedPreapproval.preapprovalContractIDValue {
 		return decodedEntry[daPreapproval]{}, false, newFlowError(http.StatusBadGateway, "read %s %s returned contract %s", role, namedPreapproval, entry.ContractID)
 	}
-	if err := checkUpstreamTemplate(flowTemplateByTail[tail], entry.PackageName, entry.TemplateID); err != nil {
-		return decodedEntry[daPreapproval]{}, false, newFlowError(http.StatusUnprocessableEntity, "preapproval %s is not a %s", truncateForError(namedPreapproval.String()), tail)
+	if checkUpstreamTemplate(flowTemplateByTail[tail], entry.PackageName, entry.TemplateID) != nil {
+		return decodedEntry[daPreapproval]{}, false, nil
 	}
 	var preapproval daPreapproval
 	if err := json.Unmarshal(entry.CreateArgument, &preapproval); err != nil {
 		return decodedEntry[daPreapproval]{}, false, newFlowError(http.StatusInternalServerError, "decode %s %s createArgument: %v", role, namedPreapproval, err)
 	}
 	if preapproval.Owner != owner {
-		return decodedEntry[daPreapproval]{}, false, newFlowError(http.StatusUnprocessableEntity, "preapproval %s has another owner than the %s owner", truncateForError(namedPreapproval.String()), role)
+		return decodedEntry[daPreapproval]{}, false, nil
 	}
 	if preapproval.InstrumentId != instrumentID {
-		return decodedEntry[daPreapproval]{}, false, newFlowError(http.StatusUnprocessableEntity, "preapproval %s is for another instrument than this deployment's", truncateForError(namedPreapproval.String()))
+		return decodedEntry[daPreapproval]{}, false, nil
 	}
 	return decodedEntry[daPreapproval]{entry: entry, value: preapproval}, true, nil
 }

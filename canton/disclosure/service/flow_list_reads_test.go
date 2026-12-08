@@ -286,26 +286,26 @@ func TestFlowNamedPreapprovalIsReadByID(t *testing.T) {
 
 	cases := []namedPreapprovalCase{
 		{name: "mint: named DepositPreapproval", flow: "mint", query: mintQuery + namedDeposit, wantStatus: http.StatusOK, wantRole: roleDepositPreapproval, wantContract: namedDeposit},
-		{name: "mint: DepositPreapproval of another owner", flow: "mint", query: mintQuery + otherOwnerDeposit, wantStatus: http.StatusUnprocessableEntity},
-		{name: "mint: DepositPreapproval of another instrument", flow: "mint", query: mintQuery + otherInstrumentDeposit, wantStatus: http.StatusUnprocessableEntity},
-		{name: "mint: a TransferPreapproval in place of a DepositPreapproval", flow: "mint", query: mintQuery + namedRecipientPreapproval, wantStatus: http.StatusUnprocessableEntity},
-		{name: "mint: a Coin in place of a DepositPreapproval", flow: "mint", query: mintQuery + coinContract, wantStatus: http.StatusUnprocessableEntity},
+		{name: "mint: DepositPreapproval of another owner is missing", flow: "mint", query: mintQuery + otherOwnerDeposit, wantStatus: http.StatusOK, wantMissing: roleDepositPreapproval},
+		{name: "mint: DepositPreapproval of another instrument is missing", flow: "mint", query: mintQuery + otherInstrumentDeposit, wantStatus: http.StatusOK, wantMissing: roleDepositPreapproval},
+		{name: "mint: a TransferPreapproval in place of a DepositPreapproval is missing", flow: "mint", query: mintQuery + namedRecipientPreapproval, wantStatus: http.StatusOK, wantMissing: roleDepositPreapproval},
+		{name: "mint: a Coin in place of a DepositPreapproval is missing", flow: "mint", query: mintQuery + coinContract, wantStatus: http.StatusOK, wantMissing: roleDepositPreapproval},
 		{name: "mint: archived DepositPreapproval is missing", flow: "mint", query: mintQuery + archivedDeposit, wantStatus: http.StatusOK, wantMissing: roleDepositPreapproval},
 		{name: "mint: unknown contract is missing", flow: "mint", query: mintQuery + unknownContract, wantStatus: http.StatusOK, wantMissing: roleDepositPreapproval},
 		{name: "mint: malformed contract id", flow: "mint", query: mintQuery + "not-hex", wantStatus: http.StatusBadRequest},
 		{name: "mint: empty contract id", flow: "mint", query: mintQuery, wantStatus: http.StatusBadRequest},
 		{name: "release: named recipient TransferPreapproval", flow: "release", query: releaseQuery + namedRecipientPreapproval, wantStatus: http.StatusOK, wantRole: roleRecipientTransferPreapproval, wantContract: namedRecipientPreapproval},
-		{name: "release: TransferPreapproval of another owner", flow: "release", query: releaseQuery + otherOwnerTransferPreapproval, wantStatus: http.StatusUnprocessableEntity},
-		{name: "release: TransferPreapproval of another instrument", flow: "release", query: releaseQuery + otherInstrumentTransferPreapproval, wantStatus: http.StatusUnprocessableEntity},
-		{name: "release: a DepositPreapproval in place of a TransferPreapproval", flow: "release", query: releaseQuery + namedDeposit, wantStatus: http.StatusUnprocessableEntity},
+		{name: "release: TransferPreapproval of another owner is missing", flow: "release", query: releaseQuery + otherOwnerTransferPreapproval, wantStatus: http.StatusOK, wantMissing: roleRecipientTransferPreapproval},
+		{name: "release: TransferPreapproval of another instrument is missing", flow: "release", query: releaseQuery + otherInstrumentTransferPreapproval, wantStatus: http.StatusOK, wantMissing: roleRecipientTransferPreapproval},
+		{name: "release: a DepositPreapproval in place of a TransferPreapproval is missing", flow: "release", query: releaseQuery + namedDeposit, wantStatus: http.StatusOK, wantMissing: roleRecipientTransferPreapproval},
 		{name: "release: archived TransferPreapproval is missing", flow: "release", query: releaseQuery + archivedTransferPreapproval, wantStatus: http.StatusOK, wantMissing: roleRecipientTransferPreapproval},
 		{name: "release: preapproval without a recipient", flow: "release", query: "manager=" + lockUnlock.managerAddr + "&digest=" + lockUnlock.digest + "&preapproval=" + namedRecipientPreapproval, wantStatus: http.StatusBadRequest},
 		{name: "transfer: named custodian TransferPreapproval", flow: "transfer", query: transferQuery + namedCustodianPreapproval, wantStatus: http.StatusOK, wantRole: roleCustodianTransferPreapproval, wantContract: namedCustodianPreapproval},
-		{name: "transfer: TransferPreapproval of another owner", flow: "transfer", query: transferQuery + otherOwnerTransferPreapproval, wantStatus: http.StatusUnprocessableEntity},
-		{name: "transfer: a Coin in place of a TransferPreapproval", flow: "transfer", query: transferQuery + coinContract, wantStatus: http.StatusUnprocessableEntity},
+		{name: "transfer: TransferPreapproval of another owner is missing", flow: "transfer", query: transferQuery + otherOwnerTransferPreapproval, wantStatus: http.StatusOK, wantMissing: roleCustodianTransferPreapproval},
+		{name: "transfer: a Coin in place of a TransferPreapproval is missing", flow: "transfer", query: transferQuery + coinContract, wantStatus: http.StatusOK, wantMissing: roleCustodianTransferPreapproval},
 		{name: "transfer: a burn/mint deployment reads no preapproval", flow: "transfer", query: "manager=" + burnMint.managerAddr + "&preapproval=" + namedCustodianPreapproval, wantStatus: http.StatusConflict},
 		{name: "accept-admin: named new custodian TransferPreapproval", flow: "accept-admin", query: acceptAdminQuery + namedNewCustodianPreapproval, wantStatus: http.StatusOK, wantRole: roleNewCustodianTransferPreapproval, wantContract: namedNewCustodianPreapproval},
-		{name: "accept-admin: TransferPreapproval of another owner", flow: "accept-admin", query: acceptAdminQuery + namedRecipientPreapproval, wantStatus: http.StatusUnprocessableEntity},
+		{name: "accept-admin: TransferPreapproval of another owner is missing", flow: "accept-admin", query: acceptAdminQuery + namedRecipientPreapproval, wantStatus: http.StatusOK, wantMissing: roleNewCustodianTransferPreapproval},
 		{name: "accept-admin: a burn/mint deployment reads no preapproval", flow: "accept-admin", query: "manager=" + burnMint.managerAddr + "&digest=" + burnMint.digest + "&preapproval=" + namedNewCustodianPreapproval, wantStatus: http.StatusConflict},
 		{name: "set-peer: takes no preapproval", flow: "set-peer", query: "manager=" + lockUnlock.managerAddr + "&digest=" + lockUnlock.digest + "&preapproval=" + namedCustodianPreapproval, wantStatus: http.StatusBadRequest},
 		{name: "consolidate: takes no preapproval", flow: "consolidate", query: "manager=" + lockUnlock.managerAddr + "&preapproval=" + namedCustodianPreapproval, wantStatus: http.StatusBadRequest},
@@ -336,6 +336,26 @@ func TestFlowNamedPreapprovalIsReadByID(t *testing.T) {
 				served[disclosure.Role] = disclosure.ContractID
 			}
 			assert.Equal(t, tc.wantContract, served[tc.wantRole])
+		})
+	}
+
+	// A contract that is not this owner's active preapproval reads the same as an unknown id.
+	mintBodyOf := func(t *testing.T, namedContract string) string {
+		srv, _ := newRecordingFlowTestServer(t, fixturesOf(burnMint))
+		captureServerLog(srv)
+		recorder := requestFlow(t, srv, "mint", mintQuery+namedContract)
+		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		return recorder.Body.String()
+	}
+	for _, otherContract := range []struct{ name, contractID string }{
+		{"a Coin", coinContract},
+		{"a TransferPreapproval", namedRecipientPreapproval},
+		{"a DepositPreapproval of another owner", otherOwnerDeposit},
+		{"a DepositPreapproval of another instrument", otherInstrumentDeposit},
+		{"an archived DepositPreapproval", archivedDeposit},
+	} {
+		t.Run("mint: "+otherContract.name+" reads as an unknown contract", func(t *testing.T) {
+			assert.Equal(t, mintBodyOf(t, unknownContract), mintBodyOf(t, otherContract.contractID))
 		})
 	}
 }
@@ -581,9 +601,8 @@ func TestTransferFlowOmitsTheCustodianPreapproval(t *testing.T) {
 	}
 }
 
-// TestNamedPreapprovalStatusesAreTheSameInEachFlow pins 422 for a named contract of another
-// template, owner or instrument, and the same 200 with the role in missing for a named contract
-// that the reader parties cannot see, in each of the four flows.
+// TestNamedPreapprovalStatusesAreTheSameInEachFlow: in each of the four flows, a named contract of
+// another template or owner gives the same 200 body, with the role in missing, as an unknown id.
 func TestNamedPreapprovalStatusesAreTheSameInEachFlow(t *testing.T) {
 	lockUnlock := newBaseFixtures(tokenConfigLockUnlock)
 	lockUnlock.pendingAdmin = lockUnlock.gg
@@ -622,24 +641,23 @@ func TestNamedPreapprovalStatusesAreTheSameInEachFlow(t *testing.T) {
 		{"accept-admin", "manager=" + lockUnlock.managerAddr + "&digest=" + lockUnlock.digest, roleNewCustodianTransferPreapproval, lockUnlock, otherOwner},
 	}
 	for _, flow := range flows {
-		t.Run(flow.flow+": another owner is 422", func(t *testing.T) {
+		bodyOf := func(t *testing.T, namedContract string) string {
 			srv := newFlowTestServer(t, fixturesOf(flow.b))
-			recorder := requestFlow(t, srv, flow.flow, flow.query+"&preapproval="+flow.otherOwnerCid)
-			require.Equal(t, http.StatusUnprocessableEntity, recorder.Code, recorder.Body.String())
-		})
-		t.Run(flow.flow+": another template is 422", func(t *testing.T) {
-			srv := newFlowTestServer(t, fixturesOf(flow.b))
-			recorder := requestFlow(t, srv, flow.flow, flow.query+"&preapproval="+coinContract)
-			require.Equal(t, http.StatusUnprocessableEntity, recorder.Code, recorder.Body.String())
-		})
-		t.Run(flow.flow+": a contract the readers cannot see is missing", func(t *testing.T) {
-			srv := newFlowTestServer(t, fixturesOf(flow.b))
-			recorder := requestFlow(t, srv, flow.flow, flow.query+"&preapproval="+unknownContract)
+			recorder := requestFlow(t, srv, flow.flow, flow.query+"&preapproval="+namedContract)
 			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 			response := decodeFlowResponse(t, recorder)
 			assert.Contains(t, missingRolesOf(response.Missing), flow.role)
 			assert.NotContains(t, rolesOf(response.Disclosures), flow.role)
-		})
+			return recorder.Body.String()
+		}
+		for _, namedContract := range []struct{ name, contractID string }{
+			{"another owner", flow.otherOwnerCid},
+			{"another template", coinContract},
+		} {
+			t.Run(flow.flow+": "+namedContract.name+" reads as a contract the readers cannot see", func(t *testing.T) {
+				assert.Equal(t, bodyOf(t, unknownContract), bodyOf(t, namedContract.contractID))
+			})
+		}
 	}
 }
 
