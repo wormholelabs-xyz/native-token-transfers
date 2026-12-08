@@ -6,8 +6,10 @@ import { encoding } from "@wormhole-foundation/sdk-base";
 
 import { runSend, type SendArguments } from "../commands.js";
 import {
+  SOLANA_SYSTEM_PROGRAM_ID,
   SPL_TOKEN_PROGRAM_ID,
   type SolanaRecipientAddressReader,
+  type SolanaRecipientAddressState,
 } from "../solana-recipient.js";
 import { hex32ToBytes, parseHex32, type Hex32 } from "../types.js";
 import { retiredCanburnRegistryJson } from "./fixtures/registry.js";
@@ -23,29 +25,64 @@ const registryPath = path.join(registryDirectory, "registry.json");
 fs.writeFileSync(registryPath, JSON.stringify(retiredCanburnRegistryJson()));
 afterAll(() => fs.rmSync(registryDirectory, { recursive: true, force: true }));
 
-function tokenAccountReader() {
+const TOKEN_ACCOUNT_STATE: SolanaRecipientAddressState = {
+  account: {
+    ownerProgram: SPL_TOKEN_PROGRAM_ID,
+    executable: false,
+    accountData: new Uint8Array(TOKEN_ACCOUNT_BYTES),
+  },
+  addressIsOnCurve: false,
+};
+const PREFUNDED_OFF_CURVE_STATE: SolanaRecipientAddressState = {
+  account: {
+    ownerProgram: SOLANA_SYSTEM_PROGRAM_ID,
+    executable: false,
+    accountData: new Uint8Array(0),
+  },
+  addressIsOnCurve: false,
+};
+
+function readerReturning(addressState: SolanaRecipientAddressState) {
   const readRecipients: Hex32[] = [];
   const reader: SolanaRecipientAddressReader = {
     async readRecipientAddressState(recipient) {
       readRecipients.push(recipient);
-      return {
-        account: {
-          ownerProgram: SPL_TOKEN_PROGRAM_ID,
-          executable: false,
-          accountData: new Uint8Array(TOKEN_ACCOUNT_BYTES),
-        },
-        addressIsOnCurve: false,
-      };
+      return addressState;
     },
   };
   return { reader, readRecipients };
 }
 
 describe("runSend to Solana", () => {
-  test.each([["Canton"], ["Ethereum"]])(
-    "%s -> Solana: a token-account recipient stops the send before the confirmation",
-    async (sourceChain) => {
-      const { reader, readRecipients } = tokenAccountReader();
+  test.each([
+    [
+      "Canton",
+      "a token-account",
+      TOKEN_ACCOUNT_STATE,
+      /is not a wallet: it is a token account/,
+    ],
+    [
+      "Ethereum",
+      "a token-account",
+      TOKEN_ACCOUNT_STATE,
+      /is not a wallet: it is a token account/,
+    ],
+    [
+      "Canton",
+      "a prefunded off-curve",
+      PREFUNDED_OFF_CURVE_STATE,
+      /is not a wallet: it is off the ed25519 curve/,
+    ],
+    [
+      "Ethereum",
+      "a prefunded off-curve",
+      PREFUNDED_OFF_CURVE_STATE,
+      /is not a wallet: it is off the ed25519 curve/,
+    ],
+  ] as const)(
+    "%s -> Solana: %s recipient stops the send before the confirmation",
+    async (sourceChain, _recipientName, addressState, expectedError) => {
+      const { reader, readRecipients } = readerReturning(addressState);
       const sendArguments: SendArguments = {
         deployments: registryPath,
         deployment: "canburn",
@@ -63,7 +100,7 @@ describe("runSend to Solana", () => {
         runSend(sendArguments, {
           connectSolanaRecipientAddressReader: async () => reader,
         })
-      ).rejects.toThrow(/is not a wallet: it is a token account/);
+      ).rejects.toThrow(expectedError);
       expect(readRecipients).toEqual([RECIPIENT_HEX32]);
     }
   );
