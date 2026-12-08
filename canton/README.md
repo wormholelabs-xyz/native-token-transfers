@@ -273,9 +273,9 @@ A re-genesis does not carry a `FeeWithdrawalAuthorization`. Do not carry it
 into the new contracts. The fee withdrawal steps below archive each active
 authorization before the unvet.
 
-A re-genesis already carries the governance replay records and the message
-fee governance timestamp. It takes them as parameters and checks them against
-the earlier roots.
+A re-genesis keeps the governance replay tries and carries the message fee
+governance timestamp. `AcceptGenesis` checks the timestamp against the earlier
+`CoreState`.
 The body of `AcceptGenesis` has the authority of its controllers `gg`,
 `feeCustody` and `nttCustody`. It also has the authority of the operator, the
 signatory of the `WormholeGenesisOffer`.
@@ -307,8 +307,8 @@ If the guardians also made a new `TransferFees` VAA for that decision, one decis
 
 The transfer from `feeCustody` does not use the core package. Thus, if the
 archive committed, the transfer can complete after the unvet. The guardians
-make a new `TransferFees` VAA only if they stop the transfer. The carried
-governance replay record rejects the earlier VAA.
+make a new `TransferFees` VAA only if they stop the transfer. The core
+governance trie, which the re-genesis keeps, rejects the earlier VAA.
 
 Vet no package whose code runs with `gg` authority and can create a
 `GuardianGovernanceReplayNode` or exercise
@@ -371,10 +371,10 @@ rejects these parameters:
   guardian of `genesisGuardianSet` has an address and a public key.
 - The governance chain is not 1 to 65535, or it is 75 (Canton).
 - A governance contract that is not a well-formed `EmitterAddress`.
-- A replay record with more than 32 digests, or with a digest at or below
-  its floor.
-- A `FirstGenesis` with an id floor above 0, a consumed digest, or an
-  eviction floor.
+- A first emitter id outside 0 to `maxEmitterId + 1`, or a first NTT manager
+  id outside 0 to `maxNttManagerId`.
+- A `FirstGenesis` with a `firstEmitterId` or `firstNttManagerId` other than 0,
+  or with a `messageFeeGovernanceTimestampSeconds`.
 
 The ledger accepts each other governance emitter. Before a guardian accepts
 the offer, it must check that the governance emitter is the standard Wormhole
@@ -462,10 +462,6 @@ check that the guardian set index is the current global index.
 A governance action or a registration on an earlier root changes its
 contract id or its values. Then the accept fails, and the operator makes a
 new offer with the current values.
-
-Each replay record holds 32 digests or fewer. The seeded digests are the core
-VAA digest (`keccak256(keccak256(body))`). An earlier root of a version with
-another digest definition needs a review before a re-genesis.
 
 The ledger cannot see whether a `gg` had roots before a `FirstGenesis`. Each
 guardian must check that no `CoreState`, no `EmitterRegistry`, no
