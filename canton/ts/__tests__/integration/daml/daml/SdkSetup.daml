@@ -135,7 +135,7 @@ register gg csId admin config instrumentId factory tokenDecimals toGgCustody inp
   govDisc <- fromSome <$> queryDisclosure gg govCid
   (emReg, emRegDisc, rrReg, rrRegDisc) <- coreRegistries gg
   csDisc <- fromSome <$> queryDisclosure gg csId
-  (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid instrumentId admin
+  (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid config instrumentId admin
   -- The admin pays both registry fees; the core rejects gg as fee payer.
   registrationFees <- registrationFeeAllocationsOf gg csId admin
   -- Burn/mint registration is co-signed by gg, the only minter; lock/unlock is admin-only.
