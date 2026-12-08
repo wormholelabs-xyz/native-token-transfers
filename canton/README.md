@@ -38,6 +38,27 @@ The manager drives the CIP-0056 token-standard interfaces (`Holding`,
 `TransferFactory`, `BurnMintFactory`) directly. Any conforming token works
 without a per-token wrapper contract.
 
+## Audit scope
+
+These paths are in scope:
+
+- `canton/ntt` and `canton/genesis`: the production Daml packages.
+- `canton/disclosure/service`: the disclosure service.
+- `canton/ts/src`: the Canton SDK.
+- `cli/src/private`: the `ntt private` CLI commands.
+- The Canton paths of `sdk/route`.
+- The Canton changes in `sdk/definitions` and in `sdk/route/src/executor`.
+- `.github/workflows/canton.yml`: the Canton CI workflow.
+
+These paths are out of scope:
+
+| Path                                                                                       | Reason                                                                                            |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| `vendor/*.tgz`, `vendor/sdk-base-6.1.6-canton.patch`                                       | Vendored from `wormhole-sdk-ts`. `.github/workflows/vendor-provenance.yml` checks the provenance. |
+| `canton/ts/__tests__/fixtures`, `canton/ci/fixtures`                                       | Recorded test data.                                                                               |
+| `canton/ts/__tests__/integration`                                                          | The opt-in recorder of `canton/ts/__tests__/fixtures/sandbox.ts`. CI does not run it.             |
+| Root `package.json` overrides, `solana/package.json` `bn.js`, and their `bun.lock` changes | Security pins of transitive dependencies (commit `0c672164`). They are not related to Canton.     |
+
 ## Build & test
 
 Requires the `dpm` toolchain (Daml SDK 3.7.3, declared in every `daml.yaml`)
@@ -51,9 +72,22 @@ cd test && dpm test            # runs the NTT Daml Script suite
 cd ../genesis-test && dpm test # runs the wormhole-genesis suite
 ```
 
-[`testing/go/`](testing/go/) holds a live-sandbox Go integration harness (the
-recipient-binding match test). Its build tag and comments show how to run it
-against a `dpm sandbox`.
+[`testing/go/`](testing/go/) holds Go tests that pin the NTT governance VAA
+vectors to the Daml hex in `Test.TestNtt`. The manual Tilt Canton-EVM e2e
+harness is on the branch `canton/tilt-e2e`.
+
+The CI script `ci/check_dars_never_exercise_consume_digest.sh` checks every
+package in each built DAR: the main package and each dependency package. It
+enforces these rules:
+
+- No `ntt` or `wormhole-genesis` choice exercises `ConsumeDigest`.
+- Only the built `wormhole-genesis` package (by package id and DALF bytes) can
+  create a `GuardianGovernanceReplayNode`.
+- Only the built `ntt` package (by package id and DALF bytes) can exercise
+  `VerifyAndConsumeGuardianGovernanceVAA` or `ClaimGuardianGovernanceReplayRoot`.
+- The core package in each DAR has the package id and the DALF bytes of the
+  vendored `wormhole-core` DAR (`--core-dar`). Another `wormhole-core-*`
+  package fails the check.
 
 ## Versions and upgrades
 
@@ -87,170 +121,36 @@ the package id
 the package id
 `fcb134b25e2cb797e04e8f80396a8448908bd26a8d9346c99f645128e842e9e1`.
 
-Version 0.13.0 changes these values:
+`ntt/daml.yaml` has no `upgrades:` field. Use participants that have no
+earlier `ntt` package.
+
+Version 0.13.0 has these properties:
 
 - A burn/mint manager namespace is `nttBurnMintNamespaceFor instrumentId`:
   `"ntt:" ‖ keccak256("wormhole:ntt-burn-mint-namespace:v1" ‖ instrument.admin ‖ instrument.id)`.
   It has no admin and no `managerId`. Thus one instrument has one burn/mint
-  manager. A second registration fails on its claim (REDTEAM.md F-35).
-- A lock/unlock manager namespace is `nttLockUnlockNamespaceFor`. Its value
-  is the same as the 0.12.0 `nttNamespaceFor`.
+  manager. A second registration fails on its claim.
+- A lock/unlock manager namespace is `nttLockUnlockNamespaceFor`. Its preimage
+  holds the registering admin and the `managerId`. See the section "Parties
+  and the trust model".
 - `nttDeploymentNamespaceFor` selects the namespace by `NttTokenConfig`.
 - The `register` flow of the disclosure service needs the parameter
   `token-config` (`BurnMint` or `LockUnlock`).
-
-### Version 0.12.0 is not upgrade-compatible
-
-Version 0.12.0 builds against core 0.15.0 (`1c9e2ffa...`, SDK 3.7.3) and has
-the package id
-`c6964fe35f223228822d389cd85b1384cf65f5ee9a01b5e7cc1849a5d307850e`.
-`wormhole-genesis` 0.8.0 builds against `ntt` 0.12.0 and core 0.15.0. It has
-the package id
-`7fcfcff4387461e4bd96f6e6175847f1e6cfde79b202c6147b3583ba2fdc062a`.
-
-Version 0.12.0 changes these values:
-
 - Core 0.15.0 keeps each `gg` replay trie in the template
   `GuardianGovernanceReplayNode`: the claimed-roots tree, the core governance
   trie, each NTT governance trie and each NTT manager trie. `gg` is its only
   signatory, and it has no `consumer` field. A `ReplayNode` holds an
-  integrator trie only. Core 0.15.0 is not upgrade-compatible with core
-  0.14.0.
-- Registration claims the manager trie root with
-  `ClaimGuardianGovernanceReplayRoot`.
-- `RegisterManagerByVaa`, `Release`, `Mint` and each manager governance choice
-  consume the VAA digest with `VerifyAndConsumeGuardianGovernanceVAA`. Each
-  `replayNodeCid`, `governanceReplayNodeCid` and `claimedRootsNodeCid`
+  integrator trie only.
+- Each `replayNodeCid`, `governanceReplayNodeCid` and `claimedRootsNodeCid`
   argument has the type `ContractId GuardianGovernanceReplayNode`.
 - The core defines both NTT namespace prefixes: `ntt:`
   (`nttManagerReplayNamespacePrefix`) and `ntt-governance:`
   (`nttGovernanceReplayNamespacePrefix`). NTT imports them.
-- A first genesis creates the three trie roots as
-  `GuardianGovernanceReplayNode` contracts. `GenesisRoots` holds their
-  contract ids.
-- The CI script `ci/check_dars_never_exercise_consume_digest.sh` has two more
-  rules. Only the built `wormhole-genesis` package (by package id and DALF
-  bytes) can create a `GuardianGovernanceReplayNode`. Only the built `ntt`
-  package (by package id and DALF bytes) can exercise
-  `VerifyAndConsumeGuardianGovernanceVAA` or `ClaimGuardianGovernanceReplayRoot`.
-- The script also pins the core package. `--core-dar` is the vendored
-  `wormhole-core` DAR. The core package in each DAR must have its package id
-  and DALF bytes. A `wormhole-core-*` package that is not the pinned package
-  fails the check.
-
-### Version 0.11.0 is not upgrade-compatible
-
-Version 0.11.0 builds against core 0.14.0 (`019a56e7...`, SDK 3.7.3) and has
-the package id
-`613e71d04f9db7799e01ed66f7e032b70ce353ec75030c69db39501110896989`.
-`wormhole-genesis` 0.7.0 builds against `ntt` 0.11.0 and core 0.14.0. It has
-the package id
-`cf884c295af367d820d23935e57d5a8472553f170a278ad645f60b608b72d98d`.
-
-Version 0.11.0 changes these values:
-
-- Core 0.14.0 adds `RetireEmitter`. Core 0.14.0 is not upgrade-compatible
-  with core 0.13.0.
-
-- Version 0.11.0 has no `AdminTransferProposal`. `NttManager` has the field
-  `pendingAdmin : Optional Party`. `ProposeAdminTransfer` is consuming and
-  sets it. `AcceptAdminTransfer` (on `NttManager`, controller `newAdmin`),
-  `AcceptAdminTransferByVaa` and `RetractAdminTransfer` clear it. Each change
-  that increases `configEpoch` also clears it. One manager has one pending
-  transfer or none.
-- `SetPaused` increases `configEpoch`. `SetPausedByVaa` pauses or unpauses a
-  gg-adminned deployment with NTT governance action 5.
-- `ProposeAdminTransferByVaa` hands the admin role of a gg-adminned deployment
-  to a party with NTT governance action 6.
-- `Transfer.rawAmount` is a whole-number `Decimal`, not an `Int`.
+- Each replay node splits at `replayNodeSplitThreshold` (128).
+- `Transfer.rawAmount` is a whole-number `Decimal`.
 - `NativeTokenTransfer.amount` has the type `WireAmountUint64`: a whole number
   from 0 to 2^64 - 1.
-- A lock or a top-up at a ledger balance of 0 replaces the tracked custody
-  holdings with the received holdings.
-
-### Version 0.10.0 is not upgrade-compatible
-
-Version 0.10.0 builds against core 0.13.0 (`2b142817...`, SDK 3.7.3) and has
-the package id
-`561e2eb3f9493a13dc19b3c09688e93fbc2e80f4f0120e41797a9bd9adb2c430`.
-`wormhole-genesis` 0.6.0 builds against `ntt` 0.10.0 and core 0.13.0. It has
-the package id
-`4c2131966de7a4b7bd432fd7c9688befcf5cd5923b6b5abcb31cd659f3d0170b`.
-
-Version 0.10.0 changes these values:
-
-- Core 0.13.0 records each core governance digest in a replay trie, not in
-  `CoreState`. `SubmitGovernanceVAA` takes the covering node.
-- `NttGovernance` has no replay record. `RegisterManagerByVaa` takes
-  `governanceReplayNodeCid` and consumes the VAA digest in the governance
-  replay trie of the root (see "Governance VAA replay").
-- `GenesisParameters` has no replay records. A first genesis creates the
-  roots of both governance tries. `GenesisRoots` has
-  `coreGovernanceReplayNodeCid` and `nttGovernanceReplayNodeCid`.
-
-### Version 0.9.x is not upgrade-compatible
-
-Version 0.9.1 built against core 0.12.6 (`929e95ce...`, SDK 3.7.3) and had
-the package id
-`fb8acee08df9d709f996d330782b2b709502968f5db1d7df054af672a39e5755`.
-`wormhole-genesis` 0.5.1 built against `ntt` 0.9.1 and core 0.12.6. It had
-the package id
-`fbab0ef9e3730735191320841cf7db14ad06facdaf0dba131d2b61ae2ae3eee6`.
-Version 0.9.1 replaces 0.9.0 (`e12daaf1...`). `settleSyncTransfer` rejects
-`guardianGovernance` as the transfer sender. Core 0.12.6 executes each fee
-allocation in `FeeChargeAuthorityScope`.
-`ntt/daml.yaml` has no
-`upgrades:` field. Use participants that have no earlier `ntt` package.
-
-Version 0.9.x changes these values:
-
-- Core 0.12.6 replaces core 0.12.5. Core 0.12.5 is not upgrade-compatible
-  with core 0.12.4.
-- `RegisterManager` and `RegisterManagerByVaa` take `emitterFeeAllocation`
-  and `claimFeeAllocation` as required arguments. The core charges at least 1
-  unit for each registry. The registering admin pays both fees. `gg` cannot
-  pay a fee, so `gg` cannot be the registering admin of `RegisterManager`.
-- The replay root claim has no `splitThreshold`. Each node splits at
-  `replayNodeSplitThreshold` (128).
-- `GenesisParameters` has `messageFeeGovernanceTimestampSeconds`. A first
-  genesis sets `None`. A re-genesis sets the value of
-  `tryMessageFeeGovernanceTimestampForRegenesis` for the earlier `CoreState`.
-  `AcceptGenesis` checks it and copies it into the new `CoreState`.
-- No `ntt` or `wormhole-genesis` choice exercises `ConsumeDigest`. The CI
-  script `ci/check_dars_never_exercise_consume_digest.sh` checks every package
-  in each built DAR: the main package and each dependency package.
-
-Version 0.8.x changed these values:
-
-- `NttManager` has one `configEpoch` in place of `factoryEpoch` and
-  `peerEpoch`. Governance actions 1, 3 and 4 pin it.
-- `AdminTransferProposal` has `guardianGovernance` and `configEpoch`. Only
-  `NttManager.ProposeAdminTransfer` creates it.
-- `NativeTokenTransfer.amount` is an integer `Decimal`. The decoder rejects
-  wire decimals above 8.
-- `Transfer` has the argument `expectedRecipientManagerAddress`.
-- The `RegisterBurnMintManager` payload has the `initialAdmin` byte (69
-  bytes). `SetFactoryByVaa` has `controller executor`.
-- `LockedLedger` tracks `custodyHoldingCids`. `Release` and
-  `ConsolidateCustody` take no holdings. `TopUpCustody`,
-  `AdoptCustodyHoldings`, `ReplaceCustodyHoldings` and
-  `ReplaceCustodyByDonation` are new.
-
-Version 0.7.x changed these values:
-
-- The 32-byte address of a Canton party is
-  `keccak256("wormhole:v1" ‖ lp(partyToText party))`. The address is the
-  `recipientAddress` of a transfer into Canton and the `sender` of a transfer
-  out of Canton (see "Party address"). The functions are `partyAddressTag`,
-  `partyAddressFromText` and `partyAddressFor`.
-- `Transfer` has the argument `expectedManagerAddress : NttManagerAddress`.
-  The choice aborts unless it equals the `managerAddress` of the manager (see
-  "Send").
-- The binding of a `RegisterBurnMintManager` VAA carries the tag
-  `wormhole:ntt-registration:v2`. It is the keccak256 hash of the tag, the
-  `rootIdentity`, `gg` (length-prefixed party text), the registering admin
-  (length-prefixed party text) and the 8-byte nonce. It holds `gg` and
-  `rootIdentity`. `nextId` is not in the preimage.
+- `settleSyncTransfer` rejects `guardianGovernance` as the transfer sender.
 
 ### Operator independence
 
@@ -271,6 +171,11 @@ controller. Use `RegisterManagerByVaa` for it.
 One `gg` is one bridge instance. The manager address and the replay namespace
 do not hold another instance discriminator. The guardians must sign one
 `NttGovernance` root for each `gg`.
+
+The binding of a `RegisterBurnMintManager` VAA is the keccak256 hash of the
+tag `wormhole:ntt-registration:v2`, the `rootIdentity`, `gg` (length-prefixed
+party text), the registering admin (length-prefixed party text) and the
+8-byte nonce. `nextId` is not in the preimage.
 
 The registration binding holds the `rootIdentity` of one `NttGovernance`
 root. A first genesis sets it to
@@ -295,14 +200,14 @@ transaction must archive the earlier root and create the new root. If the
 earlier root stays active, both roots accept one registration VAA. Both
 roots compute one namespace. The core rejects the second claim of that pair
 in the one claimed-roots tree of the `gg`, with "digest already consumed".
-For roots of `ntt` 0.9.1 and core 0.12.6, a re-genesis (`ReGenesisReplacing`,
+For roots of `ntt` 0.13.0 and core 0.15.0, a re-genesis (`ReGenesisReplacing`,
 see "Genesis") is this transaction. It replaces the core roots and the NTT
 root together. `EarlierGenesisRoots` names the templates of these package
 versions. Thus a breaking `ntt` or core version also needs a new
 `wormhole-genesis` version that depends on both package versions.
 
 A breaking core version needs a migration, not only a re-genesis. The
-`NttManager` choices take contract ids of core 0.12.6 templates. Thus a
+`NttManager` choices take contract ids of core 0.15.0 templates. Thus a
 breaking core version also forces a breaking `ntt` version.
 
 A breaking version of `wormhole-core`, `ntt` or `wormhole-genesis` for a
@@ -368,9 +273,9 @@ A re-genesis does not carry a `FeeWithdrawalAuthorization`. Do not carry it
 into the new contracts. The fee withdrawal steps below archive each active
 authorization before the unvet.
 
-A re-genesis already carries the governance replay records and the message
-fee governance timestamp. It takes them as parameters and checks them against
-the earlier roots.
+A re-genesis keeps the governance replay tries and carries the message fee
+governance timestamp. `AcceptGenesis` checks the timestamp against the earlier
+`CoreState`.
 The body of `AcceptGenesis` has the authority of its controllers `gg`,
 `feeCustody` and `nttCustody`. It also has the authority of the operator, the
 signatory of the `WormholeGenesisOffer`.
@@ -402,8 +307,8 @@ If the guardians also made a new `TransferFees` VAA for that decision, one decis
 
 The transfer from `feeCustody` does not use the core package. Thus, if the
 archive committed, the transfer can complete after the unvet. The guardians
-make a new `TransferFees` VAA only if they stop the transfer. The carried
-governance replay record rejects the earlier VAA.
+make a new `TransferFees` VAA only if they stop the transfer. The core
+governance trie, which the re-genesis keeps, rejects the earlier VAA.
 
 Vet no package whose code runs with `gg` authority and can create a
 `GuardianGovernanceReplayNode` or exercise
@@ -466,10 +371,10 @@ rejects these parameters:
   guardian of `genesisGuardianSet` has an address and a public key.
 - The governance chain is not 1 to 65535, or it is 75 (Canton).
 - A governance contract that is not a well-formed `EmitterAddress`.
-- A replay record with more than 32 digests, or with a digest at or below
-  its floor.
-- A `FirstGenesis` with an id floor above 0, a consumed digest, or an
-  eviction floor.
+- A first emitter id outside 0 to `maxEmitterId + 1`, or a first NTT manager
+  id outside 0 to `maxNttManagerId`.
+- A `FirstGenesis` with a `firstEmitterId` or `firstNttManagerId` other than 0,
+  or with a `messageFeeGovernanceTimestampSeconds`.
 
 The ledger accepts each other governance emitter. Before a guardian accepts
 the offer, it must check that the governance emitter is the standard Wormhole
@@ -558,10 +463,6 @@ A governance action or a registration on an earlier root changes its
 contract id or its values. Then the accept fails, and the operator makes a
 new offer with the current values.
 
-Each replay record holds 32 digests or fewer. The seeded digests are the core
-VAA digest (`keccak256(keccak256(body))`). An earlier root of a version with
-another digest definition needs a review before a re-genesis.
-
 The ledger cannot see whether a `gg` had roots before a `FirstGenesis`. Each
 guardian must check that no `CoreState`, no `EmitterRegistry`, no
 `NttGovernance` and no claimed-roots `GuardianGovernanceReplayNode` of the `gg` is active before
@@ -584,8 +485,9 @@ Three parties sign every `NttManager`, and each signature has one job:
   role is with `gg`. It is a second quorum party (see "Custody party" below).
 
 The manager field `reserveCustodian` names the owner of the lock/unlock
-reserve. It is equal to `admin` while `admin` is not `gg`. It is equal to
-`nttCustody` while `admin` is `gg`. The template precondition of the manager
+reserve. `reserveCustodianFor` in `Wormhole.Ntt.Manager` computes it. It is
+equal to `admin` while `admin` is not `gg`. It is equal to `nttCustody` while
+`admin` is `gg`. The template precondition of the manager
 rejects `gg` as `reserveCustodian`. It also rejects `nttCustody` as `admin`.
 Registration and `TransferAdmin` assert the same two rules.
 
@@ -649,8 +551,15 @@ lower its threshold. The contracts cannot check this deployment condition.
 interface:
 
 - `TransferFactory_Transfer` has the controller `transfer.sender`.
+- `Allocation_ExecuteTransfer` has the controllers executor, sender and
+  receiver.
+- A choice body runs with the authority of its controllers and of the
+  contract signatories. Thus, when `gg` or `nttCustody` is the sender or the
+  receiver of a registry choice, the registry code runs with the authority of
+  that party.
 - The reserve owner is the sender of each custody transfer: `Release`, the
-  lock merge in `Transfer`, `ConsolidateCustody`, and `TransferAdmin`.
+  lock merge in `Transfer`, `ConsolidateCustody`, and `TransferAdmin`. A lock
+  in `Transfer` sends from the user to `reserveCustodian`.
 - Thus the registry code of a lock/unlock deployment runs with the authority
   of the reserve owner.
 
@@ -705,6 +614,7 @@ The same registry cannot do these things:
 - Publish a message from an NTT transceiver `Emitter`. The `Emitter` owner is
   `gg`.
 - Mint a `gg`-administered instrument through the canonical `CoinFactory`.
+  `BurnMintFactory_BurnMint` needs `gg` as the factory admin.
 - Change a manager: `SetPeer`, `SetFactory`, `SetPaused`, and `TransferAdmin`
   need the admin, which is `gg`. The ByVaa choices need a guardian-signed VAA.
 - Change a `LockedLedger` outside a manager choice. Its choices need `gg`,
@@ -717,7 +627,33 @@ show the rejections.
 
 The rule above is for transfer registries only. The fee registry runs with
 the authority of `feeCustody`, not `gg`. The fee instrument admin is not `gg`
-and not `feeCustody`.
+and not `feeCustody`. `chargeFee` in `Wormhole.Core.Fees` executes the payer
+allocation with `Allocation_ExecuteTransfer`. The receiver is `feeCustody`. In
+production, the fee instrument is Canton Coin (Amulet). Thus the Amulet
+registry code runs with the authority of `feeCustody` and of the payer.
+
+### Package vetting
+
+Each participant vets packages for itself. The participant operator vets a
+package with the participant admin API. A DAR upload vets its packages by
+default. The `gg` governance ceremony does not control package vetting.
+
+A transaction runs only on packages that each informee participant vetted.
+Each guardian participant hosts `gg`. Thus each guardian operator controls
+which code runs with the authority of `gg`. All guardians together are the
+gate.
+
+Each guardian operator must do these steps:
+
+1. Disable automatic vetting for each registry package that `gg` or
+   `nttCustody` uses.
+2. Vet a new version of such a package only after a review of its code.
+3. Find out if the Splice validator automation vets new Amulet packages
+   automatically. Check this on your validator.
+4. Vet no package whose code runs with `gg` authority and can create a
+   `GuardianGovernanceReplayNode` or exercise
+   `ClaimGuardianGovernanceReplayRoot` or
+   `VerifyAndConsumeGuardianGovernanceVAA` (see "Versions and upgrades").
 
 ## Deployment
 
@@ -737,6 +673,11 @@ one transaction does these actions:
 The caller supplies only the `admin` signature. The root supplies the
 signatures of `gg` and `nttCustody`. `admin` co-controls (pays) both nested core
 onboarding fees. Thus `gg` never funds the registration of a deployment.
+`RegisterManager` and `RegisterManagerByVaa` take `emitterFeeAllocation` (the
+`EmitterRegistry` registration fee) and `claimFeeAllocation` (the
+`ReplayRootRegistry` claim fee) as required arguments. The core charges at
+least 1 unit for each registry. `gg` cannot pay a fee, so `gg` cannot be the
+registering admin of `RegisterManager`.
 
 For lock/unlock, the transaction also creates the `LockedLedger` of the
 deployment at balance zero. The reserve starts admin-owned (see "Custody
@@ -821,11 +762,10 @@ the wrong one. This holds even where two actions share one byte layout
 (accept-admin and rotate do). A guardian-signed VAA for one purpose must never
 satisfy a different choice because its bytes parse.
 
-Two more payloads go to the core bridge bare (no `0x9945FF10` framing). Only the
-off-chain NTT Global Accountant consumes them. No chain has a receive path for
-either. `TransceiverRegistration` (`0x18fc67c2`, 38 bytes) is part of every
-`SetPeer`. `TransceiverInit` (`0x9c23bd3b`, 70 bytes) is part of
-`RegisterManager` and publishes once. See "Accountant broadcasts" below.
+Two more payloads go to the core bridge bare (no `0x9945FF10` framing). No
+chain has a receive path for either, and no accountant processes Canton.
+`TransceiverRegistration` (`0x18fc67c2`, 38 bytes) is part of every `SetPeer`. `TransceiverInit` (`0x9c23bd3b`, 70 bytes) is part of
+`RegisterManager` and publishes once. See "Transceiver broadcasts" below.
 
 ## Send (`NttManager.Transfer`)
 
@@ -935,72 +875,25 @@ the peer holds the package id.
 `inputHoldingCids`, `feeAllocation`, `extraArgs`, `expectedManagerAddress`
 and `expectedRecipientManagerAddress`.
 
-## Accountant broadcasts (bundled into `SetPeer` / `RegisterManager`)
+## Transceiver broadcasts (bundled into `SetPeer` / `RegisterManager`)
 
-`TransceiverRegistration` and `TransceiverInit` publish as a bundled effect of
-the choices that change the state each payload attests to.
-
-- `SetPeer` (`controller admin, payer`, consuming) publishes
-  `TransceiverRegistration` at nonce 0. The prefix is `0x18fc67c2`. The payload
-  has 38 bytes: `prefix(4) ‖ peerChain(2) ‖ peerAddress(32)`. It publishes
-  each time `SetPeer` runs: for the first peer of a chain and for each
-  replacement.
-  - `payer` is an explicit parameter. The direct admin path calls it with
-    `payer = admin`. `SetPeerByVaa` (below) calls it with `payer = executor`.
-    Thus the relayer funds the fee of the governance path, not `gg`.
-  - `payer` must co-control. Daml authorization does not carry the controllers
-    of a choice past a nested exercise on the same contract. Without `payer`,
-    the nested `PublishMessage` (`controller owner, payer`) loses the
-    authority of the caller when a wrapper choice like `SetPeerByVaa` calls
-    `SetPeer`.
-  - `SetPeer` exercises the transceiver `Emitter` of the deployment in the
-    same transaction as the peer-table update. It returns the resulting
-    `WormholeMessage` with the new manager cid.
-- `RegisterManager` publishes `TransceiverInit` exactly once, at registration.
-  It uses nonce 0 and `admin` pays. The prefix is `0x9c23bd3b`. The payload has
-  70 bytes: `prefix(4) ‖ managerAddress(32) ‖ mode(1) ‖ tokenAddress(32) ‖
-decimals(1)`. It holds the manager address of the deployment, the mode
-  (`0` = lock/unlock, `1` = burn/mint), the token address and the decimals.
-
-To announce a registration again, exercise `SetPeer` with the same peer values
-(see the divergence note below). Registration runs once for each deployment.
-Thus the init broadcast of `RegisterManager` has no replay path. An accountant
-that needs a signed VAA again fetches it again from the guardian API. It does
-not ask the chain to emit it again. Neither publish checks `paused`: a pause
-blocks value movement, not administration. Neither publish touches the
-`LockedLedger`, the factory or any holding.
-
-**Divergence from EVM.** The EVM transceiver peer is immutable once set
-(`PeerAlreadySet`). This keeps the bookkeeping of the accountant simple. The
-Canton peer stays replaceable: `SetPeer` always accepts a new value for
-`peers[chainId]` and always broadcasts again. This divergence changes the
-accounting:
-
-- The peer entries of the accountant are write-once for each
-  `(emitter, peer chain)`. `ntt-global-accountant/src/contract.rs` rejects a
-  second registration with `"peer entry for this chain already exists"`.
-- Each transfer observation reads `TRANSCEIVER_PEER`. A cross-registration
-  check bails with `"peers are not cross-registered"` if the two sides
-  disagree.
-- After a peer rotation from W to X, the accountant keeps W forever. Inbound
-  transfers from the new peer X fail with `MissingHubRegistration`, because
-  the accountant never recorded X. Outbound transfers to X still resolve
-  against the stale W entry, and cross-check against it.
-- The accounting of the corridor for that chain is then wrong for good. No
-  on-chain repair path exists, because `transceiverEmitterId` is immutable.
-
-This does not argue for write-once peers on Canton. Write-once peers would
-disable `SetPeerByVaa`, whose purpose is peer edits by the quorum. Local
-routing correctness matters more than the bookkeeping of the accountant. A
-peer rotation is a **deployment-level event**, as it is on EVM. On EVM, the
-answer is to deploy a new transceiver. The Canton equivalent is a new
-deployment (new manager, new emitter), because the emitter identity never
-changes in place. `TestNtt:testSetPeerReplacementBroadcastsAgain` pins the
-local-routing half. The accountant-side consequence is operational and no test
-covers it.
-
-The accountant processes `TransceiverInit` only from lock/unlock (hub)
-managers. The peer registrations of the hub register the burn/mint spokes.
+The manager publishes two messages through the transceiver `Emitter` of the
+deployment. `SetPeer` (`controller admin, payer`, consuming) publishes
+`TransceiverRegistration` at nonce 0 each time it runs, for the first peer of a
+chain and for each replacement. The payload has 38 bytes:
+`prefix(4)=0x18fc67c2 ‖ peerChain(2) ‖ peerAddress(32)`. `payer` pays the fee:
+`admin` on the direct path, `executor` on `SetPeerByVaa`. Thus the relayer
+funds the governance path. `payer` must co-control, because Daml authorization
+does not carry the controllers of a wrapper choice into the nested
+`PublishMessage`. `SetPeer` returns the `WormholeMessage` with the new manager
+cid. `RegisterManager` publishes `TransceiverInit` one time, at nonce 0, and
+`admin` pays. The payload has 70 bytes: `prefix(4)=0x9c23bd3b ‖
+managerAddress(32) ‖ mode(1) ‖ tokenAddress(32) ‖ decimals(1)`. Mode `0` is
+lock/unlock and mode `1` is burn/mint. Neither publish checks `paused`, and
+neither touches the `LockedLedger`, the factory or a holding. The Canton peer
+stays replaceable, unlike the write-once EVM peer
+(`TestNtt:testSetPeerReplacementBroadcastsAgain`). No accountant processes
+Canton: the global accountant and the NTT accountant exclude Canton.
 
 **Token address.** A CIP-0056 `InstrumentId` (`admin : Party, id : Text`) has no
 native 32-byte form. Thus `TransceiverInit.tokenAddress` is
@@ -1120,9 +1013,9 @@ recipient party as it existed when the sender hashed it. A recipient who needs
 a different party (lost key, custodial migration) needs a new send.
 
 `testPartyAddressForVector` pins the encoding: `vector-recipient::1220deadbeef`
-gives `4c3feac3d35c3b4bcd02a9b3faa309c8ed0b33163e2161908f691980319f7947`. The
-live harness in `testing/go/` covers the matching-recipient path. A static
-fixture cannot name a freshly allocated Party.
+gives `4c3feac3d35c3b4bcd02a9b3faa309c8ed0b33163e2161908f691980319f7947`.
+`TestRedTeam:testRedTeamHarnessReleasesAndMints` covers the matching-recipient
+path with a VAA that the script signs for an allocated party.
 
 ## Token integration and custody
 
@@ -1452,7 +1345,7 @@ Config choices consume the manager itself (`SetPeer`, `SetFactory` and the rare
   `Emitter` and returns the successor cid to its caller with the published
   message.
   - `SetPeer` bundles its registration broadcast through the same emitter (see
-    "Accountant broadcasts"). Thus a peer edit contends with `Transfer`
+    "Transceiver broadcasts"). Thus a peer edit contends with `Transfer`
     traffic on the identical contract.
   - The one-shot init broadcast of `RegisterManager` contends in the same way,
     but only once, at registration. `RegisterManager` forwards the returned cid
@@ -1490,16 +1383,6 @@ edit.
   consolidation and the custody hand-off against an issuer `CoinFactory` with
   `TransferPreapproval`. A LocalNet run of the `nttCustody` hand-off on Canton
   Coin is open.
-- Drive the VAA-gated governance actions (`AcceptAdminTransferByVaa`,
-  `RegisterManagerByVaa`, `SetFactoryByVaa`) from the playground CLI (`vaagen`,
-  `ntt-playground` deploy and accept commands). This is playground-only
-  tooling.
-- A LocalNet integration test that drives `RegisterManagerByVaa` and
-  `SetFactoryByVaa` end to end against freshly allocated Party ids
-  (`canton/testing/go`). The registration binding contains Party text.
-  Thus only that test can reach the happy path and the non-canonical-factory
-  template-pin. Daml Script cannot (see
-  `TestNtt:testRegisterManagerByVaaBindingMismatch`).
 - Inbound rate limits (EVM NTT parity): a governance-set cap on the inbound
   release and mint rate. It would bound the damage from a compromised peer
   beyond the `LockedLedger` cap. Isolation does not need it. It is open.

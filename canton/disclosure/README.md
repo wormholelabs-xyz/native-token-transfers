@@ -400,8 +400,7 @@ the probes, it is outside the inbound cap of 64 requests. The other methods
 still get 405. The registry POST routes do not have CORS headers.
 
 The edge proxy must let `OPTIONS` through to these routes. It must not add a
-second `Access-Control-Allow-Origin` header. `CLOUDFLARE.md` shows the WAF
-rules.
+second `Access-Control-Allow-Origin` header.
 
 ## Cache
 
@@ -431,8 +430,6 @@ the 65, but it holds its upstream slot of the 8 until it returns.
 The service keeps a read by contract ID that finds no contract for 1 s or
 less. These entries use 128 of the 512 entries or fewer. When 128 are in
 use, the service does not keep the next one.
-
-The contract index in [Open items](#open-items) removes this cost.
 
 The service does not keep the answers of the core disclosure service. It
 keeps the participant read of each core contract by contract ID, as for the
@@ -471,9 +468,9 @@ The service reads each template as one role only:
 The registry API reads `NttManager`, `CoinFactory`, `Coin` and
 `TransferPreapproval` as `gg` only. `gg` is a stakeholder of each of these templates.
 
-The two parties must be different. `gg` signs `ReplayRootRegistry` (core
-0.9.0 and later), so the service serves the `register` flow with the `gg` reader. The
-`gg` parameter of `register` must be the `--guardian-governance-party` value.
+The two parties must be different. `gg` signs `ReplayRootRegistry`, so the
+service serves the `register` flow with the `gg` reader. The `gg` parameter
+of `register` must be the `--guardian-governance-party` value.
 
 The `reserveCustodian` of a deployment owns its lock/unlock reserve. It is
 the admin, or `nttCustody` when the admin is `gg`. The service cannot see
@@ -1080,7 +1077,8 @@ registry choice needs.
 
 Put an edge proxy in front of the service. The edge proxy ends TLS, applies
 a rate limit for each client, and applies a WAF. You choose the edge.
-`CLOUDFLARE.md` gives one example setup.
+`canton/disclosure/CLOUDFLARE.md` on the branch `canton/ops-runbooks` gives one
+example setup, with the WAF rules.
 
 Set `--behind-edge-proxy` only when the service listens on an address that
 is not loopback. A tunnel agent on the gateway host, such as `cloudflared`,
@@ -1177,101 +1175,10 @@ change or stop the responses of the gateway. The ledger user has no
 
 ## Security: authority and the vetting process
 
-This section applies to the token registries that NTT and the core bridge
-call. It explains which party authority the registry code gets.
-
-### Registry code runs with the authority of the sender
-
-The CIP-0056 token standard sets these controllers:
-
-- `TransferFactory_Transfer` has the controller `transfer.sender`.
-- `Allocation_ExecuteTransfer` has the controllers executor, sender, and
-  receiver.
-
-A choice body runs with the authority of its controllers and of the
-contract signatories. Thus a registry transfer runs with the authority of the
-sender. When `gg` or `nttCustody` is
-the sender or the receiver of a registry choice, the registry code runs with
-the authority of that party.
-
-### `nttCustody` owns the lock/unlock reserves
-
-`gg` never owns a lock/unlock reserve. In this section, `Manager.daml` is
-`canton/ntt/daml/Wormhole/Ntt/Manager.daml`. `reserveCustodianFor`
-(`Manager.daml:352`) gives the reserve owner. It is `nttCustody` when `gg`
-is the admin. It is the admin in all other cases. The `NttManager`
-precondition (`Manager.daml:489-494`) rejects `gg` as `reserveCustodian`.
-
-These custody transfers send with `sender = reserveCustodian`:
-
-- The pot merge in `Transfer` (`Manager.daml:930`).
-- `Release` (`Manager.daml:1042`).
-- `ConsolidateCustody` (`Manager.daml:1094`).
-- `TransferAdmin` (`Manager.daml:659`).
-
-A lock in `Transfer` sends from the user to `reserveCustodian`
-(`Manager.daml:911-912`).
-
-A registry that the guardians vetted thus runs with the authority of
-`nttCustody`. It can move each holding of `nttCustody`. This includes the
-reserves of other quorum-held deployments. The same registry cannot do these
-things:
-
-- Publish a message from an NTT transceiver `Emitter`. Its owner is `gg`.
-- Mint a `gg`-administered instrument through the canonical `CoinFactory`.
-  `BurnMintFactory_BurnMint` needs `gg` as the factory admin
-  (`Manager.daml:961-962`).
-- Change a manager. `SetPeer` (`Manager.daml:503`), `SetPaused`
-  (`Manager.daml:557`), `SetFactory` (`Manager.daml:578`), and
-  `TransferAdmin` (`Manager.daml:621`) need the admin, which is `gg`.
-
-Thus the quorum-held lock/unlock reserves are one risk pool. Accept quorum
-custody only for a registry that you examined.
-
-### Burn/mint uses the canonical `CoinFactory`
-
-A burn/mint deployment uses the canonical `CoinFactory` of the
-`token-cip0056` package. `requireCanonicalFactory` (`Manager.daml:164-173`)
-checks this. Its admin must be `gg`. The check uses the package name, not the package ID. Thus it
-accepts a `CoinFactory` of each vetted `token-cip0056` version. An interface
-choice runs the code of the vetted version that the submitter prefers.
-
-Thus, on each participant that hosts `gg`, the vetting of a new
-`token-cip0056` version gives mint authority to that code. Vet a new version
-only after a review of its `CoinFactory` and `Coin` code.
-
-### The core fee path runs fee registry code as `feeCustody`
-
-`chargeFee` in `Wormhole.Core.Fees` executes the payer allocation with
-`Allocation_ExecuteTransfer`. The receiver is the fee recipient. The fee
-recipient is the `feeCustody` party, not `gg`. In production, the fee instrument is Canton
-Coin (Amulet). Thus the Amulet registry code runs with the authority of
-`feeCustody` and of the payer.
-
-### Package vetting is a participant decision
-
-Each participant vets packages for itself. The participant operator vets a
-package with the participant admin API. A DAR upload vets its packages by
-default. The `gg` governance ceremony does not control package vetting.
-
-A transaction runs only on packages that each informee participant vetted.
-Each guardian participant hosts `gg`. Thus each guardian operator
-controls which code runs with the authority of `gg`. All guardians together
-are the gate.
-
-Each guardian operator must do these steps:
-
-1. Disable automatic vetting for each registry package that `gg` or
-   `nttCustody` uses.
-2. Vet a new version of such a package only after a review of its code.
-3. Find out if the Splice validator automation vets new Amulet packages
-   automatically. Check this on your validator.
-4. Vet no package whose code runs with `gg` authority and can create a
-   `GuardianGovernanceReplayNode` or exercise
-   `ClaimGuardianGovernanceReplayRoot` or
-   `VerifyAndConsumeGuardianGovernanceVAA`. Such code can open a second trie
-   in the namespace of a live deployment. The core reserves the replay
-   namespace prefixes `ntt:` and `ntt-governance:` for `gg` tries.
+[`../README.md`](../README.md) describes the authority of registry code, the
+`nttCustody` reserves, the canonical `CoinFactory`, the core fee path and
+package vetting. See its sections "Custody party", "Package vetting" and
+"Token integration and custody".
 
 ### The gateway user must not act as a quorum party
 

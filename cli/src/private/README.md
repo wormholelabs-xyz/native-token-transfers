@@ -38,7 +38,7 @@ It has no deployments. Put the deployments and the participant settings in a loc
 | `decimals`                         | Integer from 0 to 18; at most 10 for Canton (a Daml `Decimal`).       |
 | `chainIds`                         | Integers from 1 to 65535, all different.                              |
 
-The loader rejects an unknown field. Thus a schema 1 file fails.
+The loader rejects an unknown field.
 A Canton leg without `guardianGovernance` also fails: the SDK checks that this party signed the
 `NttManager`.
 
@@ -184,9 +184,9 @@ disclosure service names it, and the SDK checks each flow before a submit (the a
 Anyone can register a lock/unlock deployment, and `guardianGovernance` signs every one. The pinned
 `reserveCustodian` must also sign the manager, thus the tokens of a send can only go into custody of
 that party. A send also passes the registry manager address as the `Transfer` argument
-`expectedManagerAddress` (`ntt` 0.7.0 and later). The ledger rejects the send when the named
+`expectedManagerAddress`. The ledger rejects the send when the named
 `NttManager` has another manager address. The send also passes the registry manager of the
-destination leg as `expectedRecipientManagerAddress` (`ntt` 0.8.0 and later). The SDK and the ledger
+destination leg as `expectedRecipientManagerAddress`. The SDK and the ledger
 reject the send when the Canton peer for the destination chain has another manager address. A redeem has no such argument. `Release` and `Mint` pay only
 the recipient that the VAA names, and a different manager rejects the VAA.
 
@@ -276,5 +276,3 @@ Limits:
 - When the ledger reports that a disclosed contract is no longer active, the CLI waits 5.5 s (past the
   disclosure service cache), reads the flow again and resubmits under the same command id. It makes
   three attempts in all, for a send and for a redeem.
-- The command ids are the same as before the CLI used the SDK. A retry with an older CLI version has
-  the same command id.
