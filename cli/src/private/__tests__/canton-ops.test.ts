@@ -422,10 +422,13 @@ describe("cantonSend", () => {
       FLOW_SERVICE_URL,
       FLOW_SERVICE_URL,
     ]);
-    for (const flow of flows)
-      expect(Object.fromEntries(flow.url.searchParams)).toEqual({
-        manager: SETUP.burning.managerAddress,
-      });
+    // The selection uses only the NttManager role, so it asks for no preapproval list.
+    expect(
+      flows.map((flow) => Object.fromEntries(flow.url.searchParams))
+    ).toEqual([
+      { manager: SETUP.burning.managerAddress, "omit-preapproval": "true" },
+      { manager: SETUP.burning.managerAddress },
+    ]);
   });
 
   test("locking: the custodian's TransferPreapproval goes into extraArgs (the CoinFactory lock needs it)", async () => {
