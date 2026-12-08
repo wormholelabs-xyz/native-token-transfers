@@ -52,21 +52,21 @@ These paths are in scope:
 
 These paths are out of scope:
 
-| Path                                                                                       | Reason                                                                                            |
-| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `canton/ts/__tests__/fixtures`, `canton/ci/fixtures`                                       | Recorded test data.                                                                               |
-| `canton/ts/__tests__/integration`                                                          | The opt-in recorder of `canton/ts/__tests__/fixtures/sandbox.ts`. CI does not run it.             |
-| Root `package.json` overrides, `solana/package.json` `bn.js`, and their `bun.lock` changes | Security pins of transitive dependencies (commit `0c672164`). They are not related to Canton.     |
+| Path                                                                                       | Reason                                                                                        |
+| ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `canton/ts/__tests__/fixtures`, `canton/ci/fixtures`                                       | Recorded test data.                                                                           |
+| `canton/ts/__tests__/integration`                                                          | The opt-in recorder of `canton/ts/__tests__/fixtures/sandbox.ts`. CI does not run it.         |
+| Root `package.json` overrides, `solana/package.json` `bn.js`, and their `bun.lock` changes | Security pins of transitive dependencies (commit `0c672164`). They are not related to Canton. |
 
 ### Reviewed in another repository
 
 These artifacts are in the audit scope of their source repository. A CI check
 binds each artifact to its source commit.
 
-| Artifact | Source | CI check |
-| -------- | ------ | -------- |
-| `canton/dars/token-cip0056-0.3.0.dar` | `wormholelabs-xyz/CantonExamples`, tag `token-cip0056-v0.3.0` (commit `4a3a8440b968b617faef4a5cb14c356caaf8f935`), `tokens/cip0056` | `.github/workflows/canton.yml`, step `token-cip0056 DAR provenance`: builds the source and compares the main package id with the vendored DAR. |
-| `vendor/*.tgz`, `vendor/sdk-base-6.1.6-canton.patch` (the Canton SDK) | `wormholelabs-xyz/wormhole-sdk-ts`, branch `upstream-main` (commit `24056f583789740bfd35b63bf08afc836394de86`), review PR #13 | `.github/workflows/vendor-provenance.yml`: builds each tarball from the source and compares the tar content hash. |
+| Artifact                                                              | Source                                                                                                                              | CI check                                                                                                                                                                                 |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `canton/dars/token-cip0056-0.3.0.dar`                                 | `wormholelabs-xyz/CantonExamples`, tag `token-cip0056-v0.3.0` (commit `4a3a8440b968b617faef4a5cb14c356caaf8f935`), `tokens/cip0056` | `.github/workflows/canton.yml`, step `token-cip0056 DAR provenance`: builds the source and compares the main package id with the vendored DAR.                                           |
+| `vendor/*.tgz`, `vendor/sdk-base-6.1.6-canton.patch` (the Canton SDK) | `wormholelabs-xyz/wormhole-sdk-ts`, branch `upstream-main` (commit `24056f583789740bfd35b63bf08afc836394de86`), review PR #13       | `.github/workflows/vendor-provenance.yml` builds `sdk-canton` and `sdk-canton-core` from that commit, and `sdk-base` from tag `6.1.6` plus the patch. It compares each tar content hash. |
 
 ## Build & test
 

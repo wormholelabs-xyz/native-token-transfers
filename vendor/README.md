@@ -13,19 +13,19 @@ The `minimumReleaseAgeExcludes` entry for `sdk-base` in `bunfig.toml` has no eff
 
 ### Provenance
 
-| Item                   | Value                                                                                       |
-| ---------------------- | ------------------------------------------------------------------------------------------- |
-| Source repository      | `wormhole-foundation/wormhole-sdk-ts`                                                       |
-| Source tag             | `6.1.6` (commit `2a8ea439ef7c928aa0d0d139ec008c1a11909b2a`)                                 |
-| Canton patch           | `vendor/sdk-base-6.1.6-canton.patch` (7 files in `core/base/src/constants/`, 11 added lines) |
+| Item                   | Value                                                                                                           |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Source repository      | `wormhole-foundation/wormhole-sdk-ts`                                                                           |
+| Source tag             | `6.1.6` (commit `2a8ea439ef7c928aa0d0d139ec008c1a11909b2a`)                                                     |
+| Canton patch           | `vendor/sdk-base-6.1.6-canton.patch` (7 files in `core/base/src/constants/`, 11 added lines)                    |
 | Patch origin           | `git diff 2a8ea439 24056f58 -- core/base/src/constants` in `wormholelabs-xyz/wormhole-sdk-ts` (`upstream-main`) |
-| Source commit          | `24056f583789740bfd35b63bf08afc836394de86` (`upstream-main`)                                 |
-| Patch sha256           | `5a3b2571cf7fb5946b510609e809125afffb16c8fca49a8499da96ff5dc9b1e1`                          |
-| Packed version         | `6.1.6`                                                                                     |
-| Committed file         | tarball sha256: `1bfb87bf27231741ac87bce9401a22051998d502bf6cccb82b465095cde03a7f`          |
-| Content after `gunzip` | tar sha256: `9d3017db540a64885b9d59a1343e7c6adf9e3e9e8902f328e14e1a63928eef8e`              |
-| SHA-512 (base64)       | `Ho+7DCtbMnFbKkURy4zL3mrb04uCzSCkgiQ/VAbR6Wr4SWwT0dLLHBcGnIQLX9Dw97I6gJy59kQZT/xl/d1FfA==`  |
-| Build tools            | Node.js 24.22.1, npm 11.19.1                                                                |
+| Source commit          | `24056f583789740bfd35b63bf08afc836394de86` (`upstream-main`)                                                    |
+| Patch sha256           | `5a3b2571cf7fb5946b510609e809125afffb16c8fca49a8499da96ff5dc9b1e1`                                              |
+| Packed version         | `6.1.6`                                                                                                         |
+| Committed file         | tarball sha256: `1bfb87bf27231741ac87bce9401a22051998d502bf6cccb82b465095cde03a7f`                              |
+| Content after `gunzip` | tar sha256: `9d3017db540a64885b9d59a1343e7c6adf9e3e9e8902f328e14e1a63928eef8e`                                  |
+| SHA-512 (base64)       | `Ho+7DCtbMnFbKkURy4zL3mrb04uCzSCkgiQ/VAbR6Wr4SWwT0dLLHBcGnIQLX9Dw97I6gJy59kQZT/xl/d1FfA==`                      |
+| Build tools            | Node.js 24.22.1, npm 11.19.1                                                                                    |
 
 The tarball and the registry package `sdk-base@6.1.6` have the same 193 file paths.
 The executable difference is 9 Canton lines in `chains.js`, `decimals.js`, `finality.js` and `platforms.js`.
@@ -77,16 +77,16 @@ The root `package.json` has an `overrides` entry and a `devDependencies` entry f
 
 ### Provenance
 
-| Item                   | `sdk-canton`                                                                                    | `sdk-canton-core`                                                                          |
-| ---------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Item                   | `sdk-canton`                                                                                     | `sdk-canton-core`                                                                          |
+| ---------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
 | Source repository      | `wormholelabs-xyz/wormhole-sdk-ts`, branch `upstream-main` (based on tag `6.1.6`, review PR #13) | The same                                                                                   |
 | Source commit          | `24056f583789740bfd35b63bf08afc836394de86` (`5f595000` and a README)                             | The same                                                                                   |
-| Source directory       | `platforms/canton`                                                                              | `platforms/canton/protocols/core`                                                          |
-| Packed version         | `6.1.6`                                                                                         | `6.1.6`                                                                                    |
-| Committed file         | tarball sha256: `b96e1095b815ca0259cb1eb2617a994ab94a4e9cdec55bfc515b04e46bcd5d7d`              | tarball sha256: `9a45e4ad47f5787b2274d8cf2eb4a8300dc77eb70d219c5bc308e46cd31c5343`         |
-| Content after `gunzip` | tar sha256: `3d1d66bba8416c15cb4fdec03612016aab9a7690bc23deccf04c1d551165f646`                  | tar sha256: `5ff97fc01dd59915d5321ebdaa36daca1f58c66f2ec43e9677a9be1fd783d8a9`             |
-| SHA-512 (base64)       | `lPozO7RHxhxw/WrFIrfjwXMoIHiV+PF4eg4fRVAIT8UDH18TLEsE5it5cuVXzAbaBloJXiPSilgcCSFyhbxsEw==`      | `FLNWLty8ZRqcR8zjx+SNZXRFwYMuAm9HGgbtCphC+xUbMrVU7cmlgv+sGhJvdpUkbeKLqi/RzijPj1gMhNOUnQ==` |
-| Build tools            | Node.js 24.22.1, npm 11.19.1                                                                    | The same                                                                                   |
+| Source directory       | `platforms/canton`                                                                               | `platforms/canton/protocols/core`                                                          |
+| Packed version         | `6.1.6`                                                                                          | `6.1.6`                                                                                    |
+| Committed file         | tarball sha256: `b96e1095b815ca0259cb1eb2617a994ab94a4e9cdec55bfc515b04e46bcd5d7d`               | tarball sha256: `9a45e4ad47f5787b2274d8cf2eb4a8300dc77eb70d219c5bc308e46cd31c5343`         |
+| Content after `gunzip` | tar sha256: `3d1d66bba8416c15cb4fdec03612016aab9a7690bc23deccf04c1d551165f646`                   | tar sha256: `5ff97fc01dd59915d5321ebdaa36daca1f58c66f2ec43e9677a9be1fd783d8a9`             |
+| SHA-512 (base64)       | `lPozO7RHxhxw/WrFIrfjwXMoIHiV+PF4eg4fRVAIT8UDH18TLEsE5it5cuVXzAbaBloJXiPSilgcCSFyhbxsEw==`       | `FLNWLty8ZRqcR8zjx+SNZXRFwYMuAm9HGgbtCphC+xUbMrVU7cmlgv+sGhJvdpUkbeKLqi/RzijPj1gMhNOUnQ==` |
+| Build tools            | Node.js 24.22.1, npm 11.19.1                                                                     | The same                                                                                   |
 
 Each package has no `install`, `preinstall`, `postinstall` or `prepare` script.
 The `Vendor provenance` workflow builds the two tarballs again from the source commit.
