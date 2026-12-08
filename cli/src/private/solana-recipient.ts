@@ -55,6 +55,7 @@ const TOKEN_2022_ACCOUNT_TYPE_TOKEN_ACCOUNT = 2;
 
 export type SolanaRecipientAccountKind =
   | { kind: "SystemOwnedAccount" }
+  | { kind: "SystemOwnedOffCurveAddress" }
   | { kind: "MissingOnCurveAddress" }
   | { kind: "TokenMultisig"; tokenProgram: Hex32 }
   | { kind: "OtherProgramOwnedAccount"; ownerProgram: Hex32 }
@@ -107,8 +108,11 @@ export function classifySolanaRecipientAccount(
       : { kind: "MissingOffCurveAddress" };
   if (account.executable)
     return { kind: "ExecutableAccount", ownerProgram: account.ownerProgram };
+  // Lamports sent to an off-curve address (an ATA not yet created) make it system-owned.
   if (account.ownerProgram === SOLANA_SYSTEM_PROGRAM_ID)
-    return { kind: "SystemOwnedAccount" };
+    return addressState.addressIsOnCurve
+      ? { kind: "SystemOwnedAccount" }
+      : { kind: "SystemOwnedOffCurveAddress" };
   if (isTokenProgram(account.ownerProgram))
     return classifyTokenProgramAccount(
       account.ownerProgram,
@@ -207,6 +211,11 @@ function checkSolanaRecipientAccountKindIsWalletAuthority(
       throw notWalletError(
         recipientDescription,
         "it has no account and is off the ed25519 curve, so no key signs for it (for example an associated token account not yet created)"
+      );
+    case "SystemOwnedOffCurveAddress":
+      throw notWalletError(
+        recipientDescription,
+        "it is off the ed25519 curve, so no key signs for it; it holds only lamports (for example an associated token account not yet created that received SOL)"
       );
   }
 }

@@ -56,11 +56,12 @@ function accountData(byteLength: number, token2022AccountType?: number) {
 function ownedAccount(
   ownerProgram: Hex32,
   data: Uint8Array,
-  executable = false
+  executable = false,
+  addressIsOnCurve = false
 ): SolanaRecipientAddressState {
   return {
     account: { ownerProgram, executable, accountData: data },
-    addressIsOnCurve: false,
+    addressIsOnCurve,
   };
 }
 
@@ -168,9 +169,15 @@ const ADDRESS_STATE_CASES: AddressStateCase[] = [
   ],
   [
     "system-owned wallet",
-    ownedAccount(SOLANA_SYSTEM_PROGRAM_ID, accountData(0)),
+    ownedAccount(SOLANA_SYSTEM_PROGRAM_ID, accountData(0), false, true),
     "SystemOwnedAccount",
     ACCEPTED,
+  ],
+  [
+    "system-owned off-curve address (an ATA prefunded with lamports, not yet created)",
+    ownedAccount(SOLANA_SYSTEM_PROGRAM_ID, accountData(0)),
+    "SystemOwnedOffCurveAddress",
+    REFUSED,
   ],
   [
     "missing on-curve address",
