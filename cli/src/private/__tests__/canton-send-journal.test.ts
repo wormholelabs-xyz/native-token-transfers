@@ -13,6 +13,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 
@@ -657,27 +658,81 @@ console.log(journal.recordPending(parseCantonSendCommandId(${JSON.stringify(comm
 });
 
 describe("processNamespaceMarkerOf", () => {
+  const PID_NAMESPACE = "pid:[4026531836]";
+  const BOOT_ID = "0b9e1c2a-1111-4222-8333-944455556666";
+  const BOOT_SESSION_ID = "0B7A0C1C-2055-47A5-AA6C-ADF3B92F49D0";
+  const FIRST_PROCESS = "11111111-1111-4111-8111-111111111111";
+  const SECOND_PROCESS = "22222222-2222-4222-8222-222222222222";
+
   test.each([
     [
-      "macOS: no hostname, which can change with the network",
-      { platform: "darwin" as const },
-      "darwin",
-    ],
-    [
-      "Linux: pid namespace and boot id",
+      "Linux with the pid namespace and the boot id",
       {
         platform: "linux" as const,
-        pidNamespaceLink: "pid:[4026531836]",
-        bootId: "0b9e1c2a-1111-4222-8333-944455556666",
+        pidNamespaceLink: PID_NAMESPACE,
+        bootId: BOOT_ID,
       },
-      "linux|pid:[4026531836]|0b9e1c2a-1111-4222-8333-944455556666",
+      `linux|${PID_NAMESPACE}|${BOOT_ID}`,
     ],
     [
-      "Linux without /proc: the platform only",
-      { platform: "linux" as const },
-      "linux",
+      "macOS with the boot session id",
+      { platform: "darwin" as const, bootSessionId: BOOT_SESSION_ID },
+      `darwin|${BOOT_SESSION_ID}`,
     ],
-  ])("%s", (_caseName, sources, expected) => {
-    expect(processNamespaceMarkerOf(sources)).toBe(expected);
-  });
+  ])(
+    "%s: stable for every process of the boot",
+    (_caseName, sources, expected) => {
+      expect(
+        processNamespaceMarkerOf({ ...sources, processUniqueId: FIRST_PROCESS })
+      ).toBe(expected);
+      expect(
+        processNamespaceMarkerOf({
+          ...sources,
+          processUniqueId: SECOND_PROCESS,
+        })
+      ).toBe(expected);
+    }
+  );
+
+  test.each([
+    [
+      "Linux without the boot id",
+      { platform: "linux" as const, pidNamespaceLink: PID_NAMESPACE },
+    ],
+    [
+      "Linux without the pid namespace",
+      { platform: "linux" as const, bootId: BOOT_ID },
+    ],
+    ["Linux with /proc unreadable", { platform: "linux" as const }],
+    ["macOS with sysctl failing", { platform: "darwin" as const }],
+    ["another platform", { platform: "win32" as const }],
+  ])(
+    "%s: unique to the process, so no other process matches it",
+    (_caseName, sources) => {
+      const first = processNamespaceMarkerOf({
+        ...sources,
+        processUniqueId: FIRST_PROCESS,
+      });
+      const second = processNamespaceMarkerOf({
+        ...sources,
+        processUniqueId: SECOND_PROCESS,
+      });
+      expect(first).toBe(`${sources.platform}|incomplete|${FIRST_PROCESS}`);
+      expect(second).not.toBe(first);
+    }
+  );
+
+  test.skipIf(process.platform !== "darwin")(
+    "this process on macOS: the marker is the boot session id from sysctl",
+    () => {
+      const bootSessionId = execFileSync(
+        "sysctl",
+        ["-n", "kern.bootsessionuuid"],
+        { encoding: "utf8" }
+      ).trim();
+      expect(entryLockFileText(1).split("\n")[1]).toBe(
+        `darwin|${bootSessionId}`
+      );
+    }
+  );
 });
