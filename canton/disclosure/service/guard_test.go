@@ -675,3 +675,30 @@ func TestCachingACSContractByIDKeys(t *testing.T) {
 	}
 	assert.Equal(t, int64(3), inner.byIDCalls.Load(), "a repeat read is served from memory; readers and id are both in the key")
 }
+
+// TestNamedPreapprovalReadSkipsTheCache: each read of a client-named contract reaches the
+// participant, so the answer time does not show whether the readers see the contract. A read of a
+// contract id from a contract payload keeps the cache.
+func TestNamedPreapprovalReadSkipsTheCache(t *testing.T) {
+	for _, namedContract := range []string{testContractID("visible-coin"), testContractID("unknown")} {
+		upstream := &countingACS{}
+		srv := newServer(&options{readerParties: testReaderParties(), maxContractsPerTemplate: 10}, newCachingACS(upstream, 5*time.Second), nil)
+		named := preapprovalContractID{preapprovalContractIDValue: contractID(namedContract)}
+		instrumentID := daInstrumentId{Admin: "admin" + testPartyFingerprintSuffix, Id: "instrument"}
+		for range 2 {
+			_, found, err := srv.fetchNamedPreapproval(context.Background(), tailDepositPreapproval, named, testRecipient, instrumentID, roleDepositPreapproval)
+			require.NoError(t, err)
+			require.False(t, found)
+		}
+		assert.Equal(t, int64(2), upstream.byIDCalls.Load(), namedContract)
+	}
+
+	upstream := &countingACS{}
+	srv := newServer(&options{readerParties: testReaderParties(), maxContractsPerTemplate: 10}, newCachingACS(upstream, 5*time.Second), nil)
+	for range 2 {
+		_, found, err := srv.acs.ActiveContractByID(context.Background(), srv.readersFor(tailCoinFactory), contractID(testContractID("committed-factory")))
+		require.NoError(t, err)
+		require.True(t, found)
+	}
+	assert.Equal(t, int64(1), upstream.byIDCalls.Load())
+}

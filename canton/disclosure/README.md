@@ -410,6 +410,11 @@ The service keeps each upstream answer for `--cache-ttl`. This includes a
 failed read. Thus a template above a bound costs one upstream read in each
 cache window. A local `service busy` result is not kept.
 
+The read of a contract ID in `preapproval` does not use the cache. Each
+such request reads the participant. A cached answer is faster, so it would
+tell if the reader parties see the contract. The upstream cap of 8 also
+applies to this read.
+
 The cache key holds the parameter values of the request: `manager`,
 `digest`, `recipient`, and `gg`. This has a cost:
 

@@ -187,6 +187,14 @@ type cachingACS struct {
 	inflight map[string]*inflightCall // at most maxInflightFetches
 }
 
+// uncachedACSOf is the ACS under a cachingACS, else acs itself.
+func uncachedACSOf(acs acsClient) acsClient {
+	if cache, isCache := acs.(*cachingACS); isCache {
+		return cache.inner
+	}
+	return acs
+}
+
 func newCachingACS(inner acsClient, ttl time.Duration) *cachingACS {
 	return &cachingACS{
 		inner:        inner,
