@@ -1,9 +1,10 @@
 // Local journal of Canton sends: one JSON file per command id, written before the submit. A retry reads
 // its entry to pin the first submission's input holdings and to start the completions check.
 // Do not share the journal directory across process-id namespaces (for example a devcontainer that
-// mounts ~/.ntt-cli): a live writer there reads as exited (ESRCH). Locks carry a namespace marker and
-// are never stolen across markers; temporary files of the other namespace can be removed, which
-// fails that writer's create before its submit.
+// mounts ~/.ntt-cli) or across machines: a live writer there reads as exited (ESRCH). Locks carry a
+// namespace marker and are never stolen across markers; temporary files of the other namespace can
+// be removed, which fails that writer's create before its submit.
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -253,29 +254,45 @@ function isProcessRunning(processId: number): boolean {
   }
 }
 
+const PID_NAMESPACE_LINK_PATTERN = /^pid:\[[0-9]{1,20}\]$/;
+const BOOT_ID_PATTERN =
+  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const SYSCTL_TIMEOUT_MS = 2_000;
+
 /**
- * The namespace in which a process id can be checked: the platform, and on Linux the pid namespace
- * link and the boot id where readable. No hostname: it can change with the network (macOS) and
- * strand a crashed run's own lock.
+ * The namespace in which a process id can be checked. Linux: the pid namespace link and the boot
+ * id. macOS: the boot session id. No hostname: it can change with the network. When a part is
+ * unreadable the marker is unique to the process (processUniqueId), so no other process steals its
+ * locks; a crashed run's lock then needs manual removal.
  */
 export function processNamespaceMarkerOf(sources: {
   platform: NodeJS.Platform;
   pidNamespaceLink?: string;
   bootId?: string;
+  bootSessionId?: string;
+  processUniqueId: string;
 }): string {
-  const parts: string[] = [sources.platform];
-  if (sources.pidNamespaceLink !== undefined)
-    parts.push(sources.pidNamespaceLink);
-  if (sources.bootId !== undefined) parts.push(sources.bootId);
-  return parts
-    .join("|")
-    .replace(/[^\x21-\x7e]/g, "_")
-    .slice(0, 512);
+  const { platform } = sources;
+  if (
+    platform === "linux" &&
+    sources.pidNamespaceLink !== undefined &&
+    PID_NAMESPACE_LINK_PATTERN.test(sources.pidNamespaceLink) &&
+    sources.bootId !== undefined &&
+    BOOT_ID_PATTERN.test(sources.bootId)
+  )
+    return `linux|${sources.pidNamespaceLink}|${sources.bootId}`;
+  if (
+    platform === "darwin" &&
+    sources.bootSessionId !== undefined &&
+    BOOT_ID_PATTERN.test(sources.bootSessionId)
+  )
+    return `darwin|${sources.bootSessionId}`;
+  return `${platform}|incomplete|${sources.processUniqueId}`;
 }
 
 function readOptionalText(read: () => string): string | undefined {
   try {
-    return read();
+    return read().trim();
   } catch {
     return undefined;
   }
@@ -283,12 +300,28 @@ function readOptionalText(read: () => string): string | undefined {
 
 const OWN_PROCESS_NAMESPACE_MARKER = processNamespaceMarkerOf({
   platform: process.platform,
-  pidNamespaceLink: readOptionalText(() =>
-    fs.readlinkSync("/proc/self/ns/pid")
-  ),
-  bootId: readOptionalText(() =>
-    fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim()
-  ),
+  ...(process.platform === "linux"
+    ? {
+        pidNamespaceLink: readOptionalText(() =>
+          fs.readlinkSync("/proc/self/ns/pid")
+        ),
+        bootId: readOptionalText(() =>
+          fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8")
+        ),
+      }
+    : {}),
+  ...(process.platform === "darwin"
+    ? {
+        bootSessionId: readOptionalText(() =>
+          execFileSync("sysctl", ["-n", "kern.bootsessionuuid"], {
+            encoding: "utf8",
+            timeout: SYSCTL_TIMEOUT_MS,
+            stdio: ["ignore", "pipe", "ignore"],
+          })
+        ),
+      }
+    : {}),
+  processUniqueId: randomUUID(),
 });
 
 /** The text of a lock or steal guard owner file */

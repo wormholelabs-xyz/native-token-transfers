@@ -251,9 +251,17 @@ Limits:
 - A dry run with `--transfer-nonce` reads the journal entry and the completions. It writes nothing.
 - Do not share `~/.ntt-cli/canton-send-journal` across process-id namespaces, for example with a
   devcontainer that mounts `~/.ntt-cli`. A running writer in the other namespace looks like an exited
-  writer. A lock holds the platform name. On Linux, it also holds the pid namespace and the boot id. On macOS, it holds only the platform name, because the host name can change with the network. The CLI never
-  removes a lock of another namespace. It can remove a temporary file of the other namespace. Then the
-  send of that namespace stops before its submit.
+  writer. A journal shared between machines is not supported either.
+- A lock holds a namespace marker. On Linux, the marker is the pid namespace and the boot id. On
+  macOS, the marker is the boot session id from `sysctl -n kern.bootsessionuuid`. The marker has no
+  host name, because the host name can change with the network.
+- The CLI never removes a lock of another marker. Thus a shared journal fails closed: a lock of the
+  other machine or namespace stays until you remove it.
+- When the CLI cannot read a part of the marker, the marker is unique to the process. No other
+  process removes its locks. After a crash of that process, remove its lock file by hand when no
+  `ntt` send runs.
+- The CLI can remove a temporary file of another namespace. Then the send of that namespace stops
+  before its submit.
 - The journal keeps at most 1024 files, temporary files included. When it is full, the CLI removes
   the oldest committed and rejected entries. When only pending entries remain, the send stops.
   Remove a pending entry only after the ledger shows a completion of its command id.
