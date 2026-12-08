@@ -258,6 +258,7 @@ const PID_NAMESPACE_LINK_PATTERN = /^pid:\[[0-9]{1,20}\]$/;
 const BOOT_ID_PATTERN =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 const SYSCTL_TIMEOUT_MS = 2_000;
+const INCOMPLETE_MARKER_PART = "|incomplete|";
 
 /**
  * The namespace in which a process id can be checked. Linux: the pid namespace link and the boot
@@ -287,7 +288,7 @@ export function processNamespaceMarkerOf(sources: {
     BOOT_ID_PATTERN.test(sources.bootSessionId)
   )
     return `darwin|${sources.bootSessionId}`;
-  return `${platform}|incomplete|${sources.processUniqueId}`;
+  return `${platform}${INCOMPLETE_MARKER_PART}${sources.processUniqueId}`;
 }
 
 function readOptionalText(read: () => string): string | undefined {
@@ -298,44 +299,62 @@ function readOptionalText(read: () => string): string | undefined {
   }
 }
 
-const OWN_PROCESS_NAMESPACE_MARKER = processNamespaceMarkerOf({
-  platform: process.platform,
-  ...(process.platform === "linux"
-    ? {
-        pidNamespaceLink: readOptionalText(() =>
-          fs.readlinkSync("/proc/self/ns/pid")
-        ),
-        bootId: readOptionalText(() =>
-          fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8")
-        ),
-      }
-    : {}),
-  ...(process.platform === "darwin"
-    ? {
-        bootSessionId: readOptionalText(() =>
-          execFileSync("sysctl", ["-n", "kern.bootsessionuuid"], {
-            encoding: "utf8",
-            timeout: SYSCTL_TIMEOUT_MS,
-            stdio: ["ignore", "pipe", "ignore"],
-          })
-        ),
-      }
-    : {}),
-  processUniqueId: randomUUID(),
-});
+const MACOS_SYSCTL_PATH = "/usr/sbin/sysctl";
 
-/** Stubs for the failing-test commit */
-export function ownProcessNamespaceMarkerIsComplete(): boolean {
-  return !OWN_PROCESS_NAMESPACE_MARKER.includes("|incomplete|");
+function computeOwnProcessNamespaceMarker(): string {
+  return processNamespaceMarkerOf({
+    platform: process.platform,
+    ...(process.platform === "linux"
+      ? {
+          pidNamespaceLink: readOptionalText(() =>
+            fs.readlinkSync("/proc/self/ns/pid")
+          ),
+          bootId: readOptionalText(() =>
+            fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8")
+          ),
+        }
+      : {}),
+    ...(process.platform === "darwin"
+      ? {
+          bootSessionId: readOptionalText(() =>
+            execFileSync(MACOS_SYSCTL_PATH, ["-n", "kern.bootsessionuuid"], {
+              encoding: "utf8",
+              timeout: SYSCTL_TIMEOUT_MS,
+              stdio: ["ignore", "pipe", "ignore"],
+            })
+          ),
+        }
+      : {}),
+    processUniqueId: randomUUID(),
+  });
 }
+
+let ownProcessNamespaceMarkerCache: string | undefined;
+let ownProcessNamespaceMarkerComputationCount = 0;
+
+/** This process's marker, computed on first use and cached; a command without a lock skips sysctl */
+function ownProcessNamespaceMarker(): string {
+  if (ownProcessNamespaceMarkerCache === undefined) {
+    ownProcessNamespaceMarkerComputationCount++;
+    ownProcessNamespaceMarkerCache = computeOwnProcessNamespaceMarker();
+  }
+  return ownProcessNamespaceMarkerCache;
+}
+
+/** False when a part of this process's marker was unreadable: no other process shares it */
+export function ownProcessNamespaceMarkerIsComplete(): boolean {
+  return !ownProcessNamespaceMarker().includes(INCOMPLETE_MARKER_PART);
+}
+
+/** How many times this process computed its marker: 0 before the first lock, then 1 */
 export function ownProcessNamespaceMarkerComputations(): number {
-  return 1;
+  return ownProcessNamespaceMarkerComputationCount;
 }
 
 /** The text of a lock or steal guard owner file */
 export function entryLockFileText(
   processId: number,
-  namespaceMarker: string = OWN_PROCESS_NAMESPACE_MARKER
+  namespaceMarker: string = ownProcessNamespaceMarker()
 ): string {
   return `${processId}\n${namespaceMarker}`;
 }
@@ -361,7 +380,7 @@ function readLockHolder(lockPath: string): LockHolder | undefined {
 }
 
 function isOwnNamespace(holder: LockHolder): boolean {
-  return holder.namespaceMarker === OWN_PROCESS_NAMESPACE_MARKER;
+  return holder.namespaceMarker === ownProcessNamespaceMarker();
 }
 
 /** Test seams of the entry lock and the eviction */
