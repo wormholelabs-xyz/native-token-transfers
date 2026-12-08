@@ -112,6 +112,10 @@ Version 0.12.0 changes these values:
   bytes) can create a `GuardianGovernanceReplayNode`. Only the built `ntt`
   package (by package id and DALF bytes) can exercise
   `VerifyAndConsumeGuardianGovernanceVAA` or `ClaimGuardianGovernanceReplayRoot`.
+- The script also pins the core package. `--core-dar` is the vendored
+  `wormhole-core` DAR. The core package in each DAR must have its package id
+  and DALF bytes. A `wormhole-core-*` package that is not the pinned package
+  fails the check.
 
 ### Version 0.11.0 is not upgrade-compatible
 

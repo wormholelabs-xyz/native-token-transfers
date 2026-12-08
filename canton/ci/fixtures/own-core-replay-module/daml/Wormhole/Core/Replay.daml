@@ -1,0 +1,16 @@
+-- Guard fixture: a replay node module with the core module name, in a package
+-- with another name.
+module Wormhole.Core.Replay where
+
+import qualified "wormhole-core" Wormhole.Core.Bytes as CoreBytes
+
+template GuardianGovernanceReplayNode with
+    guardianGovernance : Party
+  where
+    signatory guardianGovernance
+
+    choice ConsumeGuardianGovernanceDigest : ContractId GuardianGovernanceReplayNode
+      with
+        digest : CoreBytes.VaaDigest
+      controller guardianGovernance
+      do create this

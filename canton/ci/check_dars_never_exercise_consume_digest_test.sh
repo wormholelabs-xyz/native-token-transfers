@@ -145,6 +145,7 @@ readonly altered_ntt_dar="$fixture_dir/ntt-with-altered-main-dalf.dar"
 readonly altered_genesis_dar="$fixture_dir/wormhole-genesis-with-altered-main-dalf.dar"
 readonly altered_core_dar="$fixture_dir/wormhole-core-with-altered-main-dalf.dar"
 readonly fake_core_dar="$fixture_dir/fake-core-replay-node.dar"
+readonly own_core_module_dar="$fixture_dir/own-core-replay-module.dar"
 readonly empty_dar="$fixture_dir/empty.dar"
 readonly corrupt_dar="$fixture_dir/corrupt.dar"
 build_dar_with_consume_digest_dependency "$dependency_dar" yes
@@ -166,6 +167,7 @@ build_dar_with_altered_main_dalf "$ntt_dar" "$altered_ntt_dar"
 build_dar_with_altered_main_dalf "$genesis_dar" "$altered_genesis_dar"
 build_dar_with_altered_main_dalf "$core_dar" "$altered_core_dar"
 build_fixture_dar fake-core-replay-node wormhole-core-x "$fake_core_dar"
+build_fixture_dar own-core-replay-module own-core-replay-module "$own_core_module_dar"
 : >"$empty_dar"
 head -c 65536 "$ntt_dar" >"$corrupt_dar"
 
@@ -207,6 +209,8 @@ expect_exit "DALF with the allowed wormhole-genesis package id and other bytes" 
 expect_exit_with_arguments "DALF with the core package id and other bytes" 2 \
   --core-dar "$altered_core_dar" --allowed-ntt-dar "$ntt_dar" --allowed-genesis-dar "$genesis_dar" "$ntt_dar"
 expect_exit "package named wormhole-core-x with the consume seed choice" 2 "$fake_core_dar"
+# Harmless: an exercise binds to the template's package id, and only a package named wormhole-core can upgrade the core templates.
+expect_exit "package with another name exercises its own Wormhole.Core.Replay module" 0 "$own_core_module_dar"
 expect_exit "empty DAR" 2 "$empty_dar"
 expect_exit "corrupt DAR" 2 "$corrupt_dar"
 expect_exit "no DAR to check" 2
