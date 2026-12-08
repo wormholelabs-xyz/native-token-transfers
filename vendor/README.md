@@ -100,5 +100,5 @@ Do these steps in a temporary directory outside this repository.
 6. Test each package: `npm test -w platforms/canton` and `npm test -w platforms/canton/protocols/core`.
 7. For each package, copy `package.json` and `dist` from its source directory to an empty directory.
 8. In each copied `package.json`, replace each `"1.20.0"` with `"6.1.6"`. This sets the package version and the versions of the SDK dependencies.
-9. Run `npm pack` in each directory.
+9. Run `npm pack --ignore-scripts` in each directory.
 10. Compare the sha256 of each tarball with the table.
