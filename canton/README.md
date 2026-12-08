@@ -1405,7 +1405,10 @@ it attaches to the immutable instrument identity, not to a mutable token field
 The burn/mint namespace also binds to the instrument identity:
 `nttBurnMintNamespaceFor` hashes the instrument admin and id only. The core
 records each `(gg, namespace)` claim one time in the `gg` claimed-roots tree.
-This tree is a claimed-instruments set that the core splits into bounded nodes.
+The tree records each claim of `gg`: lock/unlock, burn/mint and governance
+namespaces. The core splits it into bounded nodes. A burn/mint namespace has
+one value for each instrument, so the tree records each burn/mint instrument
+one time.
 Thus a second burn/mint registration of one instrument fails, with a new VAA,
 without a VAA, or on a second root
 (`Test.TestBurnMintInstrumentHasOneManager`).

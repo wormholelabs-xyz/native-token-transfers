@@ -2671,10 +2671,16 @@ setupFixedManager gg admin config csId =
 setupFixedManagerOn
   : Party -> Party -> NttTokenConfig -> Int -> ContractId CoreState
   -> Script (ContractId NttManager, NttFactory, Optional (ContractId LockedLedger))
-setupFixedManagerOn gg admin config chainId csId = do
-  let instrumentId = bridgedInstrument gg
-      -- Per-admin fixture namespace, so fixed managers of one instrument coexist in a test.
-      namespace = nttLockUnlockNamespaceFor instrumentId admin 999
+setupFixedManagerOn gg admin config chainId csId =
+  setupFixedManagerOfInstrument gg admin config chainId (bridgedInstrument gg) csId
+
+-- | 'setupFixedManagerOn' for @instrumentId@. Fixed burn/mint managers of one instrument share
+-- the namespace registration produces, so each needs its own instrument.
+setupFixedManagerOfInstrument
+  : Party -> Party -> NttTokenConfig -> Int -> InstrumentId -> ContractId CoreState
+  -> Script (ContractId NttManager, NttFactory, Optional (ContractId LockedLedger))
+setupFixedManagerOfInstrument gg admin config chainId instrumentId csId = do
+  let namespace = nttDeploymentNamespaceFor config instrumentId admin 999
   factory <- case config of
     BurnMint -> do
       fc <- submit gg do createCmd MockBurnMintFactory with admin = gg, instrument = instrumentId
@@ -4042,7 +4048,8 @@ testVaaPathsRejectRogueCoreState = do
   recipient <- allocateParty "RogueCoreStateRecipient"
   setPeerFixture <- setPeerByVaaFixture gg csId
   registerFixture <- registerByVaaFixture gg admin csId
-  (rotateManagerCid, _, _) <- setupFixedManager gg admin BurnMint csId
+  (rotateManagerCid, _, _) <- setupFixedManagerOfInstrument gg admin BurnMint cantonChainId
+    (InstrumentId with admin = gg, id = "RogueCoreStateRotateInstrument") csId
   Some rotateManager <- queryContractId gg rotateManagerCid
   realFactoryCid <- nttCoinFactorySetup gg
   let realFactory = BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory realFactoryCid)

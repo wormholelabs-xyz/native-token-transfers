@@ -5,7 +5,7 @@
 module Test.TestBurnMintInstrumentHasOneManager where
 
 import Daml.Script hiding (AnyContractId)
-import DA.Assert ((===))
+import DA.Assert ((===), (=/=))
 import DA.Foldable (forA_)
 import DA.Text qualified as T
 
@@ -15,12 +15,13 @@ import Splice.Api.Token.TransferInstructionV1 (TransferFactory)
 import Token.CIP0056.CoinFactory (CoinFactory (..))
 import Wormhole.Core.Fees (emptyExtraArgs)
 import Wormhole.Core.VAA (parseVAA)
+import Wormhole.Ntt.Bytes (NttGovernanceRootIdentity)
 import Wormhole.Ntt.Governance
 import Wormhole.Ntt.Manager
 import Wormhole.Ntt.Payload (NttGovernanceAction (..), RegistrationInitialAdmin (..))
 import Test.TestCore (registrationFeeAllocationsOf)
 import Test.TestNtt
-  ( burnMintInstrumentOf, cantonChainId, claimedRootsNodeForRegistration, coreRegistries, nttGovernanceNodeCovering
+  ( burnMintInstrumentOf, bytes32FromTail, cantonChainId, claimedRootsNodeForRegistration, coreRegistries, nttGovernanceNodeCovering
   , testNttGovernanceRootIdentity )
 import Test.TestRedTeam
 
@@ -164,22 +165,36 @@ testSecondBurnMintRegistrationOfOneInstrumentFails = do
   mintAttempt env peeredManagerCid (inboundCallBy env relayer recipient) mintVaa >>= expectAccepted "mint by the first manager"
   coinBalance env.gg recipient peeredManager.instrumentId >>= (=== 0.5)
 
--- | A second 'NttGovernance' root of the same gg, at another @nextId@, cannot
--- register a second manager for an instrument the first root registered.
-testBurnMintRegistrationUnderASecondRootFails : Script ()
-testBurnMintRegistrationUnderASecondRootFails = do
-  env <- redTeamSetupWithPartyHintPrefix "SecondRootBm"
-  admin <- allocateParty "SecondRootBmAdmin"
+-- | A second 'NttGovernance' root of the same gg, with @secondRootIdentity@ at
+-- another @nextId@, cannot register a second manager for an instrument the
+-- first root registered. A new nonce on the second root commits.
+checkSecondRootCannotRegisterTheInstrumentAgain : Text -> NttGovernanceRootIdentity -> Script ()
+checkSecondRootCannotRegisterTheInstrumentAgain partyHintPrefix secondRootIdentity = do
+  env <- redTeamSetupWithPartyHintPrefix partyHintPrefix
+  admin <- allocateParty (partyHintPrefix <> "Admin")
   firstRootCid <- liveGovernanceRoot env
   secondRootCid <- submit (actAs env.gg <> actAs env.nttCustody) do
     createCmd NttGovernance with
-      guardianGovernance = env.gg, nttCustody = env.nttCustody, nextId = 100, rootIdentity = testNttGovernanceRootIdentity
+      guardianGovernance = env.gg, nttCustody = env.nttCustody, nextId = 100, rootIdentity = secondRootIdentity
   registerBurnMintAttempt env firstRootCid admin 0 RegistrationWithoutVaa
     >>= checkRegistrationOutcome "first root" RegistrationCommits
   registerBurnMintAttempt env secondRootCid admin 0 RegistrationWithoutVaa
     >>= checkRegistrationOutcome "second root, same admin and nonce" (RegistrationFailsWith "digest already consumed")
+  registerBurnMintAttempt env secondRootCid admin 1 RegistrationWithoutVaa
+    >>= checkRegistrationOutcome "second root, new nonce" RegistrationCommits
   managers <- managersOfInstrument env (burnMintInstrumentOf env.gg admin 0)
   map (\manager -> manager.managerId) managers === [0]
+
+testBurnMintRegistrationUnderASecondRootFails : Script ()
+testBurnMintRegistrationUnderASecondRootFails =
+  checkSecondRootCannotRegisterTheInstrumentAgain "SecondRootBm" testNttGovernanceRootIdentity
+
+-- | The claim depends on the instrument only, not on the root identity.
+testBurnMintRegistrationUnderASecondRootOfAnotherIdentityFails : Script ()
+testBurnMintRegistrationUnderASecondRootOfAnotherIdentityFails = do
+  let otherRootIdentity = bytes32FromTail "22"
+  otherRootIdentity =/= testNttGovernanceRootIdentity
+  checkSecondRootCannotRegisterTheInstrumentAgain "OtherIdentityBm" otherRootIdentity
 
 -- | Lock/unlock managers of one instrument each get their own namespace. A
 -- burn/mint registration commits after a lock/unlock registration of its
