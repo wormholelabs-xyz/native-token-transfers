@@ -74,16 +74,16 @@ The root `package.json` has an `overrides` entry and a `devDependencies` entry f
 
 ### Provenance
 
-| Item                   | `sdk-canton`                                                                                                       | `sdk-canton-core`                                                                          |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
-| Source repository      | `wormholelabs-xyz/wormhole-sdk-ts`, branch `d2/sdk-core-0150` (PR #10, base `upstream-main`, based on tag `6.1.6`) | The same                                                                                   |
-| Source commit          | `51cb62f81ee1a399c0398dea9829b78280c731cb` (head of PR #10)                                                        | The same                                                                                   |
-| Source directory       | `platforms/canton`                                                                                                 | `platforms/canton/protocols/core`                                                          |
-| Packed version         | `6.1.6`                                                                                                            | `6.1.6`                                                                                    |
-| Committed file         | tarball sha256: `b02447a34daa13a9839228e593f38ef24799d5c1798389bd765e28133abffbea`                                 | tarball sha256: `9a45e4ad47f5787b2274d8cf2eb4a8300dc77eb70d219c5bc308e46cd31c5343`         |
-| Content after `gunzip` | tar sha256: `bed4c5f75711b9571927ed36bfa23b82af3035ee3b621d23794de86992d751d8`                                     | tar sha256: `5ff97fc01dd59915d5321ebdaa36daca1f58c66f2ec43e9677a9be1fd783d8a9`             |
-| SHA-512 (base64)       | `LZUMioNtMkUQDGK5c90Vr8QJ2zIZae1V9hP4in7JMv4/sQOj5rCxj5ki6CclhgAcxWlXR1QtGV29ic+4V4viHg==`                         | `FLNWLty8ZRqcR8zjx+SNZXRFwYMuAm9HGgbtCphC+xUbMrVU7cmlgv+sGhJvdpUkbeKLqi/RzijPj1gMhNOUnQ==` |
-| Build tools            | Node.js 24.22.1, npm 11.19.1                                                                                       | The same                                                                                   |
+| Item                   | `sdk-canton`                                                                                    | `sdk-canton-core`                                                                          |
+| ---------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Source repository      | `wormholelabs-xyz/wormhole-sdk-ts`, branch `upstream-main` (after PR #11, based on tag `6.1.6`) | The same                                                                                   |
+| Source commit          | `5f595000cdba978ff569035e7c7d4b5937c0e8b2` (merge of PR #11)                                    | The same                                                                                   |
+| Source directory       | `platforms/canton`                                                                              | `platforms/canton/protocols/core`                                                          |
+| Packed version         | `6.1.6`                                                                                         | `6.1.6`                                                                                    |
+| Committed file         | tarball sha256: `b96e1095b815ca0259cb1eb2617a994ab94a4e9cdec55bfc515b04e46bcd5d7d`              | tarball sha256: `9a45e4ad47f5787b2274d8cf2eb4a8300dc77eb70d219c5bc308e46cd31c5343`         |
+| Content after `gunzip` | tar sha256: `3d1d66bba8416c15cb4fdec03612016aab9a7690bc23deccf04c1d551165f646`                  | tar sha256: `5ff97fc01dd59915d5321ebdaa36daca1f58c66f2ec43e9677a9be1fd783d8a9`             |
+| SHA-512 (base64)       | `lPozO7RHxhxw/WrFIrfjwXMoIHiV+PF4eg4fRVAIT8UDH18TLEsE5it5cuVXzAbaBloJXiPSilgcCSFyhbxsEw==`      | `FLNWLty8ZRqcR8zjx+SNZXRFwYMuAm9HGgbtCphC+xUbMrVU7cmlgv+sGhJvdpUkbeKLqi/RzijPj1gMhNOUnQ==` |
+| Build tools            | Node.js 24.22.1, npm 11.19.1                                                                    | The same                                                                                   |
 
 Each package has no `install`, `preinstall`, `postinstall` or `prepare` script.
 The `Vendor provenance` workflow checks their sha256 against this table. It does not rebuild these two tarballs.
