@@ -1,0 +1,223 @@
+-- | A burn/mint instrument has exactly one 'NttManager' (F-35). A second
+-- registration of the instrument fails on the gg claimed-roots claim, by VAA,
+-- without a VAA, and under a second 'NttGovernance' root. One instrument can
+-- have any number of lock/unlock managers beside its burn/mint manager.
+module Test.TestBurnMintInstrumentHasOneManager where
+
+import Daml.Script hiding (AnyContractId)
+import DA.Assert ((===), (=/=))
+import DA.Foldable (forA_)
+import DA.Text qualified as T
+
+import Splice.Api.Token.BurnMintV1 (BurnMintFactory)
+import Splice.Api.Token.HoldingV1 (InstrumentId (..))
+import Splice.Api.Token.TransferInstructionV1 (TransferFactory)
+import Token.CIP0056.CoinFactory (CoinFactory (..))
+import Wormhole.Core.Fees (emptyExtraArgs)
+import Wormhole.Core.VAA (parseVAA)
+import Wormhole.Ntt.Bytes (NttGovernanceRootIdentity)
+import Wormhole.Ntt.Governance
+import Wormhole.Ntt.Manager
+import Wormhole.Ntt.Payload (NttGovernanceAction (..), RegistrationInitialAdmin (..))
+import Test.TestCore (registrationFeeAllocationsOf)
+import Test.TestNtt
+  ( burnMintInstrumentOf, bytes32FromTail, cantonChainId, claimedRootsNodeForRegistration, coreRegistries, nttGovernanceNodeCovering
+  , testNttGovernanceRootIdentity )
+import Test.TestRedTeam
+
+data RegistrationPath
+  = RegistrationByVaaWithSequence Int
+  | RegistrationWithoutVaa
+  deriving (Eq, Show)
+
+data ExpectedRegistrationOutcome
+  = RegistrationCommits
+  | RegistrationFailsWith Text
+  deriving (Eq, Show)
+
+data BurnMintRegistrationRow = BurnMintRegistrationRow with
+    rowName          : Text
+    registeringAdmin : Party
+    instrumentNonce  : Int
+    registrationPath : RegistrationPath
+    expectedOutcome  : ExpectedRegistrationOutcome
+
+-- | A canonical burn/mint factory: a fresh gg 'CoinFactory'.
+canonicalBurnMintFactory : RedTeamEnv -> Script NttFactory
+canonicalBurnMintFactory env = do
+  coinFactoryCid <- submit env.gg do createCmd CoinFactory with admin = env.gg
+  pure (BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory coinFactoryCid))
+
+issuerTransferFactory : RedTeamEnv -> NttFactory
+issuerTransferFactory env = TransferFactoryCid (toInterfaceContractId @TransferFactory env.issuerFactoryCid)
+
+-- | A burn/mint registration of @(admin, instrumentNonce)@ on @governanceCid@, by VAA or co-signed by gg.
+registerBurnMintAttempt
+  : RedTeamEnv -> ContractId NttGovernance -> Party -> Int -> RegistrationPath
+  -> Script (Either SubmitError (ContractId NttManager))
+registerBurnMintAttempt env governanceCid admin instrumentNonce registrationPath = do
+  (emitterRegistryCid, _, replayRootRegistryCid, _) <- coreRegistries env.gg
+  factory <- canonicalBurnMintFactory env
+  let instrumentId = burnMintInstrumentOf env.gg admin instrumentNonce
+  (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg governanceCid BurnMint instrumentId admin
+  registrationFees <- registrationFeeAllocationsOf env.gg env.coreStateCid admin
+  case registrationPath of
+    RegistrationByVaaWithSequence vaaSequence -> do
+      vaaBytes <- governanceVaa env vaaSequence RegisterBurnMintManager with
+        chain = cantonChainId
+        registrationBinding = nttRegistrationBindingFor testNttGovernanceRootIdentity env.gg admin instrumentNonce
+        tokenDecimals = 8
+        initialAdmin = RegisteringAdminIsInitialAdmin
+      (governanceReplayNodeCid, _) <- nttGovernanceNodeCovering env.gg testNttGovernanceRootIdentity (parseVAA vaaBytes).hash
+      fmap (\(_, managerCid, _, _, _) -> managerCid) <$> trySubmit (withReads env [admin] []) do
+        exerciseCmd governanceCid RegisterManagerByVaa with
+          admin
+          emitterRegistryCid
+          replayRootRegistryCid
+          claimedRootsNodeCid
+          instrumentNonce
+          factory
+          coreStateCid = env.coreStateCid
+          consistencyLevel = 0
+          emitterFeeAllocation = registrationFees.emitterFeeAllocation
+          claimFeeAllocation = registrationFees.claimFeeAllocation
+          feeAllocation = None
+          vaaBytes
+          governanceReplayNodeCid
+          extraArgs = emptyExtraArgs
+    RegistrationWithoutVaa ->
+      fmap (\(_, managerCid, _, _, _) -> managerCid) <$> trySubmit (withReads env [admin, env.gg] []) do
+        exerciseCmd governanceCid RegisterManager with
+          admin
+          chainId = cantonChainId
+          emitterRegistryCid
+          replayRootRegistryCid
+          claimedRootsNodeCid
+          instrumentId
+          instrumentNonce
+          tokenConfig = BurnMint
+          tokenDecimals = 8
+          factory
+          coreStateCid = env.coreStateCid
+          consistencyLevel = 0
+          emitterFeeAllocation = registrationFees.emitterFeeAllocation
+          claimFeeAllocation = registrationFees.claimFeeAllocation
+          feeAllocation = None
+
+-- | A lock/unlock registration of @instrumentId@ by @admin@ alone.
+registerLockUnlockAttempt : RedTeamEnv -> Party -> InstrumentId -> Script (Either SubmitError (ContractId NttManager))
+registerLockUnlockAttempt env admin instrumentId =
+  registerManagerAttempt env admin [] instrumentId LockUnlock (issuerTransferFactory env)
+
+liveGovernanceRoot : RedTeamEnv -> Script (ContractId NttGovernance)
+liveGovernanceRoot env = do
+  [(governanceCid, _)] <- query @NttGovernance env.gg
+  pure governanceCid
+
+checkRegistrationOutcome : Text -> ExpectedRegistrationOutcome -> Either SubmitError (ContractId NttManager) -> Script ()
+checkRegistrationOutcome rowName expectedOutcome registrationResult = case (expectedOutcome, registrationResult) of
+  (RegistrationCommits, Right _) -> pure ()
+  (RegistrationCommits, Left submitError) -> abort (rowName <> ": registration failed: " <> rejectionText submitError)
+  (RegistrationFailsWith _, Right _) -> abort (rowName <> ": registration committed")
+  (RegistrationFailsWith expectedText, Left submitError) ->
+    assertMsg (rowName <> ": expected '" <> expectedText <> "', got: " <> rejectionText submitError)
+      (expectedText `T.isInfixOf` rejectionText submitError)
+
+managersOfInstrument : RedTeamEnv -> InstrumentId -> Script [NttManager]
+managersOfInstrument env instrumentId = do
+  managers <- query @NttManager env.gg
+  pure [ manager | (_, manager) <- managers, manager.instrumentId == instrumentId ]
+
+-- | Each row runs on the live root in order. A second registration of one
+-- @(admin, nonce)@ fails on the claim of its namespace, with a new VAA or with
+-- no VAA. A new nonce is a new instrument and commits. After the rejected
+-- attempts the first manager still mints.
+testSecondBurnMintRegistrationOfOneInstrumentFails : Script ()
+testSecondBurnMintRegistrationOfOneInstrumentFails = do
+  env <- redTeamSetupWithPartyHintPrefix "OneBm"
+  admin <- allocateParty "OneBmAdmin"
+  recipient <- allocateParty "OneBmRecipient"
+  relayer <- allocateParty "OneBmRelayer"
+  let rows =
+        [ BurnMintRegistrationRow "first registration by VAA" admin 0 (RegistrationByVaaWithSequence 1) RegistrationCommits
+        , BurnMintRegistrationRow "new VAA, same admin and nonce" admin 0 (RegistrationByVaaWithSequence 2)
+            (RegistrationFailsWith "digest already consumed")
+        , BurnMintRegistrationRow "RegisterManager without a VAA, same admin and nonce" admin 0 RegistrationWithoutVaa
+            (RegistrationFailsWith "digest already consumed")
+        , BurnMintRegistrationRow "same admin, new nonce by VAA" admin 1 (RegistrationByVaaWithSequence 3) RegistrationCommits
+        , BurnMintRegistrationRow "RegisterManager without a VAA, new nonce" admin 2 RegistrationWithoutVaa RegistrationCommits
+        , BurnMintRegistrationRow "RegisterManager without a VAA, second attempt on the new nonce" admin 2 RegistrationWithoutVaa
+            (RegistrationFailsWith "digest already consumed")
+        ]
+  forA_ rows \row -> do
+    governanceCid <- liveGovernanceRoot env
+    registerBurnMintAttempt env governanceCid row.registeringAdmin row.instrumentNonce row.registrationPath
+      >>= checkRegistrationOutcome row.rowName row.expectedOutcome
+  forA_ [0, 1, 2] \instrumentNonce -> do
+    managers <- managersOfInstrument env (burnMintInstrumentOf env.gg admin instrumentNonce)
+    length managers === 1
+
+  [(firstManagerCid, _)] <- filter (\(_, manager) -> manager.instrumentId == burnMintInstrumentOf env.gg admin 0)
+    <$> query @NttManager env.gg
+  peeredManagerCid <- setTestPeer env firstManagerCid
+  peeredManager <- managerOf env peeredManagerCid
+  mintVaa <- signInboundTransfer env.guardianKey (inboundTransferTo peeredManager.managerAddress recipient 1 50000000)
+  mintAttempt env peeredManagerCid (inboundCallBy env relayer recipient) mintVaa >>= expectAccepted "mint by the first manager"
+  coinBalance env.gg recipient peeredManager.instrumentId >>= (=== 0.5)
+
+-- | A second 'NttGovernance' root of the same gg, with @secondRootIdentity@ at
+-- another @nextId@, cannot register a second manager for an instrument the
+-- first root registered. A new nonce on the second root commits.
+checkSecondRootCannotRegisterTheInstrumentAgain : Text -> NttGovernanceRootIdentity -> Script ()
+checkSecondRootCannotRegisterTheInstrumentAgain partyHintPrefix secondRootIdentity = do
+  env <- redTeamSetupWithPartyHintPrefix partyHintPrefix
+  admin <- allocateParty (partyHintPrefix <> "Admin")
+  firstRootCid <- liveGovernanceRoot env
+  secondRootCid <- submit (actAs env.gg <> actAs env.nttCustody) do
+    createCmd NttGovernance with
+      guardianGovernance = env.gg, nttCustody = env.nttCustody, nextId = 100, rootIdentity = secondRootIdentity
+  registerBurnMintAttempt env firstRootCid admin 0 RegistrationWithoutVaa
+    >>= checkRegistrationOutcome "first root" RegistrationCommits
+  registerBurnMintAttempt env secondRootCid admin 0 RegistrationWithoutVaa
+    >>= checkRegistrationOutcome "second root, same admin and nonce" (RegistrationFailsWith "digest already consumed")
+  registerBurnMintAttempt env secondRootCid admin 1 RegistrationWithoutVaa
+    >>= checkRegistrationOutcome "second root, new nonce" RegistrationCommits
+  managers <- managersOfInstrument env (burnMintInstrumentOf env.gg admin 0)
+  map (\manager -> manager.managerId) managers === [0]
+
+testBurnMintRegistrationUnderASecondRootFails : Script ()
+testBurnMintRegistrationUnderASecondRootFails =
+  checkSecondRootCannotRegisterTheInstrumentAgain "SecondRootBm" testNttGovernanceRootIdentity
+
+-- | The claim depends on the instrument only, not on the root identity.
+testBurnMintRegistrationUnderASecondRootOfAnotherIdentityFails : Script ()
+testBurnMintRegistrationUnderASecondRootOfAnotherIdentityFails = do
+  let otherRootIdentity = bytes32FromTail "22"
+  otherRootIdentity =/= testNttGovernanceRootIdentity
+  checkSecondRootCannotRegisterTheInstrumentAgain "OtherIdentityBm" otherRootIdentity
+
+-- | Lock/unlock managers of one instrument each get their own namespace. A
+-- burn/mint registration commits after a lock/unlock registration of its
+-- instrument, and lock/unlock registrations commit after it.
+testLockUnlockAndBurnMintManagersOfOneInstrumentCoexist : Script ()
+testLockUnlockAndBurnMintManagersOfOneInstrumentCoexist = do
+  env <- redTeamSetupWithPartyHintPrefix "Coexist"
+  burnMintAdmin <- allocateParty "CoexistBurnMintAdmin"
+  firstLockAdmin <- allocateParty "CoexistFirstLockAdmin"
+  secondLockAdmin <- allocateParty "CoexistSecondLockAdmin"
+  let instrumentId = burnMintInstrumentOf env.gg burnMintAdmin 0
+  registerLockUnlockAttempt env firstLockAdmin instrumentId
+    >>= checkRegistrationOutcome "lock/unlock before the burn/mint manager" RegistrationCommits
+  liveGovernanceRoot env >>= \governanceCid ->
+    registerBurnMintAttempt env governanceCid burnMintAdmin 0 RegistrationWithoutVaa
+      >>= checkRegistrationOutcome "burn/mint after a lock/unlock manager" RegistrationCommits
+  registerLockUnlockAttempt env secondLockAdmin instrumentId
+    >>= checkRegistrationOutcome "lock/unlock after the burn/mint manager" RegistrationCommits
+  registerLockUnlockAttempt env firstLockAdmin instrumentId
+    >>= checkRegistrationOutcome "second lock/unlock manager of the same admin" RegistrationCommits
+  managers <- managersOfInstrument env instrumentId
+  length managers === 4
+  length (filter (\manager -> manager.tokenConfig == BurnMint) managers) === 1
+  let namespaces = map (\manager -> manager.namespace) managers
+  forA_ namespaces \namespace ->
+    length (filter (== namespace) namespaces) === 1

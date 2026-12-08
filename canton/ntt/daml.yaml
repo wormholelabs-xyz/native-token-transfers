@@ -13,7 +13,7 @@
 # an interface implementer.
 sdk-version: 3.7.3
 name: ntt
-version: 0.12.0
+version: 0.13.0
 source: daml
 # 0.9.x is not upgrade-compatible: it builds against wormhole-core 0.12.6, which
 # is not upgrade-compatible with 0.12.4, and the RegisterManager and
@@ -22,6 +22,7 @@ source: daml
 # 0.10.0 builds against wormhole-core 0.13.0; NttGovernance records registration digests in its governance replay trie.
 # 0.11.0 builds against wormhole-core 0.14.0, replaces AdminTransferProposal with NttManager.pendingAdmin, adds SetPausedByVaa and ProposeAdminTransferByVaa, and takes the outbound rawAmount as a whole-number Decimal.
 # 0.12.0 builds against wormhole-core 0.15.0: the manager and NTT governance tries are GuardianGovernanceReplayNode tries, consumed through VerifyAndConsumeGuardianGovernanceVAA.
+# 0.13.0 derives the burn/mint namespace from the instrument alone, so one instrument has one burn/mint manager (F-35).
 dependencies:
   - daml-prim
   - daml-stdlib

@@ -248,7 +248,7 @@ registerBurnMint gg admin inst factoryCid csId = do
   govDisc <- fromSome <$> queryDisclosure gg govCid
   (emReg, emRegDisc, rrReg, rrRegDisc) <- coreRegistries gg
   csDisc <- fromSome <$> queryDisclosure gg csId
-  (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid inst admin
+  (claimedRootsNodeCid, claimedRootsNodeDisc) <- claimedRootsNodeForRegistration gg govCid M.BurnMint inst admin
   registrationFees <- registrationFeeAllocationsOf gg csId admin
   let register = exerciseCmd govCid RegisterManager with
         admin

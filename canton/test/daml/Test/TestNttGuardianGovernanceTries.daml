@@ -34,16 +34,20 @@ data NttNamespaceCase = NttNamespaceCase with
     expectedIsNttManager    : Bool
     expectedIsNttGovernance : Bool
 
--- | 'nttNamespaceFor' and 'nttGovernanceReplayNamespaceFor' land in the core's closed
+-- | 'nttDeploymentNamespaceFor' and 'nttGovernanceReplayNamespaceFor' land in the core's closed
 -- 'GuardianGovernanceReplayNode' namespace set, under the core's prefixes.
 testNttNamespacesAreGuardianGovernanceOwned : Script ()
 testNttNamespacesAreGuardianGovernanceOwned = do
   instrumentAdmin <- allocateParty "NamespaceInstrumentAdmin"
   admin <- allocateParty "NamespaceAdmin"
-  let managerNamespace = nttNamespaceFor (InstrumentId with admin = instrumentAdmin, id = "USDX") admin 0
+  let instrumentId = InstrumentId with admin = instrumentAdmin, id = "USDX"
+      managerNamespace = nttLockUnlockNamespaceFor instrumentId admin 0
+      burnMintNamespace = nttBurnMintNamespaceFor instrumentId
       governanceNamespace = nttGovernanceReplayNamespaceFor testNttGovernanceRootIdentity
       cases =
         [ NttNamespaceCase "manager namespace" managerNamespace True False
+        , NttNamespaceCase "burn/mint manager namespace" burnMintNamespace True False
+        , NttNamespaceCase "burn/mint manager namespace in upper case" (T.asciiToUpper burnMintNamespace) False False
         , NttNamespaceCase "NTT governance namespace" governanceNamespace False True
         , NttNamespaceCase "manager namespace without its last nibble" (T.take (T.length managerNamespace - 1) managerNamespace) False False
         , NttNamespaceCase "NTT governance namespace with an extra nibble" (governanceNamespace <> "0") False False

@@ -469,7 +469,7 @@ func TestFlowRolesNameTheGuardianGovernanceReplayNodeTemplate(t *testing.T) {
 	registerFixtures := registerFlowFixtures(b.gg, testRegisterNextID, claimedRootsTreeRootJSON(b.gg), nttGovernanceTrieRootJSON(b.gg))
 	registerFixtures[tailCoinFactory] = jsonArray(acsContractJSONWithArg("pkg:"+tailCoinFactory, "canon-factory-cid", "ZmFjdA==", "sync1", coinFactoryArg(b.gg)))
 	registerServer := newFlowTestServer(t, registerFixtures)
-	registerRecorder := requestFlow(t, registerServer, "register", testRegisterClaimQuery()+"&gg="+url.QueryEscape(b.gg)+"&by-vaa=true&vaa-digest="+testRegistrationVAADigestHex)
+	registerRecorder := requestFlow(t, registerServer, "register", testBurnMintRegisterQuery()+"&gg="+url.QueryEscape(b.gg)+"&by-vaa=true&vaa-digest="+testRegistrationVAADigestHex)
 	require.Equal(t, http.StatusOK, registerRecorder.Code, registerRecorder.Body.String())
 	registerRoles := rolesOf(decodeFlowResponse(t, registerRecorder).Disclosures)
 	assert.Contains(t, registerRoles, "covering claimed-roots GuardianGovernanceReplayNode")

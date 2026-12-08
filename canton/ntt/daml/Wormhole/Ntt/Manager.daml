@@ -22,8 +22,9 @@
 -- canonical 'Token.CIP0056.CoinFactory.CoinFactory' ('requireCanonicalFactory');
 -- NTT cannot verify that a foreign factory's burn happened.
 --
--- The deployment identity is a derived @namespace : Text@ ('nttNamespaceFor') from
--- the registering admin, instrument and manager id. It names the manager's
+-- The deployment identity is a derived @namespace : Text@ ('nttDeploymentNamespaceFor'):
+-- from the instrument alone for burn/mint, so one instrument has one burn/mint
+-- manager; from the instrument, registering admin and manager id for lock/unlock. It names the manager's
 -- guardianGovernance replay trie ('VerifyAndConsumeGuardianGovernanceVAA' runs with
 -- @namespace = manager.namespace@) and is fixed. gg is a lifetime signatory of every manager, so
 -- the derived text rides on gg's inherited authority. Manager and transceiver
@@ -328,27 +329,55 @@ nttRegistrationBindingFor : NttGovernanceRootIdentity -> Party -> Party -> Int -
 nttRegistrationBindingFor rootIdentity guardianGovernance admin nonce =
   nttRegistrationBindingFromText rootIdentity (partyToText guardianGovernance) (partyToText admin) nonce
 
--- | Domain-separation tag for the derived replay namespace.
-nttNamespaceTag : Text
-nttNamespaceTag = "wormhole:ntt-namespace:v1"
+-- | Domain-separation tag of a lock/unlock deployment namespace.
+nttLockUnlockNamespaceTag : Text
+nttLockUnlockNamespaceTag = "wormhole:ntt-namespace:v1"
 
--- | Text form of 'nttNamespaceFor', split out for test vectors.
-nttNamespaceFromText : Text -> Text -> Text -> Int -> Text
-nttNamespaceFromText instrumentAdminText instrumentIdText adminText managerId =
-  nttManagerReplayNamespacePrefix <> hexTextOf (keccak256Bytes (utf8Bytes nttNamespaceTag
+-- | Domain-separation tag of a burn/mint deployment namespace. The tags are not
+-- length-prefixed, so neither tag may be a prefix of the other.
+nttBurnMintNamespaceTag : Text
+nttBurnMintNamespaceTag = "wormhole:ntt-burn-mint-namespace:v1"
+
+-- | Text form of 'nttLockUnlockNamespaceFor', split out for test vectors.
+nttLockUnlockNamespaceFromText : Text -> Text -> Text -> Int -> Text
+nttLockUnlockNamespaceFromText instrumentAdminText instrumentIdText adminText managerId =
+  nttManagerReplayNamespacePrefix <> hexTextOf (keccak256Bytes (utf8Bytes nttLockUnlockNamespaceTag
     <> unLenPrefixed (lenPrefixed (utf8Bytes instrumentAdminText))
     <> unLenPrefixed (lenPrefixed (utf8Bytes instrumentIdText))
     <> unLenPrefixed (lenPrefixed (utf8Bytes adminText))
     <> intToBytesN managerId 8))
 
--- | Replay-trie namespace committed at registration: @'nttManagerReplayNamespacePrefix' <>
+-- | Text form of 'nttBurnMintNamespaceFor', split out for test vectors.
+nttBurnMintNamespaceFromText : Text -> Text -> Text
+nttBurnMintNamespaceFromText instrumentAdminText instrumentIdText =
+  nttManagerReplayNamespacePrefix <> hexTextOf (keccak256Bytes (utf8Bytes nttBurnMintNamespaceTag
+    <> unLenPrefixed (lenPrefixed (utf8Bytes instrumentAdminText))
+    <> unLenPrefixed (lenPrefixed (utf8Bytes instrumentIdText))))
+
+-- | Lock/unlock replay-trie namespace: @'nttManagerReplayNamespacePrefix' <>
 -- keccak256(tag ‖ instrument.admin ‖ instrument.id ‖ registering-admin ‖ managerId)@
 -- (68 chars, under the core's 128-char bound). The registering admin binds identity
--- to the creator ('TransferAdmin' never recomputes it); @managerId@ keeps one
--- namespace per deployment when two share instrument and registering admin.
-nttNamespaceFor : InstrumentId -> Party -> Int -> Text
-nttNamespaceFor instrumentId admin managerId =
-  nttNamespaceFromText (partyToText instrumentId.admin) instrumentId.id (partyToText admin) managerId
+-- to the creator ('TransferAdmin' never recomputes it); @managerId@ gives each
+-- lock/unlock deployment of one instrument its own namespace.
+nttLockUnlockNamespaceFor : InstrumentId -> Party -> Int -> Text
+nttLockUnlockNamespaceFor instrumentId admin managerId =
+  nttLockUnlockNamespaceFromText (partyToText instrumentId.admin) instrumentId.id (partyToText admin) managerId
+
+-- | Burn/mint replay-trie namespace: @'nttManagerReplayNamespacePrefix' <>
+-- keccak256(tag ‖ instrument.admin ‖ instrument.id)@ (68 chars). One namespace per
+-- instrument: the core records each (gg, namespace) claim once, so a second
+-- burn/mint registration of the instrument fails at 'ClaimGuardianGovernanceReplayRoot'.
+-- SECURITY: an 'NttManager' is permanent, so the first burn/mint manager of an
+-- instrument is its only one. A new tag version in a later package is the only replacement.
+nttBurnMintNamespaceFor : InstrumentId -> Text
+nttBurnMintNamespaceFor instrumentId =
+  nttBurnMintNamespaceFromText (partyToText instrumentId.admin) instrumentId.id
+
+-- | Replay-trie namespace committed at registration, by token configuration.
+nttDeploymentNamespaceFor : NttTokenConfig -> InstrumentId -> Party -> Int -> Text
+nttDeploymentNamespaceFor tokenConfig instrumentId admin managerId = case tokenConfig of
+  BurnMint -> nttBurnMintNamespaceFor instrumentId
+  LockUnlock -> nttLockUnlockNamespaceFor instrumentId admin managerId
 
 -- | Parties that decide a reserve's owner; named fields prevent swaps.
 data ReserveCustodyParties = ReserveCustodyParties with
@@ -524,7 +553,7 @@ verifyInboundTransfer manager executor coreStateCid replayNodeCid vaaBytes recip
 
 template NttManager
   with
-    namespace            : Text            -- derived replay-trie sub-scope under gg; nttNamespaceFor at registration
+    namespace            : Text            -- derived replay-trie sub-scope under gg; nttDeploymentNamespaceFor at registration
     admin                : Party           -- operational role; transferable
     guardianGovernance   : Party           -- gg: mint authority, transceiver owner, replay consumer, trust anchor
     nttCustody           : Party           -- owns the reserve while gg is admin

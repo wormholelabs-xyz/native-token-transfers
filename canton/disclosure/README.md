@@ -68,15 +68,15 @@ fill the cap.
 - `GET /v1/flows/{flow}` — the disclosure set of one flow. A role labels each
   contract. The parameters of each flow are:
 
-  | Flow           | Parameters                                                                                                                  |
-  | -------------- | --------------------------------------------------------------------------------------------------------------------------- |
-  | `release`      | `manager`, `digest`, `recipient` (optional), `preapproval` (optional, with `recipient`)                                     |
-  | `mint`         | `manager`, `digest`, `recipient`, `preapproval` (optional)                                                                  |
-  | `set-peer`     | `manager`, `digest`                                                                                                         |
-  | `accept-admin` | `manager`, `digest`, `preapproval` (optional)                                                                               |
-  | `transfer`     | `manager`, `preapproval` (optional), `omit-preapproval` (`true` or `false`, optional, not with `preapproval`)               |
-  | `register`     | `admin`, `instrument-admin`, `instrument-id`, `gg` (optional), `by-vaa` (bool, optional), `vaa-digest` (with `by-vaa=true`) |
-  | `consolidate`  | `manager`                                                                                                                   |
+  | Flow           | Parameters                                                                                                                                  |
+  | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `release`      | `manager`, `digest`, `recipient` (optional), `preapproval` (optional, with `recipient`)                                                     |
+  | `mint`         | `manager`, `digest`, `recipient`, `preapproval` (optional)                                                                                  |
+  | `set-peer`     | `manager`, `digest`                                                                                                                         |
+  | `accept-admin` | `manager`, `digest`, `preapproval` (optional)                                                                                               |
+  | `transfer`     | `manager`, `preapproval` (optional), `omit-preapproval` (`true` or `false`, optional, not with `preapproval`)                               |
+  | `register`     | `admin`, `instrument-admin`, `instrument-id`, `token-config`, `gg` (optional), `by-vaa` (bool, optional), `vaa-digest` (with `by-vaa=true`) |
+  | `consolidate`  | `manager`                                                                                                                                   |
 
 `accept-admin` gives 409 when the admin of the manager is `gg`, or when the
 `pendingAdmin` of the manager is not `gg`.
@@ -116,11 +116,11 @@ splits the value at the first `::`, as Canton does. The fingerprint has 64
 lowercase hex characters. The
 service rejects a different value with 400 before it reads the ledger. Give each parameter one time only. The service
 rejects a repeated parameter and a parameter that the flow does not use. The
-query string of `register` is 3897 bytes or less. The query string of
+query string of `register` is 4136 bytes or less. The query string of
 `release`, `mint`, `accept-admin` and `transfer` is 1187 bytes or less. The
 query string of `set-peer`, `consolidate` and `/v1/managers` is 1024 bytes or
-less. The `register` limit holds each parameter
-value at its maximum length with each byte percent-encoded. The parameter
+less. The `register` limit holds the longest valid query: each parameter value
+at its maximum length, with each byte percent-encoded. The parameter
 names count without encoding.
 
 On the Ledger API, the `ntt` and core packages encode each byte value as a
@@ -170,15 +170,18 @@ contracts from that service. See [Core contracts](#core-contracts).
 `admin` is the registering admin. `instrument-admin` and `instrument-id` are
 the `admin` and `id` of the `InstrumentId` that the registration bridges.
 `instrument-id` has 1 to 512 bytes of valid UTF-8. The service sets this
-limit. A `register` request without one of these three parameters gives 400.
+limit. `token-config` is `BurnMint` or `LockUnlock`, the `NttTokenConfig` of
+the registration. A `register` request without one of these four parameters
+gives 400.
 
-With `by-vaa=true`, `instrument-admin` must be `gg`, because
-`RegisterManagerByVaa` sets the `InstrumentId` admin to `gg`. A different
-`instrument-admin` gives 400. `RegisterManagerByVaa` also sets
-`instrumentId.id` from the VAA nonce. The service does not check
-`instrument-id` against the VAA. A burn/mint registration with
-`RegisterManager` must also give `instrument-admin=gg`. The request does not
-have the token configuration, so the service does not check this case.
+With `by-vaa=true`, `token-config` must be `BurnMint` and `instrument-admin`
+must be `gg`, because `RegisterManagerByVaa` registers burn/mint and sets the
+`InstrumentId` admin to `gg`. A different value gives 400.
+`RegisterManagerByVaa` also sets `instrumentId.id` from the VAA nonce. The
+service does not check `instrument-id` against the VAA. With
+`token-config=BurnMint`, `instrument-admin` must be `gg`: the `gg` parameter,
+or the `gg` of the `NttGovernance` root when the request has no `gg`. A
+different `instrument-admin` gives 400.
 
 With `by-vaa=true`, the request needs `vaa-digest`: the 64-hex digest of the
 registration VAA. The service then also serves the node of the governance
@@ -189,7 +192,10 @@ in that node. Without `by-vaa=true`, a `vaa-digest` gives 400.
 The service reads `nextId` from the `NttGovernance` root at the offset of the
 response. A `nextId` that is not an integer from 0 to 2^63-1 gives 500. The
 service calculates the replay namespace that the registration claims, as
-`nttNamespaceFor` does: `nttNamespaceFor instrumentId admin nextId`. Then it
+`nttDeploymentNamespaceFor tokenConfig instrumentId admin nextId` does. A
+burn/mint namespace is `nttBurnMintNamespaceFor instrumentId`: one namespace
+for each instrument. When the instrument already has a burn/mint manager, the
+served node records the claim, and the ledger rejects the registration. Then it
 calculates `claimedRootDigest gg namespace` as the core does. It serves the
 node of the `gg` claimed-roots tree that covers this digest, with the role
 `covering claimed-roots GuardianGovernanceReplayNode`. Give this node as `claimedRootsNodeCid`.

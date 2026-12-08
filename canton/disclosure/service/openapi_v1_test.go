@@ -61,7 +61,7 @@ func TestV1API_EveryOperationConformsToSpec(t *testing.T) {
 		{srv, "/v1/readyz", "/v1/readyz", 200},
 		{srv, "/v1/managers", "/v1/managers", 200},
 		{srv, "/v1/flows/{flow}", releasePath, 200},
-		{srv, "/v1/flows/{flow}", "/v1/flows/register?" + testRegisterClaimQuery() + "&gg=" + b.gg, 200},
+		{srv, "/v1/flows/{flow}", "/v1/flows/register?" + testLockUnlockRegisterQuery() + "&gg=" + b.gg, 200},
 		{srv, "/v1/flows/{flow}", "/v1/flows/release?manager=zz", 400},
 		{srv, "/v1/flows/{flow}", releasePath + "&gg=" + b.gg, 400},
 		{srv, "/v1/flows/{flow}", "/v1/flows/nope", 404},

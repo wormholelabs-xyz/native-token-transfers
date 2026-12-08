@@ -1158,6 +1158,9 @@ func (srv *server) assembleRegister(ctx context.Context, request registerRequest
 	if guardianGovernance != "" && anchorGuardianGovernance != guardianGovernance {
 		panic("disclosure-service: NttGovernance selected for another gg")
 	}
+	if request.tokenConfig.isBurnMint() && request.instrumentAdmin != anchorGuardianGovernance {
+		return nil, newFlowError(http.StatusBadRequest, "instrument-admin must be gg with token-config=%s", tokenConfigBurnMint)
+	}
 	emitterRegistry, err := srv.fetchCoreSingleton(ctx, emitterRegistryLookup(), anchorGuardianGovernance)
 	if err != nil {
 		return nil, err
@@ -1191,7 +1194,8 @@ func (srv *server) assembleRegister(ctx context.Context, request registerRequest
 	}
 
 	// SECURITY: a registration that lands first archives this NttGovernance, so the ledger rejects a submission built from it.
-	claimNamespace := nttNamespace(request.instrumentAdmin, request.instrumentID, request.admin, managerID)
+	// A burn/mint namespace is one per instrument: a second registration of the instrument gets a node that records its claim.
+	claimNamespace := nttDeploymentNamespace(request.tokenConfig, request.instrumentAdmin, request.instrumentID, request.admin, managerID)
 	claimedRootsNode, err := srv.fetchCoveringClaimedRootsNode(ctx, anchorGuardianGovernance, claimNamespace)
 	if err != nil {
 		return nil, err

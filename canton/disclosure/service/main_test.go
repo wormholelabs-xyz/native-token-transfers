@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -1539,10 +1540,12 @@ func TestHandleFlows_Transfer_BurnMint(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // testRegisterNextID is the fixture NttGovernance nextId. testRegisterClaimNamespace is Daml
-// nttNamespaceFromText gg "wormhole-ntt:instrument-1" testRecipient 3.
+// nttLockUnlockNamespaceFromText gg "wormhole-ntt:instrument-1" testRecipient 3.
+// testBurnMintRegisterClaimNamespace is Daml nttBurnMintNamespaceFromText gg "wormhole-ntt:instrument-1".
 const (
-	testRegisterNextID         = "3"
-	testRegisterClaimNamespace = "ntt:25b59dd39b839b423b20c3898dd7d4641e1df2b3503e6108ae4d38114bd4a99a"
+	testRegisterNextID                 = "3"
+	testRegisterClaimNamespace         = "ntt:25b59dd39b839b423b20c3898dd7d4641e1df2b3503e6108ae4d38114bd4a99a"
+	testBurnMintRegisterClaimNamespace = "ntt:decdff282c3d6815eed8de12eef96a072227cca31f2c3a5042701b2cae380d4a"
 )
 
 // testNttGovernanceRootIdentityHex is the root identity of each NttGovernance fixture.
@@ -1605,7 +1608,7 @@ func decodeRegisterClaimResponse(t *testing.T, rr *httptest.ResponseRecorder) re
 func TestHandleFlows_Register_Basic(t *testing.T) {
 	const gg = testGuardianGovernanceParty
 	srv := newFlowTestServer(t, registerFlowFixtures(gg, testRegisterNextID, claimedRootsTreeRootJSON(gg)))
-	rr := requestFlow(t, srv, "register", testRegisterClaimQuery())
+	rr := requestFlow(t, srv, "register", testLockUnlockRegisterQuery())
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	resp := decodeFlowResponse(t, rr)
 	assert.Equal(t,
@@ -1635,7 +1638,7 @@ func TestHandleFlows_Register_ByVaa(t *testing.T) {
 	fixtures := registerFlowFixtures(gg, testRegisterNextID, claimedRootsTreeRootJSON(gg), nttGovernanceTrieRootJSON(gg))
 	fixtures[tailCoinFactory] = jsonArray(acsContractJSONWithArg("pkg:"+tailCoinFactory, "canon-factory-cid", "ZmFjdA==", "sync1", coinFactoryArg(gg)))
 	srv := newFlowTestServer(t, fixtures)
-	rr := requestFlow(t, srv, "register", testRegisterClaimQuery()+"&gg="+gg+"&by-vaa=true&vaa-digest="+testRegistrationVAADigestHex)
+	rr := requestFlow(t, srv, "register", testBurnMintRegisterQuery()+"&gg="+gg+"&by-vaa=true&vaa-digest="+testRegistrationVAADigestHex)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	resp := decodeFlowResponse(t, rr)
 	assert.Equal(t,
@@ -1653,7 +1656,7 @@ func TestHandleFlows_Register_ByVaaWithoutTheGovernanceTrie(t *testing.T) {
 	fixtures := registerFlowFixtures(gg, testRegisterNextID, claimedRootsTreeRootJSON(gg), otherRootTrie)
 	fixtures[tailCoinFactory] = jsonArray(acsContractJSONWithArg("pkg:"+tailCoinFactory, "canon-factory-cid", "ZmFjdA==", "sync1", coinFactoryArg(gg)))
 	srv := newFlowTestServer(t, fixtures)
-	rr := requestFlow(t, srv, "register", testRegisterClaimQuery()+"&gg="+gg+"&by-vaa=true&vaa-digest="+testRegistrationVAADigestHex)
+	rr := requestFlow(t, srv, "register", testBurnMintRegisterQuery()+"&gg="+gg+"&by-vaa=true&vaa-digest="+testRegistrationVAADigestHex)
 	assert.NotEqual(t, http.StatusOK, rr.Code, rr.Body.String())
 }
 
@@ -1670,7 +1673,7 @@ func TestHandleFlows_Register_ClaimedRootsNode(t *testing.T) {
 	}
 	nextIDFour, err := parseNttManagerID("4", "NttGovernance nextId")
 	require.NoError(t, err)
-	namespaceOfNextIDFour := nttNamespace(gg, testRegisterRequest().instrumentID, testRecipient, nextIDFour)
+	namespaceOfNextIDFour := nttLockUnlockNamespace(gg, testLockUnlockRegisterRequest().instrumentID, testRecipient, nextIDFour)
 	require.NotEqual(t, derivedNamespace, namespaceOfNextIDFour)
 	nibbleOfNextIDFour := claimedRootDigest(gg, namespaceOfNextIDFour).claimedRootDigestHexText[:1]
 	anchorRoles := []string{roleNttGovernance, roleEmitterRegistry, roleReplayRootRegistry, roleCoreState}
@@ -1684,7 +1687,7 @@ func TestHandleFlows_Register_ClaimedRootsNode(t *testing.T) {
 	}{
 		{
 			name:                 "root of the tree, gg given",
-			query:                testRegisterClaimQuery() + "&gg=" + gg,
+			query:                testLockUnlockRegisterQuery() + "&gg=" + gg,
 			fixtures:             registerFlowFixtures(gg, testRegisterNextID, claimedRootsTreeRootJSON(gg)),
 			wantStatus:           http.StatusOK,
 			wantClaimedRootsNode: testContractID("claimed-root"),
@@ -1692,7 +1695,7 @@ func TestHandleFlows_Register_ClaimedRootsNode(t *testing.T) {
 		},
 		{
 			name:                 "root of the tree, gg of the NttGovernance",
-			query:                testRegisterClaimQuery(),
+			query:                testLockUnlockRegisterQuery(),
 			fixtures:             registerFlowFixtures(gg, testRegisterNextID, claimedRootsTreeRootJSON(gg)),
 			wantStatus:           http.StatusOK,
 			wantClaimedRootsNode: testContractID("claimed-root"),
@@ -1700,7 +1703,7 @@ func TestHandleFlows_Register_ClaimedRootsNode(t *testing.T) {
 		},
 		{
 			name:                 "split tree serves the child that covers the derived pair digest",
-			query:                testRegisterClaimQuery(),
+			query:                testLockUnlockRegisterQuery(),
 			fixtures:             registerFlowFixtures(gg, testRegisterNextID, splitChildren...),
 			wantStatus:           http.StatusOK,
 			wantClaimedRootsNode: testContractID("claimed-child-" + coveringNibble),
@@ -1708,7 +1711,7 @@ func TestHandleFlows_Register_ClaimedRootsNode(t *testing.T) {
 		},
 		{
 			name:                 "the namespace follows nextId",
-			query:                testRegisterClaimQuery(),
+			query:                testLockUnlockRegisterQuery(),
 			fixtures:             registerFlowFixtures(gg, "4", splitChildren...),
 			wantStatus:           http.StatusOK,
 			wantClaimedRootsNode: testContractID("claimed-child-" + nibbleOfNextIDFour),
@@ -1716,7 +1719,7 @@ func TestHandleFlows_Register_ClaimedRootsNode(t *testing.T) {
 		},
 		{
 			name:  "nodes outside the tree are ignored",
-			query: testRegisterClaimQuery(),
+			query: testLockUnlockRegisterQuery(),
 			fixtures: registerFlowFixtures(gg, testRegisterNextID,
 				claimedRootsTreeRootJSON(gg),
 				claimedRootsNodeJSON("deployment-trie", gg, testRegisterClaimNamespace, ""),
@@ -1728,7 +1731,7 @@ func TestHandleFlows_Register_ClaimedRootsNode(t *testing.T) {
 		},
 		{
 			name:  "two trees of one gg are a fork",
-			query: testRegisterClaimQuery(),
+			query: testLockUnlockRegisterQuery(),
 			fixtures: registerFlowFixtures(gg, testRegisterNextID,
 				claimedRootsNodeJSON("first-tree", gg, claimedRootsNamespace, ""),
 				claimedRootsNodeJSON("second-tree", gg, claimedRootsNamespace, ""),
@@ -1737,25 +1740,25 @@ func TestHandleFlows_Register_ClaimedRootsNode(t *testing.T) {
 		},
 		{
 			name:       "no tree",
-			query:      testRegisterClaimQuery(),
+			query:      testLockUnlockRegisterQuery(),
 			fixtures:   registerFlowFixtures(gg, testRegisterNextID),
 			wantStatus: http.StatusBadGateway,
 		},
 		{
 			name:       "negative nextId",
-			query:      testRegisterClaimQuery(),
+			query:      testLockUnlockRegisterQuery(),
 			fixtures:   registerFlowFixtures(gg, "-1", claimedRootsTreeRootJSON(gg)),
 			wantStatus: http.StatusInternalServerError,
 		},
 		{
 			name:       "nextId above 2^63-1",
-			query:      testRegisterClaimQuery(),
+			query:      testLockUnlockRegisterQuery(),
 			fixtures:   registerFlowFixtures(gg, "9223372036854775808", claimedRootsTreeRootJSON(gg)),
 			wantStatus: http.StatusInternalServerError,
 		},
 		{
 			name:       "fractional nextId",
-			query:      testRegisterClaimQuery(),
+			query:      testLockUnlockRegisterQuery(),
 			fixtures:   registerFlowFixtures(gg, "1.5", claimedRootsTreeRootJSON(gg)),
 			wantStatus: http.StatusInternalServerError,
 		},
@@ -1780,9 +1783,76 @@ func TestHandleFlows_Register_ClaimedRootsNode(t *testing.T) {
 	}
 }
 
+// A burn/mint registration claims the namespace of its instrument: one namespace for every
+// nextId and every registering admin, so a second registration of the instrument gets the
+// covering node of a digest the first one consumed.
+func TestHandleFlows_Register_BurnMintClaimsTheInstrumentNamespace(t *testing.T) {
+	const gg = testGuardianGovernanceParty
+	const otherAdmin = "other" + testPartyFingerprintSuffix
+	burnMintNamespace, err := parseReplayNamespace(testBurnMintRegisterClaimNamespace)
+	require.NoError(t, err)
+	lockUnlockNamespace, err := parseReplayNamespace(testRegisterClaimNamespace)
+	require.NoError(t, err)
+	burnMintNibble := claimedRootDigest(gg, burnMintNamespace).claimedRootDigestHexText[:1]
+	lockUnlockNibble := claimedRootDigest(gg, lockUnlockNamespace).claimedRootDigestHexText[:1]
+	require.NotEqual(t, burnMintNibble, lockUnlockNibble, "the fixtures need two covering children")
+	splitChildren := make([]string, 0, 16)
+	for _, nibble := range "0123456789abcdef" {
+		splitChildren = append(splitChildren, claimedRootsNodeJSON("child-"+string(nibble), gg, claimedRootsNamespace, string(nibble)))
+	}
+	burnMintQueryOfAdmin := func(admin string) string {
+		return "admin=" + admin + "&instrument-admin=" + gg + "&instrument-id=" + url.QueryEscape(testRegisterInstrumentID) + "&token-config=BurnMint"
+	}
+	cases := []struct {
+		name                 string
+		nextID               string
+		query                string
+		wantClaimNamespace   string
+		wantClaimedRootsNode string
+	}{
+		{"burn/mint at nextId 3", testRegisterNextID, testBurnMintRegisterQuery(), testBurnMintRegisterClaimNamespace, testContractID("claimed-child-" + burnMintNibble)},
+		{"burn/mint at nextId 4", "4", testBurnMintRegisterQuery(), testBurnMintRegisterClaimNamespace, testContractID("claimed-child-" + burnMintNibble)},
+		{"burn/mint by another admin", testRegisterNextID, burnMintQueryOfAdmin(otherAdmin), testBurnMintRegisterClaimNamespace, testContractID("claimed-child-" + burnMintNibble)},
+		{"lock/unlock of the same instrument", testRegisterNextID, testLockUnlockRegisterQuery(), testRegisterClaimNamespace, testContractID("claimed-child-" + lockUnlockNibble)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newFlowTestServer(t, registerFlowFixtures(gg, tc.nextID, splitChildren...))
+			rr := requestFlow(t, srv, "register", tc.query)
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+			resp := decodeFlowResponse(t, rr)
+			assert.Equal(t,
+				[]string{roleNttGovernance, roleEmitterRegistry, roleReplayRootRegistry, roleCoreState, roleCoveringClaimedRootsGuardianGovernanceReplayNode},
+				rolesOf(resp.Disclosures))
+			assert.Equal(t, tc.wantClaimedRootsNode, resp.Disclosures[len(resp.Disclosures)-1].ContractID)
+			claim := decodeRegisterClaimResponse(t, rr)
+			require.NotNil(t, claim.ClaimNamespace)
+			assert.Equal(t, tc.wantClaimNamespace, *claim.ClaimNamespace)
+			require.NotNil(t, claim.ManagerID)
+			assert.Equal(t, tc.nextID, *claim.ManagerID)
+		})
+	}
+}
+
+// RegisterManager checks that gg administers a burn/mint instrument. Without a gg parameter the
+// flow compares instrument-admin with the gg of the NttGovernance it reads.
+func TestHandleFlows_Register_BurnMintInstrumentAdminIsTheAnchorGuardianGovernance(t *testing.T) {
+	const gg = testGuardianGovernanceParty
+	srv := newFlowTestServer(t, registerFlowFixtures(gg, testRegisterNextID, claimedRootsTreeRootJSON(gg)))
+	foreignInstrumentQuery := "admin=" + testRecipient + "&instrument-admin=" + testRecipient + "&instrument-id=" +
+		url.QueryEscape(testRegisterInstrumentID) + "&token-config=BurnMint"
+	rr := requestFlow(t, srv, "register", foreignInstrumentQuery)
+	assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	assert.Contains(t, rr.Body.String(), "instrument-admin must be gg with token-config=BurnMint")
+	lockUnlockQuery := "admin=" + testRecipient + "&instrument-admin=" + testRecipient + "&instrument-id=" +
+		url.QueryEscape(testRegisterInstrumentID) + "&token-config=LockUnlock"
+	rr = requestFlow(t, srv, "register", lockUnlockQuery)
+	assert.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+}
+
 func TestHandleFlows_Register_ByVaaWithoutGG_400(t *testing.T) {
 	srv := newFlowTestServer(t, flowFixtures{})
-	rr := requestFlow(t, srv, "register", testRegisterClaimQuery()+"&by-vaa=true")
+	rr := requestFlow(t, srv, "register", testBurnMintRegisterQuery()+"&by-vaa=true")
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
 }
 
@@ -1814,7 +1884,7 @@ func TestHandleFlows_Register_AnchorSelection(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := newFlowTestServer(t, tc.fixtures)
-			rr := requestFlow(t, srv, "register", testRegisterClaimQuery())
+			rr := requestFlow(t, srv, "register", testLockUnlockRegisterQuery())
 			assert.Equal(t, tc.wantStatus, rr.Code, rr.Body.String())
 			assert.Contains(t, rr.Body.String(), tc.wantBodyText)
 		})
@@ -1999,8 +2069,9 @@ func TestHandleIndexFlowParamsMatchFlowParamNames(t *testing.T) {
 		"set-peer":     {"manager", "digest"},
 		"accept-admin": {"manager", "digest", "preapproval (optional)"},
 		"transfer":     {"manager", "preapproval (optional)", "omit-preapproval (optional bool, not with preapproval)"},
-		"register":     {"admin", "instrument-admin", "instrument-id", "gg (optional)", "by-vaa (optional bool)", "vaa-digest (with by-vaa)"},
-		"consolidate":  {"manager"},
+		"register": {"admin", "instrument-admin", "instrument-id", "token-config (BurnMint or LockUnlock)", "gg (optional)",
+			"by-vaa (optional bool, with token-config=BurnMint)", "vaa-digest (with by-vaa)"},
+		"consolidate": {"manager"},
 	}
 	srv := newServer(&options{readerParties: testReaderParties(), maxContractsPerTemplate: 10}, nil, nil)
 	rr := httptest.NewRecorder()
