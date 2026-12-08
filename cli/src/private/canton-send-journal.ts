@@ -383,8 +383,8 @@ function isOwnNamespace(holder: LockHolder): boolean {
   return holder.namespaceMarker === ownProcessNamespaceMarker();
 }
 
-/** Test seams of the entry lock and the eviction */
-export interface CantonSendJournalLockHooks {
+/** Test seams of the entry lock, the eviction and the directory sync */
+export interface CantonSendJournalTestHooks {
   /** Runs after a stealer read an exited holder, before it takes the steal guard */
   afterExitedHolderObserved?: () => void;
   /** Runs while the stealer holds the steal guard, before it reads the lock again */
@@ -395,13 +395,60 @@ export interface CantonSendJournalLockHooks {
   processIsRunning?: (processId: number) => boolean;
   /** Runs after the eviction read the committed and rejected entries, before it locks each */
   afterTerminalEntriesListed?: () => void;
+  /** Runs after the capacity scan listed the entry file names, before it reads each */
+  afterEntryNamesListed?: () => void;
+  /** Runs after the capacity scan found a listed entry missing */
+  afterVanishedEntryObserved?: (commandId: CantonSendCommandId) => void;
+  /** Runs after each directory fsync */
+  afterDirectorySynced?: (directory: string) => void;
+}
+
+const RETRY_BOUND_ENTRY_FIELDS = [
+  "version",
+  "commandId",
+  "transferNonce",
+  "userId",
+  "partyId",
+  "participantUrl",
+  "inputHoldingCids",
+  "ledgerEndBeforeSubmit",
+  "createdAt",
+] as const satisfies readonly Exclude<
+  keyof CantonSendJournalEntry,
+  "outcome"
+>[];
+type CantonSendJournalEntryFieldNotRetryBound = Exclude<
+  keyof CantonSendJournalEntry,
+  "outcome" | (typeof RETRY_BOUND_ENTRY_FIELDS)[number]
+>;
+const RETRY_BOUND_ENTRY_FIELDS_COVER_THE_ENTRY: [
+  CantonSendJournalEntryFieldNotRetryBound,
+] extends [never]
+  ? true
+  : never = true;
+
+/** The current entry is the one a retry read: every field but the outcome is equal */
+function checkEntryIsTheRetriedEntry(
+  currentEntry: CantonSendJournalEntry,
+  retriedEntry: CantonSendJournalEntry,
+  entryPath: string
+): void {
+  for (const fieldName of RETRY_BOUND_ENTRY_FIELDS) {
+    if (
+      JSON.stringify(currentEntry[fieldName]) !==
+      JSON.stringify(retriedEntry[fieldName])
+    )
+      throw new Error(
+        `journal entry ${entryPath} is not the entry the retry read: its ${fieldName} differs. Another send replaced it; nothing has been submitted`
+      );
+  }
 }
 
 export class CantonSendJournal {
   constructor(
     readonly directory: string,
     readonly entriesMax: number = CANTON_SEND_JOURNAL_ENTRIES_MAX,
-    private readonly lockHooks: CantonSendJournalLockHooks = {}
+    private readonly testHooks: CantonSendJournalTestHooks = {}
   ) {
     if (!Number.isSafeInteger(entriesMax) || entriesMax < 1)
       throw new Error(`journal entriesMax must be positive, got ${entriesMax}`);
@@ -450,7 +497,12 @@ export class CantonSendJournal {
   createEntry(entry: CantonSendJournalEntry): string {
     const checked = parseCantonSendJournalEntry(entry);
     const entryPath = this.entryPath(checked.commandId);
-    fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+    const firstCreatedDirectory = fs.mkdirSync(this.directory, {
+      recursive: true,
+      mode: 0o700,
+    });
+    if (firstCreatedDirectory !== undefined)
+      this.syncParentsOfCreatedDirectories(firstCreatedDirectory);
     if (this.readEntry(checked.commandId) !== undefined)
       throw this.existingEntryError(checked.commandId);
     this.makeRoomForOneEntry();
@@ -508,18 +560,26 @@ export class CantonSendJournal {
     });
   }
 
-  /** Before a retry submits: a new pending attempt; returns its id */
-  recordPending(commandId: CantonSendCommandId): string {
+  /**
+   * Before a retry submits: a new pending attempt; returns its id. Refuses when the entry is no
+   * longer `retriedEntry`, the entry whose holdings the retry built its transaction from.
+   */
+  recordPending(retriedEntry: CantonSendJournalEntry): string {
     const attemptId = newSendAttemptId();
-    this.runUnderEntryLock(commandId, () => {
-      const entry = this.requireEntryNotCommitted(commandId);
+    this.runUnderEntryLock(retriedEntry.commandId, () => {
+      const entry = this.requireEntryNotCommitted(retriedEntry.commandId);
+      checkEntryIsTheRetriedEntry(
+        entry,
+        retriedEntry,
+        this.entryPath(entry.commandId)
+      );
       this.replaceEntry({ ...entry, outcome: { kind: "pending", attemptId } });
     });
     return attemptId;
   }
 
   private isProcessRunning(processId: number): boolean {
-    return (this.lockHooks.processIsRunning ?? isProcessRunning)(processId);
+    return (this.testHooks.processIsRunning ?? isProcessRunning)(processId);
   }
 
   /** True for a holder of this namespace whose process exited */
@@ -571,7 +631,7 @@ export class CantonSendJournal {
         fs.closeSync(descriptor);
       }
       try {
-        this.lockHooks.insideEntryLock?.();
+        this.testHooks.insideEntryLock?.();
         criticalSection();
       } finally {
         this.releaseOwnLock(lockPath);
@@ -602,7 +662,7 @@ export class CantonSendJournal {
     lockPath: string,
     exitedHolder: LockHolder
   ): string | undefined {
-    this.lockHooks.afterExitedHolderObserved?.();
+    this.testHooks.afterExitedHolderObserved?.();
     const guardPath = `${lockPath}.steal`;
     const guardOwnerPath = path.join(guardPath, STEAL_GUARD_OWNER_FILE);
     try {
@@ -620,7 +680,7 @@ export class CantonSendJournal {
       fs.writeFileSync(guardOwnerPath, entryLockFileText(process.pid), {
         mode: 0o600,
       });
-      this.lockHooks.insideStealGuard?.();
+      this.testHooks.insideStealGuard?.();
       const currentHolder = readLockHolder(lockPath);
       // The pid is checked again: a new send can reuse it with the same marker.
       if (
@@ -700,13 +760,45 @@ export class CantonSendJournal {
   }
 
   /** fsync of the directory makes a link, rename or removal durable */
-  private syncDirectory(): void {
-    const descriptor = fs.openSync(this.directory, "r");
+  private syncDirectory(directory: string = this.directory): void {
+    const descriptor = fs.openSync(directory, "r");
     try {
       fs.fsyncSync(descriptor);
     } finally {
       fs.closeSync(descriptor);
     }
+    this.testHooks.afterDirectorySynced?.(directory);
+  }
+
+  /** Makes the links of new directories durable: the parent of each, from this.directory up to `firstCreatedDirectory` */
+  private syncParentsOfCreatedDirectories(firstCreatedDirectory: string): void {
+    const journalDirectory = path.resolve(this.directory);
+    const firstCreated = path.resolve(firstCreatedDirectory);
+    const relativeToFirstCreated = path.relative(
+      firstCreated,
+      journalDirectory
+    );
+    if (
+      relativeToFirstCreated.startsWith("..") ||
+      path.isAbsolute(relativeToFirstCreated)
+    )
+      throw new Error(
+        `mkdir created ${firstCreated}, which is not ${journalDirectory} or one of its parents`
+      );
+    const createdDirectoryCount =
+      relativeToFirstCreated === ""
+        ? 1
+        : relativeToFirstCreated.split(path.sep).length + 1;
+    let createdDirectory = journalDirectory;
+    for (let index = 0; index < createdDirectoryCount; index++) {
+      const parentDirectory = path.dirname(createdDirectory);
+      this.syncDirectory(parentDirectory);
+      createdDirectory = parentDirectory;
+    }
+    if (createdDirectory !== path.dirname(firstCreated))
+      throw new Error(
+        `synced up to ${createdDirectory}, not the parent of ${firstCreated}`
+      );
   }
 
   private checkEntryReadsBack(entry: CantonSendJournalEntry): void {
@@ -718,8 +810,8 @@ export class CantonSendJournal {
   }
 
   /**
-   * Below entriesMax files: removes temporary files of exited writers, then entries that vanished,
-   * then the oldest committed or rejected entries. Refuses when only pending entries and the
+   * Below entriesMax files: removes temporary files of exited writers, then the oldest committed or
+   * rejected entries; an entry that vanished during the scan does not count. Refuses when only pending entries and the
    * temporary files of running writers remain.
    */
   private makeRoomForOneEntry(): void {
@@ -748,12 +840,14 @@ export class CantonSendJournal {
       .map((name) => parseCantonSendCommandId(name.slice(0, -".json".length)));
     let fileCount = commandIds.length + liveTemporaryFiles;
     if (fileCount < this.entriesMax) return;
+    this.testHooks.afterEntryNamesListed?.();
     const pending: CantonSendJournalEntry[] = [];
     const terminal: CantonSendJournalEntry[] = [];
     for (const commandId of commandIds) {
       const entry = this.readEntry(commandId);
+      // Do not remove the path: another send can create a new entry there after this read.
       if (entry === undefined) {
-        fs.rmSync(this.entryPath(commandId), { force: true });
+        this.testHooks.afterVanishedEntryObserved?.(commandId);
         fileCount--;
       } else if (entry.outcome.kind === "pending") pending.push(entry);
       else terminal.push(entry);
@@ -765,7 +859,7 @@ export class CantonSendJournal {
     terminal.sort(byCreation);
     pending.sort(byCreation);
     const removeCount = Math.max(0, fileCount - this.entriesMax + 1);
-    this.lockHooks.afterTerminalEntriesListed?.();
+    this.testHooks.afterTerminalEntriesListed?.();
     let removed = 0;
     for (const candidate of terminal) {
       if (removed === removeCount) break;

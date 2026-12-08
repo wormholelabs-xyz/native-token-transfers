@@ -229,7 +229,8 @@ Limits:
   The command id is then the same. The participant rejects a duplicate command id only during its
   deduplication period. Thus a retry does not rely on deduplication. It uses the send journal.
 - Before a Canton submit, the CLI writes a journal entry to
-  `~/.ntt-cli/canton-send-journal/<command id>.json`. The entry holds the command id, the nonce, the
+  `~/.ntt-cli/canton-send-journal/<command id>.json`. When the CLI creates the journal directory, it
+  also syncs the parent directories to disk. The entry holds the command id, the nonce, the
   Ledger API user id, the party, the participant URL, the input holdings, the ledger end and the
   outcome. The CLI shows the entry path and the ledger end.
 - The outcome is `pending`, `committed` with the update id, or `rejected` with the ledger error code.
@@ -240,6 +241,8 @@ Limits:
 - The completions must reach the ledger end of the participant. An empty page before the ledger end
   stops the retry, because the participant can still read forward. A pruned start offset or too many
   pages also stops the retry.
+- Before its submit, the retry sets the entry to `pending` under the entry lock. If another send
+  replaced the entry after the retry read it, the retry stops. Only the outcome can change.
 - The retry then spends the input holdings of the entry. When the first command committed, it archived
   these holdings. Thus the retry fails, also after the deduplication period.
 - On a burning manager, the factory of `guardianGovernance` archives the input holdings. On a locking
