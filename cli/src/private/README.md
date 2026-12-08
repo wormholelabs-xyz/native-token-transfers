@@ -251,7 +251,7 @@ Limits:
 - A dry run with `--transfer-nonce` reads the journal entry and the completions. It writes nothing.
 - Do not share `~/.ntt-cli/canton-send-journal` across process-id namespaces, for example with a
   devcontainer that mounts `~/.ntt-cli`. A running writer in the other namespace looks like an exited
-  writer. A lock holds the host name. On Linux, it also holds the pid namespace and the boot id. The CLI never
+  writer. A lock holds the platform name. On Linux, it also holds the pid namespace and the boot id. On macOS, it holds only the platform name, because the host name can change with the network. The CLI never
   removes a lock of another namespace. It can remove a temporary file of the other namespace. Then the
   send of that namespace stops before its submit.
 - The journal keeps at most 1024 files, temporary files included. When it is full, the CLI removes

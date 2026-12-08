@@ -6,7 +6,6 @@
 // fails that writer's create before its submit.
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import {
   INPUT_HOLDINGS_MAX,
@@ -254,35 +253,43 @@ function isProcessRunning(processId: number): boolean {
   }
 }
 
-/** Hostname, and on Linux the pid namespace and the boot id: who can check a process id */
-function readProcessNamespaceMarker(): string {
-  const parts = [os.hostname()];
-  for (const readPart of [
-    () => fs.readlinkSync("/proc/self/ns/pid"),
-    () => fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
-  ]) {
-    try {
-      parts.push(readPart());
-    } catch {
-      // Not Linux: hostname only.
-    }
-  }
+/**
+ * The namespace in which a process id can be checked: the platform, and on Linux the pid namespace
+ * link and the boot id where readable. No hostname: it can change with the network (macOS) and
+ * strand a crashed run's own lock.
+ */
+export function processNamespaceMarkerOf(sources: {
+  platform: NodeJS.Platform;
+  pidNamespaceLink?: string;
+  bootId?: string;
+}): string {
+  const parts: string[] = [sources.platform];
+  if (sources.pidNamespaceLink !== undefined)
+    parts.push(sources.pidNamespaceLink);
+  if (sources.bootId !== undefined) parts.push(sources.bootId);
   return parts
     .join("|")
     .replace(/[^\x21-\x7e]/g, "_")
     .slice(0, 512);
 }
 
-const OWN_PROCESS_NAMESPACE_MARKER = readProcessNamespaceMarker();
-
-/** Stub for the failing-test commit */
-export function processNamespaceMarkerOf(_sources: {
-  platform: NodeJS.Platform;
-  pidNamespaceLink?: string;
-  bootId?: string;
-}): string {
-  return OWN_PROCESS_NAMESPACE_MARKER;
+function readOptionalText(read: () => string): string | undefined {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
 }
+
+const OWN_PROCESS_NAMESPACE_MARKER = processNamespaceMarkerOf({
+  platform: process.platform,
+  pidNamespaceLink: readOptionalText(() =>
+    fs.readlinkSync("/proc/self/ns/pid")
+  ),
+  bootId: readOptionalText(() =>
+    fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim()
+  ),
+});
 
 /** The text of a lock or steal guard owner file */
 export function entryLockFileText(
@@ -316,11 +323,6 @@ function isOwnNamespace(holder: LockHolder): boolean {
   return holder.namespaceMarker === OWN_PROCESS_NAMESPACE_MARKER;
 }
 
-/** True for a holder of this namespace whose process exited */
-function isExitedHolder(holder: LockHolder): boolean {
-  return isOwnNamespace(holder) && !isProcessRunning(holder.processId);
-}
-
 /** Test seams of the entry lock and the eviction */
 export interface CantonSendJournalLockHooks {
   /** Runs after a stealer read an exited holder, before it takes the steal guard */
@@ -329,6 +331,8 @@ export interface CantonSendJournalLockHooks {
   insideStealGuard?: () => void;
   /** Runs while this process holds the entry lock, before the outcome write */
   insideEntryLock?: () => void;
+  /** Replaces the process liveness check (default: signal 0) */
+  processIsRunning?: (processId: number) => boolean;
   /** Runs after the eviction read the committed and rejected entries, before it locks each */
   afterTerminalEntriesListed?: () => void;
 }
@@ -454,6 +458,15 @@ export class CantonSendJournal {
     return attemptId;
   }
 
+  private isProcessRunning(processId: number): boolean {
+    return (this.lockHooks.processIsRunning ?? isProcessRunning)(processId);
+  }
+
+  /** True for a holder of this namespace whose process exited */
+  private isExitedHolder(holder: LockHolder): boolean {
+    return isOwnNamespace(holder) && !this.isProcessRunning(holder.processId);
+  }
+
   /**
    * Runs `criticalSection` while this process holds "<entry file>.lock" (created exclusively, holding
    * the process id and namespace marker). Waits at most ENTRY_LOCK_ATTEMPTS_MAX x ENTRY_LOCK_WAIT_MS
@@ -480,7 +493,7 @@ export class CantonSendJournal {
         } else if (!isOwnNamespace(holder)) {
           lastWaitReason = `process ${holder.processId} of another process namespace (${holder.namespaceMarker}) holds ${lockPath}. Remove it when no ntt send runs there`;
           pauseMs(ENTRY_LOCK_WAIT_MS);
-        } else if (isProcessRunning(holder.processId)) {
+        } else if (this.isProcessRunning(holder.processId)) {
           lastWaitReason = `locked by running process ${holder.processId}`;
           pauseMs(ENTRY_LOCK_WAIT_MS);
         } else {
@@ -521,8 +534,9 @@ export class CantonSendJournal {
 
   /**
    * Under "<lock>.steal" (an exclusive mkdir): reads the lock again and removes it only while it
-   * still names `exitedHolder`. Returns why it waits when another stealer holds the guard. Throws
-   * for a guard left by an exited stealer: it needs manual removal.
+   * still names `exitedHolder` and that process is still not running. Returns why it waits when
+   * another stealer holds the guard. Throws for a guard left by an exited stealer: it needs manual
+   * removal.
    */
   private removeExitedHolderLock(
     lockPath: string,
@@ -536,7 +550,7 @@ export class CantonSendJournal {
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
       const guardOwner = readLockHolder(guardOwnerPath);
-      if (guardOwner !== undefined && isExitedHolder(guardOwner))
+      if (guardOwner !== undefined && this.isExitedHolder(guardOwner))
         throw new Error(
           `the steal guard ${guardPath} of exited process ${guardOwner.processId} is left over; remove it when no ntt send runs`
         );
@@ -548,10 +562,12 @@ export class CantonSendJournal {
       });
       this.lockHooks.insideStealGuard?.();
       const currentHolder = readLockHolder(lockPath);
+      // The pid is checked again: a new send can reuse it with the same marker.
       if (
         currentHolder !== undefined &&
         currentHolder.processId === exitedHolder.processId &&
-        currentHolder.namespaceMarker === exitedHolder.namespaceMarker
+        currentHolder.namespaceMarker === exitedHolder.namespaceMarker &&
+        !this.isProcessRunning(currentHolder.processId)
       )
         fs.rmSync(lockPath, { force: true });
     } finally {
@@ -657,14 +673,14 @@ export class CantonSendJournal {
       }
       if (LOCK_FILE_PATTERN.test(name)) {
         const holder = readLockHolder(filePath);
-        if (holder !== undefined && isExitedHolder(holder))
+        if (holder !== undefined && this.isExitedHolder(holder))
           this.removeExitedHolderLockIfFree(filePath, holder);
         if (fs.existsSync(filePath)) liveTemporaryFiles++;
         continue;
       }
       const writerProcessId = TEMPORARY_FILE_PATTERN.exec(name)?.[1];
       if (writerProcessId === undefined) continue;
-      if (isProcessRunning(Number(writerProcessId))) liveTemporaryFiles++;
+      if (this.isProcessRunning(Number(writerProcessId))) liveTemporaryFiles++;
       else fs.rmSync(filePath, { force: true });
     }
     const commandIds = names
