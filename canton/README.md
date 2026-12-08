@@ -32,7 +32,7 @@ the trust model.
 | `genesis-test` (`wormhole-genesis-test`) | The Daml Script tests of `wormhole-genesis` (`Test.TestAcceptGenesis`).                                                                                                                                                                                                                                                                                                                      |
 | `disclosure/service`                     | The production disclosure service: a Go binary that serves each flow's disclosure set over HTTP; see [`disclosure/README.md`](disclosure/README.md).                                                                                                                                                                                                                                         |
 | `test` (`ntt-test`)                      | The Daml Script test suite (`Test.TestNtt`). It has a copied subset of core test helpers (`Test.TestCore`, `Test.TestReplay`, `Test.MockToken`). NTT runs end to end under `dpm test`.                                                                                                                                                                                                       |
-| `dars/`                                  | Vendored DAR binaries: the pinned `wormhole-core` DAR and the CIP-0056 interface DARs. Provenance and sha256 in [`dars/README.md`](dars/README.md).                                                                                                                                                                                                                                          |
+| `dars/`                                  | Vendored DAR binaries: the pinned `wormhole-core` DAR, the `token-cip0056` DAR and the CIP-0056 interface DARs. Provenance and sha256 in [`dars/README.md`](dars/README.md).                                                                                                                                                                                                                 |
 
 The manager drives the CIP-0056 token-standard interfaces (`Holding`,
 `TransferFactory`, `BurnMintFactory`) directly. Any conforming token works
@@ -54,10 +54,19 @@ These paths are out of scope:
 
 | Path                                                                                       | Reason                                                                                            |
 | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `vendor/*.tgz`, `vendor/sdk-base-6.1.6-canton.patch`                                       | Vendored from `wormhole-sdk-ts`. `.github/workflows/vendor-provenance.yml` checks the provenance. |
 | `canton/ts/__tests__/fixtures`, `canton/ci/fixtures`                                       | Recorded test data.                                                                               |
 | `canton/ts/__tests__/integration`                                                          | The opt-in recorder of `canton/ts/__tests__/fixtures/sandbox.ts`. CI does not run it.             |
 | Root `package.json` overrides, `solana/package.json` `bn.js`, and their `bun.lock` changes | Security pins of transitive dependencies (commit `0c672164`). They are not related to Canton.     |
+
+### Reviewed in another repository
+
+These artifacts are in the audit scope of their source repository. A CI check
+binds each artifact to its source commit.
+
+| Artifact | Source | CI check |
+| -------- | ------ | -------- |
+| `canton/dars/token-cip0056-0.3.0.dar` | `wormholelabs-xyz/CantonExamples`, tag `token-cip0056-v0.3.0` (commit `4a3a8440b968b617faef4a5cb14c356caaf8f935`), `tokens/cip0056` | `.github/workflows/canton.yml`, step `token-cip0056 DAR provenance`: builds the source and compares the main package id with the vendored DAR. |
+| `vendor/*.tgz`, `vendor/sdk-base-6.1.6-canton.patch` (the Canton SDK) | `wormholelabs-xyz/wormhole-sdk-ts`, branch `upstream-main` (commit `24056f583789740bfd35b63bf08afc836394de86`), review PR #13 | `.github/workflows/vendor-provenance.yml`: builds each tarball from the source and compares the tar content hash. |
 
 ## Build & test
 
