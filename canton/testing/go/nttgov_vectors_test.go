@@ -1,6 +1,6 @@
 // Vector tooling for the VAA-gated NTT governance actions
 // (RegisterManagerByVaa, SetFactoryByVaa, SetPeerByVaa): encode/sign helpers and pinned
-// payload fixtures matching the Daml hex in Test.TestNtt. Plain `go test`, no build tag.
+// payload fixtures matching the Daml hex in Test.TestNtt.
 //
 // Wire format (Wormhole.Ntt.Payload):
 //
@@ -131,8 +131,8 @@ func encodeSetPeerPayload(chain uint16, managerAddress [32]byte, action setPeerA
 }
 
 // buildGovernanceVAABody assembles the VAA body (timestamp ‖ nonce ‖
-// emitterChain ‖ emitterAddress ‖ sequence ‖ consistencyLevel ‖ payload),
-// matching signNttTransferVAA's fixed timestamp/nonce/consistencyLevel.
+// emitterChain ‖ emitterAddress ‖ sequence ‖ consistencyLevel ‖ payload)
+// with the fixed timestamp, nonce and consistencyLevel of the file header.
 func buildGovernanceVAABody(emitterChain uint16, emitterAddress [32]byte, sequence uint64, payload []byte) []byte {
 	body := make([]byte, 0, 4+4+2+32+8+1+len(payload))
 	body = append(body, be32(1700000000)...) // timestamp
@@ -175,13 +175,13 @@ func signGovernanceVAA(t *testing.T, body []byte) []byte {
 }
 
 // Registration binding: domain-separated hash preimage (Wormhole.Core.Bytes) with a 4-byte length prefix,
-// not the wire codec's 2-byte prefix. ntt_register_by_vaa_integration_test.go reuses it against allocated party texts.
+// not the wire codec's 2-byte prefix.
 
 // nttRegistrationBindingTag is Wormhole.Ntt.Manager.nttRegistrationBindingTag.
 const nttRegistrationBindingTag = "wormhole:ntt-registration:v2"
 
 // lenPrefix4 prepends a 4-byte big-endian length to b -- Wormhole.Core.Bytes.lenPrefixed
-// (NOT the 2-byte wire-codec prefix lenPrefixedMatch builds).
+// (NOT the 2-byte wire-codec prefix).
 func lenPrefix4(b []byte) []byte {
 	out := make([]byte, 4, 4+len(b))
 	binary.BigEndian.PutUint32(out, uint32(len(b))) //nolint:gosec // party/text fields are small
