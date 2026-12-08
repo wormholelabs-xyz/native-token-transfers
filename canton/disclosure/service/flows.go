@@ -643,7 +643,7 @@ func (srv *server) fetchCoreState(ctx context.Context, guardianGovernance partyI
 
 // fetchCoveringNode reads the node of the gg namespace trie that covers digest.
 func (srv *server) fetchCoveringNode(ctx context.Context, guardianGovernance partyID, namespace string, digest vaaDigestHex) (decodedEntry[daGuardianGovernanceReplayNode], error) {
-	return fetchCoreContract(ctx, srv, coveringReplayNodeLookup(guardianGovernance, namespace, digest), func(node daGuardianGovernanceReplayNode) error {
+	return fetchCoreContract(ctx, srv, coveringGuardianGovernanceReplayNodeLookup(guardianGovernance, namespace, digest), func(node daGuardianGovernanceReplayNode) error {
 		return checkGuardianGovernanceReplayNodeCovers(node, guardianGovernance, namespace, digest)
 	})
 }
@@ -740,8 +740,9 @@ func (srv *server) fetchPreapproval(ctx context.Context, tail string, owner part
 	return findPreapproval(preapprovals, owner, instrumentID, role)
 }
 
-// fetchNamedPreapproval reads the named contract by id. It must be an active contract of tail,
-// with owner and instrumentID. found is false when the reader parties cannot see it.
+// fetchNamedPreapproval reads the named contract by id, at the current ledger state (not at the
+// response offset). It must be an active contract of tail, with owner and instrumentID; another
+// contract is a 422. found is false when the reader parties cannot see it.
 //
 // SECURITY: the client names the contract; the template, owner and instrument checks select it.
 func (srv *server) fetchNamedPreapproval(ctx context.Context, tail string, namedPreapproval preapprovalContractID, owner partyID, instrumentID daInstrumentId, role string) (decodedEntry[daPreapproval], bool, error) {
@@ -759,17 +760,17 @@ func (srv *server) fetchNamedPreapproval(ctx context.Context, tail string, named
 		return decodedEntry[daPreapproval]{}, false, newFlowError(http.StatusBadGateway, "read %s %s returned contract %s", role, namedPreapproval, entry.ContractID)
 	}
 	if err := checkUpstreamTemplate(flowTemplateByTail[tail], entry.PackageName, entry.TemplateID); err != nil {
-		return decodedEntry[daPreapproval]{}, false, newFlowError(http.StatusConflict, "preapproval %s is not a %s", truncateForError(namedPreapproval.String()), tail)
+		return decodedEntry[daPreapproval]{}, false, newFlowError(http.StatusUnprocessableEntity, "preapproval %s is not a %s", truncateForError(namedPreapproval.String()), tail)
 	}
 	var preapproval daPreapproval
 	if err := json.Unmarshal(entry.CreateArgument, &preapproval); err != nil {
 		return decodedEntry[daPreapproval]{}, false, newFlowError(http.StatusInternalServerError, "decode %s %s createArgument: %v", role, namedPreapproval, err)
 	}
 	if preapproval.Owner != owner {
-		return decodedEntry[daPreapproval]{}, false, newFlowError(http.StatusConflict, "preapproval %s has another owner than the %s owner", truncateForError(namedPreapproval.String()), role)
+		return decodedEntry[daPreapproval]{}, false, newFlowError(http.StatusUnprocessableEntity, "preapproval %s has another owner than the %s owner", truncateForError(namedPreapproval.String()), role)
 	}
 	if preapproval.InstrumentId != instrumentID {
-		return decodedEntry[daPreapproval]{}, false, newFlowError(http.StatusConflict, "preapproval %s is for another instrument than this deployment's", truncateForError(namedPreapproval.String()))
+		return decodedEntry[daPreapproval]{}, false, newFlowError(http.StatusUnprocessableEntity, "preapproval %s is for another instrument than this deployment's", truncateForError(namedPreapproval.String()))
 	}
 	return decodedEntry[daPreapproval]{entry: entry, value: preapproval}, true, nil
 }
@@ -946,10 +947,7 @@ func (srv *server) assembleMint(ctx context.Context, request mintRequest, offset
 	if err != nil {
 		return nil, err
 	}
-	if !found && request.namedPreapproval != nil {
-		return nil, newFlowError(http.StatusNotFound, "DepositPreapproval %s is not active for the reader parties", truncateForError(request.namedPreapproval.String()))
-	}
-	if !found {
+	if !found && request.namedPreapproval == nil {
 		// The recipient has not opted in yet; the VAA stays deliverable once they do.
 		return nil, newFlowError(http.StatusNotFound, "no DepositPreapproval found for recipient %s and this deployment's instrument", truncateForError(string(request.recipient)))
 	}
@@ -963,10 +961,16 @@ func (srv *server) assembleMint(ctx context.Context, request mintRequest, offset
 		discloseAs(roleNttManager, managerContract.entry),
 		discloseAs(roleCoreState, coreState.entry),
 		discloseAs(roleCoveringGuardianGovernanceReplayNode, node.entry),
-		discloseAs(roleDepositPreapproval, depositPreapproval.entry),
-		discloseAs(roleCommittedCanonicalCoinFactory, factoryEntry.entry),
 	}
-	return &flowResponse{Flow: "mint", Disclosures: disclosures, Missing: make([]flowMissingEntry, 0)}, nil
+	missing := make([]flowMissingEntry, 0)
+	// A named DepositPreapproval that the reader parties cannot see is missing, as in the other flows.
+	if found {
+		disclosures = append(disclosures, discloseAs(roleDepositPreapproval, depositPreapproval.entry))
+	} else {
+		missing = append(missing, missingEntry(roleDepositPreapproval))
+	}
+	disclosures = append(disclosures, discloseAs(roleCommittedCanonicalCoinFactory, factoryEntry.entry))
+	return &flowResponse{Flow: "mint", Disclosures: disclosures, Missing: missing}, nil
 }
 
 // assembleSetPeer mirrors setPeerByVaaDisclosures.
@@ -1111,9 +1115,14 @@ func (srv *server) assembleTransfer(ctx context.Context, request transferRequest
 			return nil, err
 		}
 
-		disclosures, missing, err = srv.appendTransferPreapprovalOrMissing(ctx, partyID(managerContract.value.ReserveCustodian), managerContract.value.InstrumentId, roleCustodianTransferPreapproval, request.namedPreapproval, offset, disclosures, missing)
-		if err != nil {
-			return nil, err
+		if request.omitPreapproval && request.namedPreapproval != nil {
+			panic("disclosure-service: transfer request with omitPreapproval and a named preapproval")
+		}
+		if !request.omitPreapproval {
+			disclosures, missing, err = srv.appendTransferPreapprovalOrMissing(ctx, partyID(managerContract.value.ReserveCustodian), managerContract.value.InstrumentId, roleCustodianTransferPreapproval, request.namedPreapproval, offset, disclosures, missing)
+			if err != nil {
+				return nil, err
+			}
 		}
 
 	case tokenConfigBurnMint:

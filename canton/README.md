@@ -865,8 +865,15 @@ options are these:
 
 - `recipientPreapprovalContractId` of `redeem`: the `DepositPreapproval`
   (burn/mint) or the `TransferPreapproval` (lock/unlock) of the recipient.
-- `custodianPreapprovalContractId` of `transfer`: the `TransferPreapproval`
-  of the reserve custodian (lock/unlock).
+- `custodianPreapprovalContractId`: the `TransferPreapproval` of the reserve
+  custodian (lock/unlock). The deployment publishes it. Set it in
+  `contracts.ntt.canton.custodianPreapprovalContractId` for each transfer, or
+  as a `transfer` option for one transfer.
+
+The SDK checks that the served preapproval is the named contract. The other
+reads of the `transfer` flow (`verifyAddresses`, `quoteDeliveryPrice`,
+`setPeer`, `acceptOwnership`) send `omit-preapproval=true`. The service then
+reads no preapproval.
 
 See "Participant list limit" and "Residual property" in
 [`disclosure/README.md`](disclosure/README.md).

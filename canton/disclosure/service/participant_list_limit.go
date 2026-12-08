@@ -53,7 +53,9 @@ func checkDeclaredParticipantListLimit(declaredLimit int64) error {
 }
 
 // participantListLimitCheck holds the declared participant list limit and the lowest limit that a
-// participant 413 reported. A reported limit below the scan bound makes the service unready.
+// participant 413 reported. A reported limit below the scan bound makes the service unready until
+// it restarts: deliberate, since the participant config changes only with a restart of it, and the
+// operator then restarts the service with the corrected --participant-list-limit.
 type participantListLimitCheck struct {
 	declaredLimit int64
 

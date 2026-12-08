@@ -244,7 +244,7 @@ func coreServiceFlowCases() []coreServiceFlowCase {
 	registerFixtures := registerFlowFixtures(testGuardianGovernanceParty, testRegisterNextID, claimedRootsTreeRootJSON(testGuardianGovernanceParty))
 	return []coreServiceFlowCase{
 		{
-			name: "release: CoreState and the covering ReplayNode of a split trie",
+			name: "release: CoreState and the covering GuardianGovernanceReplayNode of a split trie",
 			fixtures: flowFixtures{
 				tailNttManager:                   jsonArray(lockUnlock.managerJSON()),
 				tailCoreState:                    jsonArray(lockUnlock.coreStateJSON()),
@@ -512,13 +512,13 @@ func TestFlowsRejectBadCoreServiceAnswers(t *testing.T) {
 			wantStatus:  http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "guardianGovernance is",
 		},
 		{
-			name:        "ReplayNode of another namespace",
+			name:        "GuardianGovernanceReplayNode of another namespace",
 			fixtures:    withFixture(tailGuardianGovernanceReplayNode, b.replayNodeJSON(""), otherNamespaceNode),
 			coreHandler: replayNodeAnswerOf(otherNamespaceNode),
 			wantStatus:  http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "namespace is",
 		},
 		{
-			name:        "ReplayNode that does not cover the digest",
+			name:        "GuardianGovernanceReplayNode that does not cover the digest",
 			fixtures:    withFixture(tailGuardianGovernanceReplayNode, b.replayNodeJSON(""), notCoveringNode),
 			coreHandler: replayNodeAnswerOf(notCoveringNode),
 			wantStatus:  http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "does not cover",
@@ -603,7 +603,7 @@ func TestCoreLookupSendsTheRequestedKey(t *testing.T) {
 		{"core state", coreStateLookup(), "/base" + coreRouteCoreState, map[string][]string{}},
 		{"emitter registry", emitterRegistryLookup(), "/base" + coreRouteEmitterRegistry, map[string][]string{}},
 		{"replay root registry", replayRootRegistryLookup(), "/base" + coreRouteReplayRootRegistry, map[string][]string{}},
-		{"replay node", coveringReplayNodeLookup(gg, "ntt:x y", digest), "/base" + coreRouteReplayNode, map[string][]string{"consumer": {string(gg)}, "namespace": {"ntt:x y"}, "digest": {digest.vaaDigestHexText}}},
+		{"replay node", coveringGuardianGovernanceReplayNodeLookup(gg, "ntt:x y", digest), "/base" + coreRouteReplayNode, map[string][]string{"consumer": {string(gg)}, "namespace": {"ntt:x y"}, "digest": {digest.vaaDigestHexText}}},
 		{"claimed-roots node", claimedRootsNodeLookup(gg, claimNamespace), "/base" + coreRouteClaimedRootsNode, map[string][]string{"consumer": {string(gg)}, "namespace": {"ntt:a&b=c"}}},
 	}
 	for _, tc := range cases {

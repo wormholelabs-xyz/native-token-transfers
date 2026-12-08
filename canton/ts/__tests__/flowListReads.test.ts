@@ -186,7 +186,7 @@ describe("a flow service that lists more managers than the client cap", () => {
     "the getters and the flows read only the configured manager with %i other managers",
     async (otherManagerCount) => {
       const address = SETUP.burning.managerAddress;
-      const transferQuery = `manager=${address}`;
+      const transferQuery = `manager=${address}&omit-preapproval=true`;
       const { fetchFunction, requests } = mockFetch({
         "/v1/managers": [{ json: managersBodyWithOthers(otherManagerCount) }],
         [`/v1/managers?managerAddress=${address}`]: [

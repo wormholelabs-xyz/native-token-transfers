@@ -59,7 +59,7 @@ function holdingsLedger(holdings: unknown) {
 
 type FlowBody = { disclosures: Array<Record<string, unknown>> };
 
-/** The recorded executed set-peer flow with the release flow's ReplayNode, of the lock/unlock namespace */
+/** The recorded executed set-peer flow with the release flow's GuardianGovernanceReplayNode, of the lock/unlock namespace */
 function replayNodeOfAnotherTrie(): { flowUrl: string; flow: unknown } {
   const releaseNode = (SANDBOX.release.flow as FlowBody).disclosures.find(
     (entry) => entry["role"] === "covering GuardianGovernanceReplayNode"
@@ -842,27 +842,27 @@ describe("redeem", () => {
 
   it.each([
     [
-      "the served ReplayNode does not record the digest",
+      "the served GuardianGovernanceReplayNode does not record the digest",
       [SANDBOX.executed.before],
       /HTTP 404: no recorded flow; nothing has been submitted; the flow service reports the digest not consumed \(unverified; the ledger decides on submit\) \(a burning-mode recipient needs a DepositPreapproval\)$/,
     ],
     [
-      "the served ReplayNode records the digest",
+      "the served GuardianGovernanceReplayNode records the digest",
       [SANDBOX.executed.after],
       /; nothing has been submitted; the flow service reports the digest consumed \(unverified; the ledger decides on submit\)$/,
     ],
     [
-      "the served ReplayNode fails the anchor check",
+      "the served GuardianGovernanceReplayNode fails the anchor check",
       [replayNodeOfAnotherTrie()],
       /; nothing has been submitted; the flow service returned a node that fails the anchor check \(the GuardianGovernanceReplayNode .* has namespace .*, not the NttManager's .*\)$/,
     ],
     [
-      "the ReplayNode read fails",
+      "the GuardianGovernanceReplayNode read fails",
       [],
       /; nothing has been submitted; the flow service did not answer whether the digest is consumed$/,
     ],
   ] as const)(
-    "a mint flow 404 reports what the served ReplayNode says of the digest: %s",
+    "a mint flow 404 reports what the served GuardianGovernanceReplayNode says of the digest: %s",
     async (_caseName, flows, expected) => {
       const setPeerFlows = flowSourceOf(flows, SANDBOX.managers);
       const source: NttFlowSource = {

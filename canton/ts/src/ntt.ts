@@ -129,6 +129,12 @@ export interface CantonNttSettings {
   corePackageIds?: CorePackageIds;
   /** The deployment's mode; when set, every flow must agree */
   mode?: Ntt.Mode;
+  /**
+   * Contract id of the reserve custodian's TransferPreapproval (lock/unlock); the deployment publishes it. Each
+   * transfer names it to the flow service, which then reads it by id: a flood of other preapprovals cannot stop
+   * the transfer flow. A transfer option of the same name replaces it for one transfer.
+   */
+  custodianPreapprovalContractId?: string;
 }
 
 /**
@@ -201,6 +207,19 @@ export interface CantonNttRedeemOptions extends Ntt.RedeemOptions {
    */
   recipientPreapprovalContractId?: string;
 }
+
+/** The anchor-check context that pins the served preapproval to the named one */
+function namedPreapprovalContext(
+  preapprovalParameters: Readonly<Record<string, string>>
+): FlowContext {
+  const named = preapprovalParameters["preapproval"];
+  return named === undefined ? {} : { namedPreapprovalContractId: named };
+}
+
+/** Transfer flow parameters for a read that uses only the other roles: the service reads no preapproval list */
+const TRANSFER_FLOW_WITHOUT_PREAPPROVAL: Readonly<Record<string, string>> = {
+  "omit-preapproval": "true",
+};
 
 /** The flow parameters that name a caller-supplied preapproval contract id */
 function preapprovalFlowParameters(
@@ -417,6 +436,13 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     const settings = contracts.ntt.canton ?? {};
     if (settings.reserveCustodian !== undefined)
       parseCantonPartyId(settings.reserveCustodian);
+    if (settings.custodianPreapprovalContractId !== undefined) {
+      parseCantonContractId(settings.custodianPreapprovalContractId);
+      if (settings.mode === "burning")
+        throw new Error(
+          "contracts.ntt.canton.custodianPreapprovalContractId names a TransferPreapproval of the lock/unlock reserve; a burning deployment has none"
+        );
+    }
     this.nttPackageIds = pinnedNttPackageIds(network, settings.nttPackageIds);
     this.corePackageIds = pinnedCorePackageIds(
       network,
@@ -673,7 +699,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     return (
       await this.verifiedFlow(
         "transfer",
-        {},
+        TRANSFER_FLOW_WITHOUT_PREAPPROVAL,
         { uses: [FLOW_ROLES.NttManager] },
         policy
       )
@@ -871,11 +897,9 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     _options: Ntt.TransferOptions
   ): Promise<bigint> {
     return flowCoreState(
-      await this.verifiedFlow(
-        "transfer",
-        {},
-        { uses: [FLOW_ROLES.NttManager, FLOW_ROLES.CoreState] }
-      )
+      await this.verifiedFlow("transfer", TRANSFER_FLOW_WITHOUT_PREAPPROVAL, {
+        uses: [FLOW_ROLES.NttManager, FLOW_ROLES.CoreState],
+      })
     ).messageFee;
   }
 
@@ -1101,7 +1125,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     // the flow's manager may trail the admin's view by the service cache; it must be the same deployment
     const flow = await this.verifiedFlow(
       "transfer",
-      {},
+      TRANSFER_FLOW_WITHOUT_PREAPPROVAL,
       {
         uses: [
           FLOW_ROLES.NttManager,
@@ -1356,7 +1380,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       this.anchorPolicy();
     const flow = await this.verifiedFlow(
       "transfer",
-      {},
+      TRANSFER_FLOW_WITHOUT_PREAPPROVAL,
       { uses: [FLOW_ROLES.NttManager, FLOW_ROLES.LockedLedger] },
       policy
     );
@@ -1527,7 +1551,11 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       throw new NttAnchorError(
         "a transfer needs the configured reserve custodian (contracts.ntt.canton.reserveCustodian)"
       );
-    const flow = await this.verifiedFlow("transfer", preapprovalParameters);
+    const flow = await this.verifiedFlow(
+      "transfer",
+      preapprovalParameters,
+      namedPreapprovalContext(preapprovalParameters)
+    );
     const { manager } = flow;
     if (manager.paused) throw new NttAnchorError("the NttManager is paused");
     // amount is in the manager's tokenDecimals; a config or caller scale that differs would move a multiple.
@@ -1662,7 +1690,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       options.recipientManager.toUint8Array()
     );
     const preapprovalParameters = preapprovalFlowParameters(
-      options.custodianPreapprovalContractId
+      options.custodianPreapprovalContractId ??
+        this.settings.custodianPreapprovalContractId
     );
     const build = () =>
       this.transferEnvelope(
@@ -1826,7 +1855,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       flow = await this.verifiedFlow(
         flowName,
         { digest, recipient, ...preapprovalParameters },
-        { recipient }
+        { recipient, ...namedPreapprovalContext(preapprovalParameters) }
       );
     } catch (err) {
       if (!(err instanceof NttFlowServiceError && err.notFound)) throw err;

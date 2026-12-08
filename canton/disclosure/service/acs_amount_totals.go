@@ -90,13 +90,13 @@ func (c *httpACSClient) ActiveContractAmountTotals(ctx context.Context, query am
 		return amountTotalsRead{}, err
 	}
 	readAt := c.now()
-	resp, err := c.sendUpstreamRequest(ctx, "active-contracts", http.MethodPost, "/v2/state/active-contracts", bodyBytes)
+	resp, err := c.sendUpstreamRequest(ctx, "active-contracts", http.MethodPost, activeContractsPathWithLimit, bodyBytes)
 	if err != nil {
 		return amountTotalsRead{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusRequestEntityTooLarge {
-		return amountTotalsRead{}, fmt.Errorf("%w: template %s: %w", errUpstreamListLimitExceeded, query.contracts.template, newUpstreamHTTPError("active-contracts", resp))
+		return amountTotalsRead{}, fmt.Errorf("%w: template %s: %w", errUpstreamListLimitExceeded, query.contracts.template, c.newParticipantListLimitError(resp))
 	}
 	if resp.StatusCode != http.StatusOK {
 		return amountTotalsRead{}, newUpstreamHTTPError("active-contracts", resp)

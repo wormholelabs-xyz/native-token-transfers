@@ -74,7 +74,7 @@ fill the cap.
   | `mint`         | `manager`, `digest`, `recipient`, `preapproval` (optional)                                                                  |
   | `set-peer`     | `manager`, `digest`                                                                                                         |
   | `accept-admin` | `manager`, `digest`, `preapproval` (optional)                                                                               |
-  | `transfer`     | `manager`, `preapproval` (optional)                                                                                         |
+  | `transfer`     | `manager`, `preapproval` (optional), `omit-preapproval` (bool, optional, not with `preapproval`)                            |
   | `register`     | `admin`, `instrument-admin`, `instrument-id`, `gg` (optional), `by-vaa` (bool, optional), `vaa-digest` (with `by-vaa=true`) |
   | `consolidate`  | `manager`                                                                                                                   |
 
@@ -91,17 +91,23 @@ fill the cap.
 | `accept-admin` | The `TransferPreapproval` of `nttCustody`          |
 
 With `preapproval`, the service reads that contract by its contract ID. It
-reads no preapproval list. The contract must have the template of the row,
-the owner of the row, and the instrument of the deployment. Each other
-contract gives 409. When the reader parties cannot see the contract, `mint`
-gives 404 and the other flows name the role in `missing`. These requests
-also give 409:
+reads no preapproval list. The read is at the current ledger state, not at
+the offset of the other contracts of the response. The contract must have
+the template of the row, the owner of the row, and the instrument of the
+deployment. Each other contract gives 422. When the reader parties cannot
+see the contract, each of the four flows returns 200 and names the role in
+`missing`. These requests give 409:
 
 - `transfer` or `accept-admin` with `preapproval` for a burn/mint deployment.
 - `accept-admin` with `preapproval` when the custody pot is empty.
 
-`manager` is the manager address and `digest` is the VAA hash. Each is a hex
-string of 64 characters. `recipient`, `gg`, `admin` and `instrument-admin` are
+`transfer` with `omit-preapproval=true` serves the flow without the
+`custodian TransferPreapproval` role, in `disclosures` and in `missing`. The
+service then reads no preapproval. A client that uses only the other roles
+sends it. `omit-preapproval=true` with `preapproval` gives 400.
+
+`manager` is the manager address and `digest` is the VAA hash. Each is 64
+lowercase hex characters. A value with uppercase or white space gives 400. `recipient`, `gg`, `admin` and `instrument-admin` are
 party ids with the format
 `<hint>::1220<fingerprint>`. The hint has 1 to 185 characters from
 `[A-Za-z0-9 :_-]`. This is the Canton party character set. The service
@@ -509,10 +515,14 @@ The service checks the limit in these ways:
 - At startup, it refuses a `--participant-list-limit` below 100 000. The
   JSON Ledger API has no call that returns the limit. Thus the flag is the
   declared value.
-- Each 413 response body states the limit of the participant. When a 413
-  states a limit below 100 000, `/v1/readyz` returns 503 with
+- Each 413 response body states the limit of the participant. The service
+  reads 64 KiB of the body or less to find it. When a 413 states a limit
+  below 100 000, `/v1/readyz` returns 503 with
   `participant list limit below the scan bound`. This state stays until the
-  service restarts.
+  service restarts. This is deliberate: a change of the participant limit
+  needs a participant restart, and the operator then restarts the service
+  with the correct `--participant-list-limit`.
+- The `Coin` totals read of the registry also reports its 413 limit.
 - Each list request asks for 100 001 contracts or fewer (the `limit` query
   parameter). A participant with a higher limit thus stops at 100 001
   contracts. The scan bound of the service then refuses the list.
@@ -530,14 +540,31 @@ A client that names its opt-in contract with `preapproval` is never stopped
 by a preapproval flood: the service reads no preapproval list. A client that
 does not name it reads the list. A flood of more than 100 000 preapprovals
 then gives `over_capacity` to that client. The recipient's own wallet knows
-the contract ID. A relayer gets it from the recipient.
+the contract ID. A relayer gets it from the recipient. The deployment
+publishes the contract ID of the `TransferPreapproval` of its reserve
+custodian. A client that reads the `transfer` flow only for the manager,
+the `CoreState`, the `Emitter` or the `LockedLedger` sends
+`omit-preapproval=true`, and the service reads no preapproval.
 
 The flows also read the `NttManager`, `LockedLedger` and `Emitter` lists.
-Each new contract of these templates costs a registration fee. Above 100 000
-contracts of one template, the flows that read it give `over_capacity`. The
-transceiver `Emitter` read stays a list read. The core disclosure service has
-no `Emitter` route, the `NttManager` holds the emitter ID and not its
-contract ID, and each publish replaces the `Emitter` contract.
+Each new `NttManager` and each new `Emitter` costs the `EmitterRegistry`
+`registrationFee`. A registration also costs the `ReplayRootRegistry`
+`claimFee`. The core sets a floor on each fee: `minimumRegistrationFee = 1`
+and `minimumClaimFee = 1`, in units of 10^-10 of the fee instrument
+(`Wormhole.Core.State`). The genesis sets the real fees.
+Each of `SetRegistrationFee` and `SetClaimFee` changes its fee. The new fee
+is from the floor to `maxOnboardingFee`. Thus 100 000 `Emitter` contracts cost at least
+100 000 times `registrationFee`.
+
+Above 100 000 contracts of one template, the flows that read it give
+`over_capacity`. This is a design property for the `Emitter` list: an
+`Emitter` flood above 100 000 contracts stops the `transfer` and `set-peer`
+flows, also with a named preapproval. The transceiver `Emitter` read stays a
+list read, for these reasons:
+
+- The core disclosure service has no `Emitter` route.
+- The `NttManager` holds the emitter ID, not its contract ID.
+- Each publish replaces the `Emitter` contract.
 
 The service can hold 8 upstream responses at one time, each up to 64 MiB.
 Set the memory limit of the container to more than 512 MiB.

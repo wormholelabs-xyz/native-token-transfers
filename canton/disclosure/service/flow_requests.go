@@ -5,7 +5,6 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
-	"strings"
 )
 
 // maxFlowQueryBytes bounds the raw query string of each flow request other than register, and of
@@ -67,7 +66,7 @@ var flowParamNames = map[string][]string{
 	"mint":         {"manager", "digest", "recipient", "preapproval"},
 	"set-peer":     {"manager", "digest"},
 	"accept-admin": {"manager", "digest", "preapproval"},
-	"transfer":     {"manager", "preapproval"},
+	"transfer":     {"manager", "preapproval", "omit-preapproval"},
 	"register":     {"gg", "by-vaa", "admin", "instrument-admin", "instrument-id", "vaa-digest"},
 	"consolidate":  {"manager"},
 }
@@ -129,19 +128,18 @@ func parseHex64Param(raw, paramName string) (vaaDigestHex, error) {
 	return vaaDigestHex{vaaDigestHexText: lowercaseHex}, err
 }
 
-// parseHex64 lowercases raw and requires exactly 64 hex characters (32 bytes): the lowercase
-// form of the Daml 32-byte types (NttManagerAddress, VaaDigest).
+// parseHex64 requires exactly 64 lowercase hex characters (32 bytes): the canonical form of the
+// Daml 32-byte types (NttManagerAddress, VaaDigest). It refuses white space and uppercase.
 func parseHex64(raw, paramName string) (string, error) {
-	trimmedHex := strings.ToLower(strings.TrimSpace(raw))
-	if len(trimmedHex) != 64 {
-		return "", newFlowError(http.StatusBadRequest, "%s must be exactly 64 hex characters, got %d", paramName, len(trimmedHex))
+	if len(raw) != 64 {
+		return "", newFlowError(http.StatusBadRequest, "%s must be exactly 64 lowercase hex characters, got %d bytes", paramName, len(raw))
 	}
-	for _, character := range trimmedHex {
+	for _, character := range raw {
 		if !(character >= '0' && character <= '9') && !(character >= 'a' && character <= 'f') {
-			return "", newFlowError(http.StatusBadRequest, "%s must be hex, got %q", paramName, truncateForError(raw))
+			return "", newFlowError(http.StatusBadRequest, "%s must be lowercase hex, got %q", paramName, truncateForError(raw))
 		}
 	}
-	return trimmedHex, nil
+	return raw, nil
 }
 
 // preapprovalContractID is the contract id of the DepositPreapproval or TransferPreapproval that a
@@ -163,6 +161,19 @@ func parsePreapprovalParam(params map[string]string) (*preapprovalContractID, er
 		return nil, newFlowError(http.StatusBadRequest, "preapproval is not a contract id: %s", truncateForError(err.Error()))
 	}
 	return &preapprovalContractID{preapprovalContractIDValue: parsedContractID}, nil
+}
+
+// parseOmitPreapprovalParam reads the transfer flow's omit-preapproval bool. An absent value is false.
+func parseOmitPreapprovalParam(params map[string]string) (bool, error) {
+	rawOmit, present, err := optionalParam(params, "omit-preapproval")
+	if err != nil || !present {
+		return false, err
+	}
+	omitPreapproval, err := strconv.ParseBool(rawOmit)
+	if err != nil {
+		return false, newFlowError(http.StatusBadRequest, "omit-preapproval must be a bool, got %q", truncateForError(rawOmit))
+	}
+	return omitPreapproval, nil
 }
 
 // parseByVAA reads the register flow's by-vaa value. An absent value is false.
@@ -211,6 +222,9 @@ type acceptAdminRequest struct {
 type transferRequest struct {
 	manager          managerAddressHex
 	namedPreapproval *preapprovalContractID // optional: the reserve custodian TransferPreapproval
+	// omitPreapproval serves the flow without the reserve custodian TransferPreapproval, for a
+	// client that uses only the other roles. Exclusive with namedPreapproval.
+	omitPreapproval bool
 }
 
 type registerRequest struct {
@@ -301,7 +315,14 @@ func parseFlowRequest(flowName, rawQuery string) (flowRequest, error) {
 		if err != nil {
 			return nil, err
 		}
-		return transferRequest{manager: manager, namedPreapproval: namedPreapproval}, nil
+		omitPreapproval, err := parseOmitPreapprovalParam(params)
+		if err != nil {
+			return nil, err
+		}
+		if omitPreapproval && namedPreapproval != nil {
+			return nil, newFlowError(http.StatusBadRequest, "omit-preapproval=true and preapproval exclude each other")
+		}
+		return transferRequest{manager: manager, namedPreapproval: namedPreapproval, omitPreapproval: omitPreapproval}, nil
 	case "consolidate":
 		manager, err := parseManagerParam(params)
 		if err != nil {

@@ -449,9 +449,7 @@ func (c *httpACSClient) ActiveContracts(ctx context.Context, query activeContrac
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusRequestEntityTooLarge {
-		listLimitErr := newUpstreamHTTPError("active-contracts", resp)
-		c.reportParticipantListLimit(listLimitErr)
-		return nil, fmt.Errorf("%w: template %s: %w", errUpstreamListLimitExceeded, query.template, listLimitErr)
+		return nil, fmt.Errorf("%w: template %s: %w", errUpstreamListLimitExceeded, query.template, c.newParticipantListLimitError(resp))
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, newUpstreamHTTPError("active-contracts", resp)
@@ -466,14 +464,25 @@ func (c *httpACSClient) ActiveContracts(ctx context.Context, query activeContrac
 // activeContractsPathWithLimit asks the participant for at most one contract past the scan bound.
 var activeContractsPathWithLimit = "/v2/state/active-contracts?limit=" + strconv.Itoa(maxScannedContractsPerQuery+1)
 
-// reportParticipantListLimit passes the limit that a participant 413 body states to the check.
-func (c *httpACSClient) reportParticipantListLimit(listLimitErr *upstreamHTTPError) {
-	if c.participantListLimitReports == nil {
-		return
+// maxParticipantListLimitBodyBytes bounds the read of a participant 413 body. The stated limit can
+// follow a long error context.
+const maxParticipantListLimitBodyBytes = 64 << 10
+
+// newParticipantListLimitError reads at most maxParticipantListLimitBodyBytes of a participant 413
+// body, passes its stated limit to the check, and keeps maxLoggedUpstreamBodyBytes for the log.
+func (c *httpACSClient) newParticipantListLimitError(resp *http.Response) *upstreamHTTPError {
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		panic(fmt.Sprintf("disclosure-service: participant list limit error for HTTP %d", resp.StatusCode))
 	}
-	if reportedLimit, found := parseReportedParticipantListLimit(listLimitErr.bodyExcerpt); found {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxParticipantListLimitBodyBytes))
+	if reportedLimit, found := parseReportedParticipantListLimit(body); found && c.participantListLimitReports != nil {
 		c.participantListLimitReports.recordReportedLimit(reportedLimit)
 	}
+	bodyExcerpt := body
+	if len(bodyExcerpt) > maxLoggedUpstreamBodyBytes {
+		bodyExcerpt = bodyExcerpt[:maxLoggedUpstreamBodyBytes]
+	}
+	return &upstreamHTTPError{operation: "active-contracts", statusCode: resp.StatusCode, bodyExcerpt: bodyExcerpt}
 }
 
 // marshalActiveContractsRequest builds the request body: one template filter per reader party.

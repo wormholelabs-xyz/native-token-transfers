@@ -249,7 +249,7 @@ func TestFlowsIgnoreStrangerContractsBeyondCap(t *testing.T) {
 	}{
 		{"mint: 1001 stranger DepositPreapproval plus the real one", mintFixtures(append(append([]string{}, strangerDeposits...), realDeposit)...), "mint", mintQuery, http.StatusOK, roleDepositPreapproval, "dep-real"},
 		{"transfer: 1001 stranger TransferPreapproval plus the real one", transferFixtures(append(append([]string{}, strangerTransferPreapprovals...), lockUnlock.transferPreapprovalJSON(lockUnlock.reserveCustodian()))...), "transfer", "manager=" + lockUnlock.managerAddr, http.StatusOK, roleCustodianTransferPreapproval, "pre-" + lockUnlock.reserveCustodian()},
-		{"release: 1001 ReplayNode of other namespaces plus 16 of ours", releaseFixtures, "release", "manager=" + lockUnlock.managerAddr + "&digest=" + lockUnlock.digest, http.StatusOK, roleCoveringGuardianGovernanceReplayNode, testContractID("node-c")},
+		{"release: 1001 GuardianGovernanceReplayNode of other namespaces plus 16 of ours", releaseFixtures, "release", "manager=" + lockUnlock.managerAddr + "&digest=" + lockUnlock.digest, http.StatusOK, roleCoveringGuardianGovernanceReplayNode, testContractID("node-c")},
 		{"mint: two real DepositPreapproval is ambiguous", mintFixtures(realDeposit, strings.Replace(realDeposit, "dep-real", "dep-real-2", 1)), "mint", mintQuery, http.StatusInternalServerError, "", ""},
 		{"transfer: nine real custodian preapprovals exceed the match cap", transferFixtures(nineCustodianPreapprovals...), "transfer", "manager=" + lockUnlock.managerAddr, http.StatusServiceUnavailable, "", ""},
 	}

@@ -320,6 +320,35 @@ export interface FlowContext {
    * its absence is not an error. Default: every role of the flow.
    */
   uses?: readonly string[];
+  /**
+   * The preapproval contract id the request named (the `preapproval` flow parameter); the served preapproval role
+   * must be that contract
+   */
+  namedPreapprovalContractId?: string;
+}
+
+/** The role that serves the preapproval a flow request names */
+const NAMED_PREAPPROVAL_ROLE: Readonly<Partial<Record<NttFlowName, string>>> = {
+  transfer: FLOW_ROLES.custodianTransferPreapproval,
+  release: FLOW_ROLES.recipientTransferPreapproval,
+  mint: FLOW_ROLES.DepositPreapproval,
+};
+
+/** Requires the served preapproval role, when served, to be the named contract */
+function checkServedPreapprovalIsNamed(
+  flow: NttFlowName,
+  roles: ReadonlyMap<string, DisclosedContract>,
+  namedPreapprovalContractId: string | undefined
+): void {
+  if (namedPreapprovalContractId === undefined) return;
+  const role = NAMED_PREAPPROVAL_ROLE[flow];
+  if (role === undefined)
+    throw new NttAnchorError(`the ${flow} flow takes no named preapproval`);
+  const served = roles.get(role);
+  if (served !== undefined && served.contractId !== namedPreapprovalContractId)
+    throw new NttAnchorError(
+      `the ${flow} flow serves ${role} ${served.contractId}, not the named preapproval ${namedPreapprovalContractId}`
+    );
 }
 
 function roleSpecs(
@@ -513,6 +542,11 @@ export function verifyFlow(
     roles.set(entry.role, entry);
     disclosures.push(entry);
   }
+  checkServedPreapprovalIsNamed(
+    flow.flow,
+    roles,
+    context.namedPreapprovalContractId
+  );
   const preapprovalNeeded = needsTransferPreapproval(roles);
   const used = (role: string) =>
     role === FLOW_ROLES.NttManager ||

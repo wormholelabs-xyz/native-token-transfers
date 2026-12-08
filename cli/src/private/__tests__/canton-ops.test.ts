@@ -65,7 +65,7 @@ function fakeNetwork(routes: Record<string, Reply[]>) {
       method: init.method ?? "GET",
       body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
     });
-    const withQuery = `${parsed.pathname}${parsed.search}`;
+    const withQuery = recordedRouteKey(parsed);
     const queue =
       queues.get(withQuery) ?? queues.get(parsed.pathname) ?? undefined;
     if (!queue || queue.length === 0)
@@ -75,11 +75,47 @@ function fakeNetwork(routes: Record<string, Reply[]>) {
     const reply = queue.length > 1 ? queue.shift()! : queue[0]!;
     if ("error" in reply) throw reply.error;
     return new Response(
-      JSON.stringify(filteredManagersReply(parsed, reply.json)),
+      JSON.stringify(
+        flowWithoutOmittedPreapproval(
+          parsed,
+          filteredManagersReply(parsed, reply.json)
+        )
+      ),
       { status: reply.status ?? 200 }
     );
   };
   return { fetchFunction, requests };
+}
+
+/** The route key of a request: a flow request without its preapproval parameters, as the flows were recorded */
+function recordedRouteKey(url: URL): string {
+  if (!url.pathname.startsWith("/v1/flows/"))
+    return `${url.pathname}${url.search}`;
+  const recordedParameters = new URLSearchParams(url.search);
+  recordedParameters.delete("preapproval");
+  recordedParameters.delete("omit-preapproval");
+  const query = recordedParameters.toString();
+  return query === "" ? url.pathname : `${url.pathname}?${query}`;
+}
+
+/** The flow service answer to omit-preapproval=true: the transfer flow without the custodian role */
+function flowWithoutOmittedPreapproval(url: URL, json: unknown): unknown {
+  if (url.searchParams.get("omit-preapproval") !== "true") return json;
+  const flow = json as {
+    disclosures?: Array<{ role: string }>;
+    missing?: Array<{ role: string }>;
+  };
+  if (!Array.isArray(flow.disclosures) || !Array.isArray(flow.missing))
+    return json;
+  return {
+    ...flow,
+    disclosures: flow.disclosures.filter(
+      (entry) => entry.role !== "custodian TransferPreapproval"
+    ),
+    missing: flow.missing.filter(
+      (entry) => entry.role !== "custodian TransferPreapproval"
+    ),
+  };
 }
 
 /** The flow service filter of /v1/managers?managerAddress= over a recorded managers body */
@@ -753,7 +789,7 @@ describe("cantonRedeem", () => {
     expect(context.submits()).toHaveLength(0);
   });
 
-  test("404 for mint: nothing is submitted, and an unread ReplayNode leaves the digest state open", async () => {
+  test("404 for mint: nothing is submitted, and an unread GuardianGovernanceReplayNode leaves the digest state open", async () => {
     const context = setup({
       deployment: "sbxburn",
       routes: {
@@ -903,7 +939,7 @@ describe("named preapprovals (flow service list floods)", () => {
       ).toThrow(expected);
       return;
     }
-    expect(
+    expect<string | undefined>(
       parseCantonPreapprovalFlag(raw, "--recipient-preapproval", applies)
     ).toBe(expected);
   });

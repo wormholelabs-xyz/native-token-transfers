@@ -149,7 +149,7 @@ describe("getIsExecuted and getIsApproved", () => {
   const sourceOf = (recorded: { flowUrl: string; flow: unknown }) =>
     flowSourceOf([recorded], SANDBOX.managers);
 
-  it("reads the consumed set of the covering ReplayNode: false before the redeem, true after", async () => {
+  it("reads the consumed set of the covering GuardianGovernanceReplayNode: false before the redeem, true after", async () => {
     const before = nttOf("burning", {
       flowSource: sourceOf(SANDBOX.executed.before),
     });
@@ -192,7 +192,7 @@ describe("getIsExecuted and getIsApproved", () => {
     ).rejects.toThrow(/The VAA is for manager .*, not the configured/);
   });
 
-  it("refuses a ReplayNode of another trie, and one that does not cover the digest", async () => {
+  it("refuses a GuardianGovernanceReplayNode of another trie, and one that does not cover the digest", async () => {
     // The release flow's node is in the lock/unlock deployment's namespace.
     const otherTrie = copy(SANDBOX.executed.after.flow) as FlowBody;
     otherTrie.disclosures = otherTrie.disclosures.map((entry) =>
@@ -210,8 +210,8 @@ describe("getIsExecuted and getIsApproved", () => {
     ).rejects.toThrow(/has namespace .*, not the NttManager's/);
   });
 
-  it("refuses another contract's blob in the ReplayNode's place", async () => {
-    // A CoreState blob under the ReplayNode's role and template id: same package and signer.
+  it("refuses another contract's blob in the GuardianGovernanceReplayNode's place", async () => {
+    // A CoreState blob under the GuardianGovernanceReplayNode's role and template id: same package and signer.
     // (Layout mismatches inside a GuardianGovernanceReplayNode blob: nttContracts.test.ts, decodeGuardianGovernanceReplayNode.)
     const wrongLayout = copy(SANDBOX.executed.after.flow) as FlowBody;
     const coreState = entryOf(wrongLayout, "CoreState");

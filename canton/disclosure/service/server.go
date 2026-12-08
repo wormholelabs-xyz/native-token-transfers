@@ -233,7 +233,7 @@ var flowIndexEndpoints = []map[string]any{
 		"mint":         {"manager", "digest", "recipient", "preapproval (optional)"},
 		"set-peer":     {"manager", "digest"},
 		"accept-admin": {"manager", "digest", "preapproval (optional)"},
-		"transfer":     {"manager", "preapproval (optional)"},
+		"transfer":     {"manager", "preapproval (optional)", "omit-preapproval (optional bool, not with preapproval)"},
 		"register":     {"admin", "instrument-admin", "instrument-id", "gg (optional)", "by-vaa (optional bool)", "vaa-digest (with by-vaa)"},
 		"consolidate":  {"manager"},
 	}},

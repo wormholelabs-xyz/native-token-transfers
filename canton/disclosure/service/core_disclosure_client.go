@@ -95,7 +95,7 @@ func replayRootRegistryLookup() coreContractLookup {
 	return coreContractLookup{routePath: coreRouteReplayRootRegistry, templateTail: tailReplayRootRegistry, role: roleReplayRootRegistry}
 }
 
-func coveringReplayNodeLookup(consumer partyID, namespace string, digest vaaDigestHex) coreContractLookup {
+func coveringGuardianGovernanceReplayNodeLookup(consumer partyID, namespace string, digest vaaDigestHex) coreContractLookup {
 	return coreContractLookup{
 		routePath:    coreRouteReplayNode,
 		query:        url.Values{"consumer": {string(consumer)}, "namespace": {namespace}, "digest": {digest.vaaDigestHexText}},
