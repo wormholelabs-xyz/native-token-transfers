@@ -641,11 +641,11 @@ func (srv *server) handleTransferFactory(w http.ResponseWriter, r *http.Request)
 }
 
 // assembleTransferFactory mirrors TransferFactory_Transfer (CoinFactory.daml:56-77) and
-// transferCore (CoinTransfer.daml:151-168).
+// transferCore (CoinTransfer.daml:152-169).
 //
 // SECURITY: offer is the fallback when no usable preapproval is known. With no preapproval value,
 // lookupTransferPreapprovalCid gives None (CoinTransfer.daml:20-24), and the factory creates a
-// CoinTransferInstruction for the receiver (CoinTransfer.daml:168, CoinFactory.daml:69-77).
+// CoinTransferInstruction for the receiver (CoinTransfer.daml:169, CoinFactory.daml:69-77).
 func (srv *server) assembleTransferFactory(ctx context.Context, registry *registryConfig, transfer requestedTransfer, excludeDebugFields bool) (*transferFactoryWithChoiceContext, error) {
 	if err := checkInstrumentOfRegistry(transfer.expectedAdmin, transfer.instrument, registry.adminParty); err != nil {
 		return nil, err
@@ -695,7 +695,7 @@ func (srv *server) assembleTransferFactory(ctx context.Context, registry *regist
 }
 
 // handleTransferInstructionChoiceContext serves accept, reject and withdraw for a
-// CoinTransferInstruction. The choice bodies (CoinTransfer.daml:77-88) only create Coins, and
+// CoinTransferInstruction. The choice bodies (CoinTransfer.daml:78-89) only create Coins, and
 // each controller is a stakeholder: the context is empty.
 //
 // SECURITY: the reply is the same for every well-formed id. A read as gg would show a caller
@@ -726,7 +726,7 @@ func (srv *server) handleTransferInstructionChoiceContext(w http.ResponseWriter,
 // allocation-instruction-v1 and allocation-v1
 // ---------------------------------------------------------------------------
 
-// handleAllocationFactory mirrors AllocationFactory_Allocate (CoinFactory.daml:87-104): the
+// handleAllocationFactory mirrors AllocationFactory_Allocate (CoinFactory.daml:87-109): the
 // disclosure set is the CoinFactory, and the context data is empty.
 func (srv *server) handleAllocationFactory(w http.ResponseWriter, r *http.Request) {
 	registry, ok := srv.beginRegistryRequest(w, r)
@@ -769,7 +769,7 @@ func (srv *server) handleAllocationFactory(w http.ResponseWriter, r *http.Reques
 }
 
 // handleAllocationChoiceContext serves execute-transfer, withdraw and cancel for a CoinAllocation.
-// The choice bodies (CoinAllocation.daml:22-36) only create Coins, and each controller is a
+// The choice bodies (CoinAllocation.daml:24-38) only create Coins, and each controller is a
 // stakeholder: the context is empty.
 //
 // SECURITY: the reply is the same for every well-formed id. A read as gg would show a caller

@@ -3,15 +3,16 @@ package main
 // CIP-0056 off-ledger registry API, v1, for the burn/mint instruments the registry admin (gg)
 // administers. Response shapes follow openapi/*.yaml. Each choice context comes from its choice
 // body in the token-cip0056 package. The line numbers are for the sources in the vendored
-// canton/dars/token-cip0056-0.2.0.dar (CantonExamples b448589, tokens/cip0056/daml/Token/CIP0056):
+// canton/dars/token-cip0056-0.3.0.dar (CantonExamples tag token-cip0056-v0.3.0,
+// tokens/cip0056/daml/Token/CIP0056):
 //
-//   - TransferFactory_Transfer (CoinFactory.daml:56-77, CoinTransfer.daml:151-168): the sender
+//   - TransferFactory_Transfer (CoinFactory.daml:56-77, CoinTransfer.daml:152-169): the sender
 //     cannot see the CoinFactory (signatory admin only). transferCore exercises the receiver's
 //     TransferPreapproval (signatory owner, observer admin) when extraArgs.context carries its id
-//     under transferPreapprovalContextKey (CoinTransfer.daml:17-24, 163-167).
-//   - AllocationFactory_Allocate (CoinFactory.daml:87-104): the sender cannot see the CoinFactory.
-//   - TransferInstruction accept/reject/withdraw (CoinTransfer.daml:77-88) and Allocation
-//     execute-transfer/cancel/withdraw (CoinAllocation.daml:22-36) only create Coins; their
+//     under transferPreapprovalContextKey (CoinTransfer.daml:17-24, 164-168).
+//   - AllocationFactory_Allocate (CoinFactory.daml:87-109): the sender cannot see the CoinFactory.
+//   - TransferInstruction accept/reject/withdraw (CoinTransfer.daml:78-89) and Allocation
+//     execute-transfer/cancel/withdraw (CoinAllocation.daml:24-38) only create Coins; their
 //     controllers are stakeholders of the instruction or allocation. The context is empty.
 
 import (
