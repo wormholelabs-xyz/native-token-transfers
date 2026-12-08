@@ -102,7 +102,7 @@ export function recordedFlowSource(
       | "release";
     return {
       flow,
-      parameters: Object.fromEntries(url.searchParams.entries()),
+      parameters: recordedFlowParameters(url),
       response: parseFlowResponse(recorded.flow, flow),
     };
   });
@@ -112,6 +112,16 @@ export function recordedFlowSource(
       managers: parseManagersResponse(managersResponse),
     })
   );
+}
+
+/** A recorded flow URL's parameters without the service parameters that withServiceFlowParameters strips */
+function recordedFlowParameters(url: URL): Record<string, string> {
+  const {
+    preapproval: _preapproval,
+    "omit-preapproval": _omitPreapproval,
+    ...recordedParameters
+  } = Object.fromEntries(url.searchParams.entries());
+  return recordedParameters;
 }
 
 /**
@@ -193,7 +203,7 @@ export function flowSourceOf(
         const flow = url.pathname.split("/").at(-1) as NttFlowName;
         return {
           flow,
-          parameters: Object.fromEntries(url.searchParams.entries()),
+          parameters: recordedFlowParameters(url),
           response: parseFlowResponse(recorded.flow, flow),
         };
       }),

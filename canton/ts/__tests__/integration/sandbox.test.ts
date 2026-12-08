@@ -333,9 +333,15 @@ else
           0n
         );
       }
-      named["managers"] = recorded.find(
-        (entry) => entry.url === "/v1/managers"
-      )?.body;
+      // The SDK reads one manager per request; the fixture needs the full list.
+      const listedManagerAddresses = (await flowSource.managers()).map(
+        (manager) => manager.managerAddress
+      );
+      for (const deployment of [setup.burning, setup.locking, setup.owned])
+        expect(listedManagerAddresses).toContain(deployment.managerAddress);
+      named["managers"] = recorded
+        .filter((entry) => entry.url === "/v1/managers")
+        .at(-1)?.body;
     });
 
     it("redeems into the burning deployment with Mint, then refuses the replay", async () => {
