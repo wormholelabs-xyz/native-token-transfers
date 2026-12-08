@@ -403,8 +403,8 @@ export interface CantonSendJournalTestHooks {
   afterVanishedEntryObserved?: (commandId: CantonSendCommandId) => void;
   /** Runs after each directory fsync */
   afterDirectorySynced?: (directory: string) => void;
-  /** Replaces the ownership check of the parent directory walk (default: stat uid) */
-  isDirectoryOwnedByThisUser?: (directory: string) => boolean;
+  /** Replaces the stop check of the parent directory walk (default: owned, parent writable) */
+  couldThisUserHaveCreatedDirectory?: (directory: string) => boolean;
 }
 
 const RETRY_BOUND_ENTRY_FIELDS = [
@@ -775,34 +775,37 @@ export class CantonSendJournal {
     return path.join(this.directory, PARENT_DIRECTORIES_SYNCED_MARKER);
   }
 
-  private isDirectoryOwnedByThisUser(directory: string): boolean {
-    if (this.testHooks.isDirectoryOwnedByThisUser !== undefined)
-      return this.testHooks.isDirectoryOwnedByThisUser(directory);
+  /** Owned by this user, in a parent this user can write */
+  private couldThisUserHaveCreatedDirectory(directory: string): boolean {
+    if (this.testHooks.couldThisUserHaveCreatedDirectory !== undefined)
+      return this.testHooks.couldThisUserHaveCreatedDirectory(directory);
     const userId = process.getuid?.();
     if (userId === undefined)
-      throw new Error("the Canton send journal needs a POSIX user id");
-    return fs.statSync(directory).uid === userId;
+      throw new Error(
+        "the Canton send journal needs a POSIX user id; nothing has been submitted"
+      );
+    if (fs.statSync(directory).uid !== userId) return false;
+    try {
+      fs.accessSync(path.dirname(directory), fs.constants.W_OK);
+    } catch {
+      return false;
+    }
+    return true;
   }
 
-  /**
-   * Makes the links of the journal directory and of each parent this CLI can have created durable:
-   * syncs the parent of each directory this user owns, from the journal directory upward, then
-   * writes the marker. A run that stopped before the marker repeats the walk.
-   */
+  /** Until the marker exists: syncs the parent of each directory this user could have created, then writes the marker */
   private syncParentDirectoriesAndWriteMarker(): void {
     let directory = path.resolve(this.directory);
     const pathDepth = directory.split(path.sep).length;
     for (let step = 0; step < pathDepth; step++) {
       const parentDirectory = path.dirname(directory);
-      if (parentDirectory === directory) break;
-      if (!this.isDirectoryOwnedByThisUser(directory)) break;
+      const parentIsFileSystemRoot =
+        path.dirname(parentDirectory) === parentDirectory;
+      if (parentIsFileSystemRoot) break;
+      if (!this.couldThisUserHaveCreatedDirectory(directory)) break;
       this.syncDirectory(parentDirectory);
       directory = parentDirectory;
     }
-    if (!this.isDirectoryOwnedByThisUser(this.directory))
-      throw new Error(
-        `the Canton send journal ${this.directory} is not owned by this user`
-      );
     const descriptor = fs.openSync(
       this.parentDirectoriesSyncedMarkerPath(),
       "w",

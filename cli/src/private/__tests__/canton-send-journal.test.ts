@@ -1,6 +1,7 @@
 // The local journal of Canton sends: strict parsing, one entry per command id, bounded size.
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  chmodSync,
   closeSync,
   existsSync,
   lstatSync,
@@ -463,85 +464,128 @@ describe("CantonSendJournal capacity scan of a vanished entry", () => {
 describe("CantonSendJournal directory durability", () => {
   const PARENT_DIRECTORIES_SYNCED_MARKER = ".parent-directories-synced";
 
-  function nestedJournalOf() {
+  function nestedJournalOf(
+    hooks: (root: string) => CantonSendJournalTestHooks
+  ) {
     const root = mkdtempSync(path.join(tmpdir(), "canton-send-journal-root-"));
     directories.push(root);
     const journalDirectory = path.join(root, "a", "b", "journal");
     const syncedDirectories: string[] = [];
+    const rootHooks = hooks(root);
     const journal = new CantonSendJournal(journalDirectory, undefined, {
-      afterDirectorySynced: (directory) => syncedDirectories.push(directory),
-      isDirectoryOwnedByThisUser: (directory) => directory.startsWith(root),
+      ...rootHooks,
+      afterDirectorySynced: (directory) => {
+        syncedDirectories.push(directory);
+        rootHooks.afterDirectorySynced?.(directory);
+      },
     });
-    const parentSyncsUpToTheFirstForeignDirectory = [
-      path.join(root, "a", "b"),
-      path.join(root, "a"),
-      root,
-      path.dirname(root),
+    const markerPath = path.join(
       journalDirectory,
-    ];
+      PARENT_DIRECTORIES_SYNCED_MARKER
+    );
+    const parentSyncs = () =>
+      syncedDirectories.slice(0, syncedDirectories.indexOf(journalDirectory));
     return {
+      root,
       journal,
       journalDirectory,
       syncedDirectories,
-      parentSyncsUpToTheFirstForeignDirectory,
+      markerPath,
+      parentSyncs,
     };
   }
 
-  test("a new journal directory: the parent of each owned directory is synced, then the marker is written", () => {
-    const {
-      journal,
-      journalDirectory,
-      syncedDirectories,
-      parentSyncsUpToTheFirstForeignDirectory,
-    } = nestedJournalOf();
-    journal.createEntry(entryOf(1));
-    expect(syncedDirectories.slice(0, 5)).toEqual(
-      parentSyncsUpToTheFirstForeignDirectory
-    );
-    expect(
-      existsSync(path.join(journalDirectory, PARENT_DIRECTORIES_SYNCED_MARKER))
-    ).toBe(true);
+  const createdUnderRoot = (root: string) => ({
+    couldThisUserHaveCreatedDirectory: (directory: string) =>
+      directory.startsWith(root),
   });
 
-  test("a journal directory left by a run that stopped before the parent sync: the parents are synced again", () => {
-    const {
-      journal,
-      journalDirectory,
-      syncedDirectories,
-      parentSyncsUpToTheFirstForeignDirectory,
-    } = nestedJournalOf();
-    mkdirSync(journalDirectory, { recursive: true, mode: 0o700 });
-    journal.createEntry(entryOf(1));
-    expect(syncedDirectories.slice(0, 5)).toEqual(
-      parentSyncsUpToTheFirstForeignDirectory
-    );
-  });
+  test.each<[string, boolean]>([
+    ["a new journal directory", false],
+    ["a journal directory left by a run that stopped before the marker", true],
+  ])(
+    "%s: the parent of each directory this user could have created is synced, then the marker is written",
+    (_caseName, directoryExistsWithoutMarker) => {
+      const { root, journal, journalDirectory, markerPath, parentSyncs } =
+        nestedJournalOf(createdUnderRoot);
+      if (directoryExistsWithoutMarker)
+        mkdirSync(journalDirectory, { recursive: true, mode: 0o700 });
+      journal.createEntry(entryOf(1));
+      expect(parentSyncs()).toEqual([
+        path.join(root, "a", "b"),
+        path.join(root, "a"),
+        root,
+        path.dirname(root),
+      ]);
+      expect(existsSync(markerPath)).toBe(true);
+    }
+  );
 
   test("with the marker, only the journal directory is synced", () => {
-    const { journal, journalDirectory, syncedDirectories } = nestedJournalOf();
+    const { journal, journalDirectory, syncedDirectories } =
+      nestedJournalOf(createdUnderRoot);
     journal.createEntry(entryOf(1));
     syncedDirectories.length = 0;
     journal.createEntry(entryOf(2));
     expect(syncedDirectories).toEqual([journalDirectory]);
   });
 
-  test("the walk by real ownership syncs a chain of parents and never the file system root", () => {
+  test("every directory creatable (a root user): the walk stops below the file system root", () => {
+    const { root, journal, parentSyncs } = nestedJournalOf(() => ({
+      couldThisUserHaveCreatedDirectory: () => true,
+    }));
+    journal.createEntry(entryOf(1));
+    const synced = parentSyncs();
+    expect(synced[0]).toBe(path.join(root, "a", "b"));
+    for (let index = 1; index < synced.length; index++)
+      expect(synced[index]).toBe(path.dirname(synced[index - 1]!));
+    expect(synced).not.toContain(path.parse(root).root);
+    expect(path.dirname(synced.at(-1)!)).toBe(path.parse(root).root);
+  });
+
+  test("a journal directory this user could not have created: no parent sync, the marker is written", () => {
+    const { journal, parentSyncs, markerPath } = nestedJournalOf(() => ({
+      couldThisUserHaveCreatedDirectory: () => false,
+    }));
+    journal.createEntry(entryOf(1));
+    expect(parentSyncs()).toEqual([]);
+    expect(existsSync(markerPath)).toBe(true);
+  });
+
+  test("a failed parent sync writes no marker and no entry", () => {
+    let failingDirectory = "";
+    const { root, journal, markerPath } = nestedJournalOf((root) => ({
+      ...createdUnderRoot(root),
+      afterDirectorySynced: (directory) => {
+        if (directory === failingDirectory)
+          throw new Error(`fsync ${directory} failed`);
+      },
+    }));
+    failingDirectory = path.join(root, "a");
+    expect(() => journal.createEntry(entryOf(1))).toThrow(/fsync .* failed/);
+    expect(existsSync(markerPath)).toBe(false);
+    expect(journal.readEntry(commandIdOf(1))).toBeUndefined();
+  });
+
+  test("an owned home in a parent this user cannot read or write: the walk stops below that parent", () => {
     const root = mkdtempSync(path.join(tmpdir(), "canton-send-journal-root-"));
     directories.push(root);
-    const journalDirectory = path.join(root, "journal");
-    const syncedDirectories: string[] = [];
-    new CantonSendJournal(journalDirectory, undefined, {
-      afterDirectorySynced: (directory) => syncedDirectories.push(directory),
-    }).createEntry(entryOf(1));
-    const parentSyncs = syncedDirectories.slice(
-      0,
-      syncedDirectories.indexOf(journalDirectory)
-    );
-    expect(parentSyncs[0]).toBe(root);
-    for (let index = 1; index < parentSyncs.length; index++)
-      expect(parentSyncs[index]).toBe(path.dirname(parentSyncs[index - 1]!));
-    expect(parentSyncs).not.toContain(path.parse(root).root);
-    expect(syncedDirectories.at(-1)).toBe(journalDirectory);
+    const lockedParent = path.join(root, "home-parent");
+    const home = path.join(lockedParent, "home");
+    mkdirSync(home, { recursive: true });
+    chmodSync(lockedParent, 0o111);
+    try {
+      const journalDirectory = path.join(home, ".ntt-cli", "journal");
+      const syncedDirectories: string[] = [];
+      new CantonSendJournal(journalDirectory, undefined, {
+        afterDirectorySynced: (directory) => syncedDirectories.push(directory),
+      }).createEntry(entryOf(1));
+      expect(
+        syncedDirectories.slice(0, syncedDirectories.indexOf(journalDirectory))
+      ).toEqual([path.join(home, ".ntt-cli"), home]);
+    } finally {
+      chmodSync(lockedParent, 0o700);
+    }
   });
 
   test("the marker does not count toward the entry bound", () => {
@@ -551,7 +595,9 @@ describe("CantonSendJournal directory durability", () => {
       existsSync(path.join(journal.directory, PARENT_DIRECTORIES_SYNCED_MARKER))
     ).toBe(true);
     journal.createEntry(entryOf(2));
-    expect(journal.readEntry(commandIdOf(2))).toEqual(entryOf(2));
+    expect(() => journal.createEntry(entryOf(3))).toThrow(
+      /is full: 2 pending entries and 0 temporary files/
+    );
   });
 });
 
