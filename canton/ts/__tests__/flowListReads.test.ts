@@ -313,6 +313,43 @@ describe("a named preapproval", () => {
       )
     ).rejects.toThrow(/contract id/i);
   });
+
+  it("reports a named DepositPreapproval the service cannot see, with what the replay node says of the digest", async () => {
+    const named = `00${"44".repeat(33)}`;
+    const mintFlow = parseFlowResponse(SANDBOX.mint.flow, "mint");
+    const mintWithoutDeposit = {
+      ...mintFlow,
+      disclosures: mintFlow.disclosures.filter(
+        (entry) => entry.role !== "DepositPreapproval"
+      ),
+      missingRoles: ["DepositPreapproval"],
+    };
+    const setPeerFlows = flowSourceOf(
+      [SANDBOX.executed.before],
+      SANDBOX.managers
+    );
+    const source: NttFlowSource = {
+      flow: async (flow, parameters) =>
+        flow === "mint"
+          ? mintWithoutDeposit
+          : setPeerFlows.flow(flow, parameters),
+      managers: () => setPeerFlows.managers(),
+      manager: (managerAddress) => setPeerFlows.manager(managerAddress),
+    };
+    const refusal = await collect(
+      nttOf("burning", { flowSource: source }).redeem(
+        [attestation(SANDBOX.executed.vaa)],
+        USER,
+        { recipientPreapprovalContractId: named }
+      )
+    ).catch((err: Error) => err);
+    expect(refusal).toBeInstanceOf(Error);
+    expect((refusal as Error).message).toMatch(
+      new RegExp(
+        `^the named DepositPreapproval ${named} is not visible to the flow service \\(archived, a wrong contract id, or not disclosed to guardianGovernance\\); nothing has been submitted; the flow service reports the digest not consumed \\(unverified; the ledger decides on submit\\)$`
+      )
+    );
+  });
 });
 
 describe("a flooded custodian TransferPreapproval list (lock/unlock)", () => {
@@ -414,9 +451,7 @@ describe("a flooded custodian TransferPreapproval list (lock/unlock)", () => {
       })
     ).toThrow(/burning/);
   });
-});
 
-describe("review round 3", () => {
   it("refuses a custodian preapproval setting on a burn/mint manager before the transfer flow, when no mode is configured", async () => {
     const recording = parameterRecordingSource(recordedFlowSource());
     const error = await collect(
@@ -446,42 +481,5 @@ describe("review round 3", () => {
         (request) => request.parameters["preapproval"] !== undefined
       )
     ).toBe(false);
-  });
-
-  it("reports a named DepositPreapproval the service cannot see, with what the replay node says of the digest", async () => {
-    const named = `00${"44".repeat(33)}`;
-    const mintFlow = parseFlowResponse(SANDBOX.mint.flow, "mint");
-    const mintWithoutDeposit = {
-      ...mintFlow,
-      disclosures: mintFlow.disclosures.filter(
-        (entry) => entry.role !== "DepositPreapproval"
-      ),
-      missingRoles: ["DepositPreapproval"],
-    };
-    const setPeerFlows = flowSourceOf(
-      [SANDBOX.executed.before],
-      SANDBOX.managers
-    );
-    const source: NttFlowSource = {
-      flow: async (flow, parameters) =>
-        flow === "mint"
-          ? mintWithoutDeposit
-          : setPeerFlows.flow(flow, parameters),
-      managers: () => setPeerFlows.managers(),
-      manager: (managerAddress) => setPeerFlows.manager(managerAddress),
-    };
-    const refusal = await collect(
-      nttOf("burning", { flowSource: source }).redeem(
-        [attestation(SANDBOX.executed.vaa)],
-        USER,
-        { recipientPreapprovalContractId: named }
-      )
-    ).catch((err: Error) => err);
-    expect(refusal).toBeInstanceOf(Error);
-    expect((refusal as Error).message).toMatch(
-      new RegExp(
-        `^the named DepositPreapproval ${named} is not visible to the flow service \\(archived, a wrong contract id, or not disclosed to guardianGovernance\\); nothing has been submitted; the flow service reports the digest not consumed \\(unverified; the ledger decides on submit\\)$`
-      )
-    );
   });
 });

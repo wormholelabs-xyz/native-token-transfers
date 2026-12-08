@@ -61,7 +61,7 @@ describe("checkTransferAmount", () => {
   });
 });
 
-describe("command ids, as the ntt CLI derives them", () => {
+describe("command ids", () => {
   const base = {
     user: "alice::122085bf64156420a95663eb8b8cce516858de1d531d95850debe9ec8d15e3f6263e",
     manager: "d03c78c99b240126e5e18bf07bae40847bb41b345b1850c71afb75e809f24d08",
@@ -71,8 +71,8 @@ describe("command ids, as the ntt CLI derives them", () => {
     nonce: 1,
   };
 
-  // Vectors computed with the pre-SDK ntt CLI's transferCommandId (ethers' ABI encoder).
-  it("matches the CLI vectors", () => {
+  // Vectors computed with an independent ABI encoder (ethers).
+  it("matches the pinned vectors", () => {
     expect(transferCommandId(base)).toBe(
       "ntt-private-send-84eba7587ff07481f85642ed6c3e9d1e290ddc05b7d79d4c0d7a8707dcbb2f4e"
     );

@@ -35,7 +35,6 @@ interface Envelope {
 const FIXTURES_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SUBMIT_PATH = "/v2/commands/submit-and-wait-for-transaction";
 const ACTIVE_CONTRACTS_PATH = "/v2/state/active-contracts";
-const MANAGERS_PATH = "/v1/managers";
 
 function namedValue(recording: Recording, key: string): unknown {
   const value = recording.named[key];
@@ -86,8 +85,8 @@ function lastExchangeBefore(
 }
 
 /**
- * The reads a committed command was built from: the last flow of its kind for its manager, the last
- * /v1/managers and the last active-contracts read before the submission, and the submission's transaction.
+ * The reads a committed command was built from: the last flow of its kind for its manager, for a
+ * transfer the last active-contracts read before the submission, and the submission's transaction.
  */
 function committedOperation(
   recording: Recording,
@@ -104,18 +103,17 @@ function committedOperation(
     (exchange) => exchange.url.startsWith(flowPrefix),
     flowPrefix
   );
-  const managers = lastExchangeBefore(
-    recording,
-    submitIndex,
-    (exchange) => exchange.url === MANAGERS_PATH,
-    MANAGERS_PATH
-  );
-  const holdings = lastExchangeBefore(
-    recording,
-    submitIndex,
-    (exchange) => exchange.url === ACTIVE_CONTRACTS_PATH,
-    ACTIVE_CONTRACTS_PATH
-  );
+  const transferHoldings =
+    flowName === "transfer"
+      ? {
+          holdings: lastExchangeBefore(
+            recording,
+            submitIndex,
+            (exchange) => exchange.url === ACTIVE_CONTRACTS_PATH,
+            ACTIVE_CONTRACTS_PATH
+          ).body,
+        }
+      : {};
   const transaction = (
     recording.recorded[submitIndex]!.body as {
       transaction: { commandId: string };
@@ -127,8 +125,7 @@ function committedOperation(
     envelope,
     flowUrl: flow.url,
     flow: flow.body,
-    managers: managers.body,
-    holdings: holdings.body,
+    ...transferHoldings,
     transaction,
   };
 }
@@ -227,10 +224,6 @@ function sandboxFixture(recording: Recording) {
       envelope: namedValue(recording, "acceptEnvelope"),
       ...flowAt(recording, "acceptFlow"),
       managers: namedValue(recording, "acceptManagers"),
-    },
-    acceptBack: {
-      ...flowAt(recording, "acceptBackFlow"),
-      managers: namedValue(recording, "acceptBackManagers"),
     },
   };
 }

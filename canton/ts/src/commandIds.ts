@@ -1,7 +1,7 @@
 // Command ids of NTT transactions, derived from the intent, not from contract ids, so a rebuilt or retried
 // submission of the same transfer or redeem is deduplicated by the participant. Admin commands that exercise a
 // choice take the base SDK's content-derived id (it includes the manager contract id); ProposeAdminTransfer has
-// its own below. Formulas match the pre-SDK ntt CLI, so its retries deduplicate.
+// its own below.
 import { encoding } from "@wormhole-foundation/sdk-base";
 import { keccak256 } from "@wormhole-foundation/sdk-definitions";
 import { canonicalJson } from "@wormhole-foundation/sdk-canton";
