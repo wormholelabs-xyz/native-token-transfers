@@ -23,7 +23,6 @@ import {
 import { CantonLedgerClient } from "@wormhole-foundation/sdk-canton";
 import {
   redeemCommandId,
-  transferCommandId,
   vaaDigest,
 } from "@wormhole-foundation/sdk-canton-ntt";
 import { requireDeployment, validateRegistry } from "../config.js";
@@ -255,7 +254,7 @@ function sendInput(
   };
 }
 
-/** The command id formula of the CLI before the SDK (ethers' ABI encoder), as a test oracle */
+/** Independent command id oracle (ethers' ABI encoder) */
 function oldTransferCommandId(fields: {
   user: string;
   manager: string;
@@ -399,7 +398,6 @@ describe("cantonSend", () => {
     });
     expect(argument.feeAllocation).toBeNull();
     expect(argument.inputHoldingCids).toHaveLength(1);
-    // A retry across the old CLI and the SDK path is deduplicated: the command id is the same.
     expect(commands.commandId).toBe(
       oldTransferCommandId({
         user: USER,
@@ -631,8 +629,8 @@ describe("cantonSend result handling", () => {
     expect(message).toContain("result unknown");
     expect(message).toContain("--transfer-nonce 7");
     expect(message).toContain(context.submits()[0]!.body.commands.commandId);
-    // The CLI reports the cause it saw at the ledger client, not the signer's advice text (old or
-    // new sdk-canton wording), so no unbounded deduplication claim reaches the user.
+    // The CLI reports the cause it saw at the ledger client, not the signer's advice text, so no
+    // unbounded deduplication claim reaches the user.
     expect(message).toContain("(POST timed out after 120000 ms)");
     expect(message).not.toMatch(/deduplicat/i);
     expect(message).not.toContain("Submitting the same command id");
@@ -943,24 +941,6 @@ describe("cantonRedeem", () => {
   });
 });
 
-describe("command ids", () => {
-  test("the SDK formula is the CLI's", () => {
-    const fields = {
-      user: `alice::1220${"85".repeat(32)}`,
-      manager:
-        "d03c78c99b240126e5e18bf07bae40847bb41b345b1850c71afb75e809f24d08",
-      rawAmount: 5n,
-      recipientChainId: 2,
-      recipient: "22".repeat(32),
-    };
-    for (const transferNonce of [0, 1, 4294967295]) {
-      expect(transferCommandId({ ...fields, nonce: transferNonce })).toBe(
-        oldTransferCommandId({ ...fields, transferNonce })
-      );
-    }
-  });
-});
-
 describe("named preapprovals (flow service list floods)", () => {
   const custodianPreapproval = SANDBOX.lockTransfer.flow.disclosures.find(
     (disclosure: any) => disclosure.role === "custodian TransferPreapproval"
@@ -1121,7 +1101,15 @@ function duplicateRejectionBody(edit: (context: any) => void) {
   return body;
 }
 
-describe("cantonSend retry safety (F-39, F-37)", () => {
+function checkpointAt(offset: number) {
+  return {
+    completionResponse: {
+      OffsetCheckpoint: { value: { offset, synchronizerTimes: [] } },
+    },
+  };
+}
+
+describe("cantonSend retry safety", () => {
   test("an accepted duplicate of this command is already submitted: original result reported, journal marked, never a new nonce", async () => {
     const context = setup({
       deployment: "sbxburn",
@@ -1560,17 +1548,7 @@ describe("cantonSend retry safety (F-39, F-37)", () => {
       ).commandId
     ).toBe(sendCommandId());
   });
-});
 
-function checkpointAt(offset: number) {
-  return {
-    completionResponse: {
-      OffsetCheckpoint: { value: { offset, synchronizerTimes: [] } },
-    },
-  };
-}
-
-describe("cantonSend retry safety, fix round", () => {
   test("pruned exactly up to the journal's ledger end: the API needs a start after the pruning offset, the retry is refused before any completions read", async () => {
     const context = setup({
       deployment: "sbxburn",

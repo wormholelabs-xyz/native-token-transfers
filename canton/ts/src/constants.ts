@@ -4,7 +4,7 @@ import type { CorePackageIds } from "@wormhole-foundation/sdk-canton";
 /** Package name of the NTT Daml package */
 export const NTT_PACKAGE_NAME = "ntt";
 
-/** Package id of the pinned ntt package 0.13.0 (on wormhole-core 0.15.0; one manager per burn/mint instrument) */
+/** Package id of the pinned ntt package 0.13.0 */
 export const NTT_PACKAGE_ID =
   "7cdf56820e9a7a623002d53c286847104950120d2008ca71f0ba01e51ce42970";
 

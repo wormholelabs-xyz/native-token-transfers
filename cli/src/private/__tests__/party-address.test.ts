@@ -7,9 +7,7 @@ import { RETIRED_CANTON_NAMESPACE } from "./fixtures/registry.js";
 
 // partyAddressFor is the Canton SDK's partyAddress; these vectors pin it for the CLI's recipients.
 describe("partyAddressFor", () => {
-  // Golden vectors for the tag "wormhole:v1" (ntt 0.7.0), computed with an
-  // independent keccak256 that also reproduces the 0.6.x vectors of the old
-  // tag "wormhole:ntt-recipient:v1" (alice b57bfe41..., operator efd963b9...).
+  // Golden vectors for the tag "wormhole:v1", computed with an independent keccak256.
   test.each([
     [
       "alice",

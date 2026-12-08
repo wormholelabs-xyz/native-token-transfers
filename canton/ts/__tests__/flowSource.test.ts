@@ -105,7 +105,7 @@ describe("parseFlowResponse", () => {
 });
 
 describe("parseManagersResponse", () => {
-  it("parses the recorded summary, with the A6 fields", () => {
+  it("parses the recorded summary, with tokenDecimals and peers", () => {
     const managers = parseManagersResponse(SANDBOX.managers);
     const locking = managers.find(
       (manager) => manager.managerAddress === SETUP.locking.managerAddress
@@ -174,7 +174,7 @@ describe("parseManagersResponse", () => {
     expect(() => parseManagerSummary(entry)).toThrow(pattern);
   });
 
-  it("accepts integers written as decimal strings, and no A6 fields", () => {
+  it("accepts integers written as decimal strings, and no tokenDecimals or peers", () => {
     const {
       tokenDecimals: _decimals,
       peers: _peers,
