@@ -744,12 +744,13 @@ func (srv *server) fetchPreapproval(ctx context.Context, tail string, owner part
 //
 // SECURITY: the client names the contract; the template, owner and instrument checks select it.
 // Every other contract reads as not found, the same as an unknown id: the public route must not
-// tell the template, owner or activity of a contract that the reader parties can see.
+// tell the template, owner or activity of a contract that the reader parties can see. The read
+// skips the cache for the same reason.
 func (srv *server) fetchNamedPreapproval(ctx context.Context, tail string, namedPreapproval preapprovalContractID, owner partyID, instrumentID daInstrumentId, role string) (decodedEntry[daPreapproval], bool, error) {
 	if tail != tailDepositPreapproval && tail != tailTransferPreapproval {
 		panic(fmt.Sprintf("disclosure-service: %s is not a preapproval template", tail))
 	}
-	entry, found, err := srv.acs.ActiveContractByID(ctx, srv.readersFor(tail), namedPreapproval.preapprovalContractIDValue)
+	entry, found, err := srv.clientNamedContractACS.ActiveContractByID(ctx, srv.readersFor(tail), namedPreapproval.preapprovalContractIDValue)
 	if err != nil {
 		return decodedEntry[daPreapproval]{}, false, &flowError{status: upstreamErrorStatus(err), msg: fmt.Sprintf("disclosure-service: read %s %s: %v", role, namedPreapproval, err), cause: err}
 	}

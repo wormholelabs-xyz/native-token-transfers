@@ -58,10 +58,14 @@ func templateTail(templateID string) string {
 // HTTP server
 // ---------------------------------------------------------------------------
 
-// server is the disclosure-service's http.Handler. Its upstream reads go through a short TTL cache.
+// server is the disclosure-service's http.Handler. Its upstream reads go through a short TTL
+// cache, except the reads of a contract id that the client names.
 type server struct {
-	opts                   *options
-	acs                    acsClient
+	opts *options
+	acs  acsClient
+	// clientNamedContractACS reads a contract id that the client names. It has no cache: a cached
+	// answer is faster only when the readers see the contract.
+	clientNamedContractACS acsClient
 	maxContracts           int // cap per template; exceeding it is an error
 	mux                    *http.ServeMux
 	logger                 *log.Logger
@@ -82,11 +86,12 @@ var errInboundBusy = errors.New("disclosure-service: inbound request cap reached
 
 func newServer(opts *options, acs acsClient, coreDisclosure *coreDisclosureClient) *server {
 	s := &server{
-		opts:           opts,
-		acs:            acs,
-		coreDisclosure: coreDisclosure,
-		maxContracts:   opts.maxContractsPerTemplate,
-		logger:         log.New(os.Stderr, "", log.LstdFlags),
+		opts:                   opts,
+		acs:                    acs,
+		clientNamedContractACS: uncachedACSOf(acs),
+		coreDisclosure:         coreDisclosure,
+		maxContracts:           opts.maxContractsPerTemplate,
+		logger:                 log.New(os.Stderr, "", log.LstdFlags),
 
 		inboundSlots:           make(chan struct{}, maxConcurrentInboundRequests),
 		inboundRequestDeadline: inboundRequestDeadline,
