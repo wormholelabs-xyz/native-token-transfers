@@ -122,7 +122,6 @@ jobs:
           go vet ./...
           go test -race -count=1 ./...
 
-      # Unit tests only; the integration tests need the build tag "integration".
       - name: vet, test (testing/go)
         working-directory: ./canton/testing/go
         run: |

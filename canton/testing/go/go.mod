@@ -1,8 +1,4 @@
-// Self-contained Go module for the Canton NTT contract-behavior integration
-// harness. This repo is otherwise Go-less; the module exists only to host the
-// live-sandbox test ported from wormhole's node/pkg/watchers/canton. It signs a
-// fresh NTT transfer VAA off-chain (go-ethereum crypto) against a Party address
-// computed on-ledger and relays it through a real dpm sandbox. See README.md.
+// Go module for the pinned NTT governance VAA vectors of Test.TestNtt (nttgov_vectors_test.go).
 module github.com/wormholelabs-xyz/native-token-transfers/canton/testing/go
 
 go 1.25

@@ -1,5 +1,4 @@
-# Test package: Daml Scripts that exercise the NTT templates (unit tests via
-# `dpm test`, and the live-sandbox integration entrypoints in Test.TestNtt).
+# Test package: Daml Scripts that exercise the NTT templates (`dpm test`).
 # Kept separate from the production package so daml-script stays out of the
 # uploadable NTT DAR.
 #
