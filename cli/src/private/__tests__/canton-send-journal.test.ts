@@ -19,6 +19,7 @@ import * as path from "node:path";
 import {
   CantonSendJournal,
   entryLockFileText,
+  processNamespaceMarkerOf,
   type CantonSendJournalLockHooks,
   defaultCantonSendJournalDirectory,
   parseCantonSendCommandId,
@@ -446,6 +447,33 @@ describe("CantonSendJournal entry lock: steal and release", () => {
     expect(existsSync(`${lockPath}.steal`)).toBe(false);
   });
 
+  test("pid reuse: a live lock with the exited holder's pid that appears inside the steal guard is kept", () => {
+    let lockPath = "";
+    let reusedProcessRunning = false;
+    const { journal, lockPath: entryLockPath } = lockedJournal({
+      processIsRunning: (processId) =>
+        processId === EXITED_PROCESS_ID ? reusedProcessRunning : true,
+      insideStealGuard: () => {
+        // A new send got the exited holder's pid and took the lock after the observation.
+        reusedProcessRunning = true;
+        rmSync(lockPath);
+        writeFileSync(lockPath, entryLockFileText(EXITED_PROCESS_ID));
+      },
+    });
+    lockPath = entryLockPath;
+    writeFileSync(lockPath, entryLockFileText(EXITED_PROCESS_ID));
+    expect(() => journal.recordPending(commandIdOf(1))).toThrow(
+      new RegExp(`locked by running process ${EXITED_PROCESS_ID}`)
+    );
+    expect(readFileSync(lockPath, "utf8")).toBe(
+      entryLockFileText(EXITED_PROCESS_ID)
+    );
+    expect(journal.readEntry(commandIdOf(1))!.outcome).toEqual({
+      kind: "pending",
+      attemptId: FIRST_ATTEMPT_ID,
+    });
+  });
+
   test("a holder releases only a lock that still holds its own process id", () => {
     let lockPath = "";
     let critical = 0;
@@ -625,5 +653,31 @@ console.log(journal.recordPending(parseCantonSendCommandId(${JSON.stringify(comm
       attemptId: retryAttemptId,
     });
     expect(journal.readEntry(commandIdOf(3))).toBeUndefined();
+  });
+});
+
+describe("processNamespaceMarkerOf", () => {
+  test.each([
+    [
+      "macOS: no hostname, which can change with the network",
+      { platform: "darwin" as const },
+      "darwin",
+    ],
+    [
+      "Linux: pid namespace and boot id",
+      {
+        platform: "linux" as const,
+        pidNamespaceLink: "pid:[4026531836]",
+        bootId: "0b9e1c2a-1111-4222-8333-944455556666",
+      },
+      "linux|pid:[4026531836]|0b9e1c2a-1111-4222-8333-944455556666",
+    ],
+    [
+      "Linux without /proc: the platform only",
+      { platform: "linux" as const },
+      "linux",
+    ],
+  ])("%s", (_caseName, sources, expected) => {
+    expect(processNamespaceMarkerOf(sources)).toBe(expected);
   });
 });

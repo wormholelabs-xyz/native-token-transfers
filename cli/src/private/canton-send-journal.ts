@@ -275,6 +275,15 @@ function readProcessNamespaceMarker(): string {
 
 const OWN_PROCESS_NAMESPACE_MARKER = readProcessNamespaceMarker();
 
+/** Stub for the failing-test commit */
+export function processNamespaceMarkerOf(_sources: {
+  platform: NodeJS.Platform;
+  pidNamespaceLink?: string;
+  bootId?: string;
+}): string {
+  return OWN_PROCESS_NAMESPACE_MARKER;
+}
+
 /** The text of a lock or steal guard owner file */
 export function entryLockFileText(
   processId: number,
