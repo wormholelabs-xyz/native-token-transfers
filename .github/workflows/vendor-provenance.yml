@@ -18,7 +18,7 @@ permissions:
 jobs:
   vendor-provenance:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     env:
       SDK_REPOSITORY: https://github.com/wormhole-foundation/wormhole-sdk-ts.git
       SDK_TAG: "6.1.6"
@@ -26,6 +26,10 @@ jobs:
       PACKED_VERSION: "6.1.6"
       TARBALL: vendor/wormhole-foundation-sdk-base-6.1.6-canton.tgz
       PATCH: vendor/sdk-base-6.1.6-canton.patch
+      CANTON_SDK_REPOSITORY: https://github.com/wormholelabs-xyz/wormhole-sdk-ts.git
+      CANTON_SDK_COMMIT: 24056f583789740bfd35b63bf08afc836394de86
+      CANTON_TARBALL: vendor/wormhole-foundation-sdk-canton-6.1.6.tgz
+      CANTON_CORE_TARBALL: vendor/wormhole-foundation-sdk-canton-core-6.1.6.tgz
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -44,6 +48,8 @@ jobs:
             tarball_count=$((tarball_count + 1))
           done
           test -f "$TARBALL"
+          test -f "$CANTON_TARBALL"
+          test -f "$CANTON_CORE_TARBALL"
           documented_count=$(grep -oE 'tarball sha256: `[0-9a-f]{64}`' vendor/README.md | sort -u | wc -l)
           test "$documented_count" -eq "$tarball_count"
       - name: Rebuild sdk-base from the upstream tag plus the Canton patch
@@ -69,3 +75,44 @@ jobs:
           echo "rebuilt tgz sha256:   $(sha256sum "$rebuilt_tarball" | cut -d' ' -f1)"
           test "$committed_tar_sha256" = "$rebuilt_tar_sha256"
           grep -q "tar sha256: \`$rebuilt_tar_sha256\`" vendor/README.md
+      - name: Rebuild sdk-canton and sdk-canton-core from the source commit
+        run: |
+          set -euo pipefail
+          source_dir="$RUNNER_TEMP/canton-sdk"
+          git init --quiet "$source_dir"
+          git -C "$source_dir" fetch --quiet --depth 1 "$CANTON_SDK_REPOSITORY" "$CANTON_SDK_COMMIT"
+          git -C "$source_dir" checkout --quiet FETCH_HEAD
+          test "$(git -C "$source_dir" rev-parse HEAD)" = "$CANTON_SDK_COMMIT"
+          cd "$source_dir"
+          npm ci --ignore-scripts
+          npm audit signatures
+          npm run build
+          mkdir -p "$RUNNER_TEMP/canton-packed"
+          for package_dir in platforms/canton platforms/canton/protocols/core; do
+            staging_dir="$RUNNER_TEMP/canton-staging/$(echo "$package_dir" | tr / -)"
+            mkdir -p "$staging_dir"
+            cp "$package_dir/package.json" "$staging_dir/"
+            cp -R "$package_dir/dist" "$staging_dir/"
+            # Version and @wormhole-foundation/* dependencies only; key order kept (npm pkg set sorts).
+            (cd "$staging_dir" && node -e '
+              const fs = require("fs");
+              const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
+              manifest.version = process.env.PACKED_VERSION;
+              for (const name of Object.keys(manifest.dependencies ?? {}))
+                if (name.startsWith("@wormhole-foundation/")) manifest.dependencies[name] = process.env.PACKED_VERSION;
+              fs.writeFileSync("package.json", JSON.stringify(manifest, null, 2) + "\n");
+            ')
+            (cd "$staging_dir" && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/canton-packed")
+          done
+      - name: Compare rebuilt sdk-canton and sdk-canton-core contents with the committed tarballs
+        run: |
+          set -euo pipefail
+          for tarball in "$CANTON_TARBALL" "$CANTON_CORE_TARBALL"; do
+            rebuilt_tarball="$RUNNER_TEMP/canton-packed/$(basename "$tarball")"
+            committed_tar_sha256=$(gunzip -c "$tarball" | sha256sum | cut -d' ' -f1)
+            rebuilt_tar_sha256=$(gunzip -c "$rebuilt_tarball" | sha256sum | cut -d' ' -f1)
+            echo "$tarball committed tar sha256: $committed_tar_sha256"
+            echo "$tarball rebuilt tar sha256:   $rebuilt_tar_sha256"
+            test "$committed_tar_sha256" = "$rebuilt_tar_sha256"
+            grep -q "tar sha256: \`$rebuilt_tar_sha256\`" vendor/README.md
+          done
