@@ -1121,7 +1121,7 @@ describe("cantonSend retry safety", () => {
             json: [
               completionOf({
                 commandId: sendCommandId(),
-                offset: 477,
+                offset: 402,
                 statusCode: 0,
                 updateId: "original-update",
               }),
@@ -1140,10 +1140,10 @@ describe("cantonSend retry safety", () => {
     expect(error.message).toContain(
       `Canton command ${sendCommandId()} was already accepted by the participant`
     );
-    expect(error.message).toContain("completion offset 477");
+    expect(error.message).toContain("completion offset 402");
     expect(error.message).toContain("update original-update");
     expect(error.message).not.toMatch(/rejected|result unknown|new nonce/);
-    expect(context.completionRequests()[0]!.body.beginExclusive).toBe(476);
+    expect(context.completionRequests()[0]!.body.beginExclusive).toBe(401);
     expect(context.journal.readEntry(sendCommandId())!.outcome).toEqual({
       kind: "committed",
       updateId: "original-update",
