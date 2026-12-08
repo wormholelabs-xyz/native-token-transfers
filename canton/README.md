@@ -112,19 +112,23 @@ One version number identifies one build. Do not use a version number again
 for a different build. Participants use the package name and version to put
 the upgrades of a package in order.
 
-### Version 0.13.0 is not upgrade-compatible
+### Version 0.14.0 is not upgrade-compatible
 
-Version 0.13.0 builds against core 0.15.0 (`1c9e2ffa...`, SDK 3.7.3) and has
-the package id
-`7cdf56820e9a7a623002d53c286847104950120d2008ca71f0ba01e51ce42970`.
-`wormhole-genesis` 0.9.0 builds against `ntt` 0.13.0 and core 0.15.0. It has
-the package id
-`fcb134b25e2cb797e04e8f80396a8448908bd26a8d9346c99f645128e842e9e1`.
+Version 0.14.0 builds against core 0.15.0 (`1c9e2ffa...`) and
+`token-cip0056` 0.3.0 (`10b16121...`), with SDK 3.7.3. It has the package id
+`f9b0beef9e5ecf9c3e637eac1d6788c9fa201a0c94a22d1f3d9da38533d56a93`.
+`wormhole-genesis` 0.10.0 builds against `ntt` 0.14.0, core 0.15.0 and
+`token-cip0056` 0.3.0. It has the package id
+`e31f617b616b7c9107e17ca4213966f10d1c0abec2c3f5a5282d703137ce049f`.
+
+The NTT Daml source is the same as in the earlier version. Only the
+`token-cip0056` dependency changes. A new dependency gives a new package id,
+thus a new version.
 
 `ntt/daml.yaml` has no `upgrades:` field. Use participants that have no
 earlier `ntt` package.
 
-Version 0.13.0 has these properties:
+Version 0.14.0 has these properties:
 
 - A burn/mint manager namespace is `nttBurnMintNamespaceFor instrumentId`:
   `"ntt:" ‖ keccak256("wormhole:ntt-burn-mint-namespace:v1" ‖ instrument.admin ‖ instrument.id)`.
@@ -200,7 +204,7 @@ transaction must archive the earlier root and create the new root. If the
 earlier root stays active, both roots accept one registration VAA. Both
 roots compute one namespace. The core rejects the second claim of that pair
 in the one claimed-roots tree of the `gg`, with "digest already consumed".
-For roots of `ntt` 0.13.0 and core 0.15.0, a re-genesis (`ReGenesisReplacing`,
+For roots of `ntt` 0.14.0 and core 0.15.0, a re-genesis (`ReGenesisReplacing`,
 see "Genesis") is this transaction. It replaces the core roots and the NTT
 root together. `EarlierGenesisRoots` names the templates of these package
 versions. Thus a breaking `ntt` or core version also needs a new

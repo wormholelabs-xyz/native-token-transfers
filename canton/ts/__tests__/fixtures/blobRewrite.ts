@@ -16,7 +16,7 @@ const RECORD_FIELDS = 1;
 const RECORD_FIELD_VALUE = 1;
 const OPTIONAL_VALUE = 1;
 
-/** Fields of the ntt 0.13.0 NttManager record; pendingAdmin is the last */
+/** Fields of the ntt 0.14.0 NttManager record; pendingAdmin is the last */
 const NTT_MANAGER_FIELD_COUNT = 18;
 
 interface ProtoField {
