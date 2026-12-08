@@ -94,9 +94,11 @@ With `preapproval`, the service reads that contract by its contract ID. It
 reads no preapproval list. The read is at the current ledger state, not at
 the offset of the other contracts of the response. The contract must have
 the template of the row, the owner of the row, and the instrument of the
-deployment. Each other contract gives 422. When the reader parties cannot
-see the contract, each of the four flows returns 200 and names the role in
-`missing`. These requests give 409:
+deployment. For each other contract, each of the four flows returns 200 and
+names the role in `missing`. This applies to an archived contract, a contract
+of another template, owner or instrument, and a contract that the reader
+parties cannot see. The response is the same for each of these contracts.
+These requests give 409:
 
 - `transfer` or `accept-admin` with `preapproval` for a burn/mint deployment.
 - `accept-admin` with `preapproval` when the custody pot is empty.
@@ -442,7 +444,7 @@ The routes are public. The owner accepts this exposure by design:
 - A `mint` request tells if a known party has a `DepositPreapproval` for a
   deployment. The service returns 404 when it has none. A `release` request
   with `recipient` tells the same for a `TransferPreapproval`. The caller
-  must know the party id. A request with `preapproval` tells if that
+  must know the party id. A request with `preapproval` tells only if that
   contract ID is an active preapproval of the owner.
 - `/v1/managers` gives the `instrumentId.admin`, `reserveCustodian` and
   `admin` party ids and the peers of each deployment. The probes do not give
