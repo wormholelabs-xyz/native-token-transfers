@@ -20,6 +20,7 @@ import * as path from "node:path";
 import {
   CantonSendJournal,
   entryLockFileText,
+  ownProcessNamespaceMarkerIsComplete,
   processNamespaceMarkerOf,
   type CantonSendJournalLockHooks,
   defaultCantonSendJournalDirectory,
@@ -576,19 +577,22 @@ describe("CantonSendJournal entry lock across processes", () => {
     return (await new Response(child.stdout).text()).trim();
   }
 
-  test("stealers of an exited writer's lock race each other and fresh locks: one critical section at a time", async () => {
-    const journal = journalOf();
-    journal.createEntry(entryOf(1));
-    const lockPath = `${journal.entryPath(commandIdOf(1))}.lock`;
-    const sectionLog = path.join(
-      journal.directory,
-      "..",
-      `${path.basename(journal.directory)}-sections.log`
-    );
-    directories.push(sectionLog);
-    writeFileSync(lockPath, entryLockFileText(EXITED_PROCESS_ID));
-    const workers = Array.from({ length: 6 }, () =>
-      spawnScript(`import { appendFileSync } from "node:fs";
+  // The children steal the parent's lock, which needs a marker that every process of the boot shares.
+  test.skipIf(!ownProcessNamespaceMarkerIsComplete())(
+    "stealers of an exited writer's lock race each other and fresh locks: one critical section at a time",
+    async () => {
+      const journal = journalOf();
+      journal.createEntry(entryOf(1));
+      const lockPath = `${journal.entryPath(commandIdOf(1))}.lock`;
+      const sectionLog = path.join(
+        journal.directory,
+        "..",
+        `${path.basename(journal.directory)}-sections.log`
+      );
+      directories.push(sectionLog);
+      writeFileSync(lockPath, entryLockFileText(EXITED_PROCESS_ID));
+      const workers = Array.from({ length: 6 }, () =>
+        spawnScript(`import { appendFileSync } from "node:fs";
 import { CantonSendJournal, parseCantonSendCommandId } from ${JSON.stringify(modulePath)};
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const journal = new CantonSendJournal(${JSON.stringify(journal.directory)}, undefined, {
@@ -602,25 +606,26 @@ try {
   journal.recordPending(parseCantonSendCommandId(${JSON.stringify(commandIdOf(1))}));
   console.log("ran");
 } catch (err) { console.log("refused " + err.message); }`)
-    );
-    const outputs = await Promise.all(workers.map(outputOf));
-    expect(
-      outputs.every((line) => /^ran$|^refused .*is locked/.test(line))
-    ).toBe(true);
-    const ran = outputs.filter((line) => line === "ran").length;
-    expect(ran).toBeGreaterThanOrEqual(1);
-    const events = readFileSync(sectionLog, "utf8").trim().split("\n");
-    expect(events).toHaveLength(2 * ran);
-    for (let index = 0; index < events.length; index += 2) {
-      const [enterKind, enterProcess] = events[index]!.split(" ");
-      const [leaveKind, leaveProcess] = events[index + 1]!.split(" ");
-      expect(enterKind).toBe("enter");
-      expect(leaveKind).toBe("leave");
-      expect(leaveProcess).toBe(enterProcess);
+      );
+      const outputs = await Promise.all(workers.map(outputOf));
+      expect(
+        outputs.every((line) => /^ran$|^refused .*is locked/.test(line))
+      ).toBe(true);
+      const ran = outputs.filter((line) => line === "ran").length;
+      expect(ran).toBeGreaterThanOrEqual(1);
+      const events = readFileSync(sectionLog, "utf8").trim().split("\n");
+      expect(events).toHaveLength(2 * ran);
+      for (let index = 0; index < events.length; index += 2) {
+        const [enterKind, enterProcess] = events[index]!.split(" ");
+        const [leaveKind, leaveProcess] = events[index + 1]!.split(" ");
+        expect(enterKind).toBe("enter");
+        expect(leaveKind).toBe("leave");
+        expect(leaveProcess).toBe(enterProcess);
+      }
+      expect(existsSync(lockPath)).toBe(false);
+      expect(existsSync(`${lockPath}.steal`)).toBe(false);
     }
-    expect(existsSync(lockPath)).toBe(false);
-    expect(existsSync(`${lockPath}.steal`)).toBe(false);
-  });
+  );
 
   test("an eviction racing a retry in another process: the entry that became pending under its lock survives", async () => {
     const journal = journalOf(2);
@@ -735,4 +740,35 @@ describe("processNamespaceMarkerOf", () => {
       );
     }
   );
+});
+
+describe("own process namespace marker", () => {
+  const modulePath = path.resolve(import.meta.dir, "../canton-send-journal.ts");
+
+  test("importing the journal module computes no marker; the first lock text computes it once", async () => {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `import * as journal from ${JSON.stringify(modulePath)};
+const counts = [journal.ownProcessNamespaceMarkerComputations()];
+journal.entryLockFileText(1);
+journal.entryLockFileText(2);
+counts.push(journal.ownProcessNamespaceMarkerComputations());
+console.log(counts.join(","));`,
+      ],
+      { stdout: "pipe", stderr: "pipe" }
+    );
+    await child.exited;
+    expect((await new Response(child.stdout).text()).trim()).toBe("0,1");
+  });
+
+  test("ownProcessNamespaceMarkerIsComplete matches the marker of this process", () => {
+    const marker = entryLockFileText(1).split("\n")[1]!;
+    expect(ownProcessNamespaceMarkerIsComplete()).toBe(
+      !marker.includes("|incomplete|")
+    );
+    if (process.platform === "darwin" || process.platform === "linux")
+      expect(ownProcessNamespaceMarkerIsComplete()).toBe(true);
+  });
 });

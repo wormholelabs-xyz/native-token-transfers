@@ -324,6 +324,14 @@ const OWN_PROCESS_NAMESPACE_MARKER = processNamespaceMarkerOf({
   processUniqueId: randomUUID(),
 });
 
+/** Stubs for the failing-test commit */
+export function ownProcessNamespaceMarkerIsComplete(): boolean {
+  return !OWN_PROCESS_NAMESPACE_MARKER.includes("|incomplete|");
+}
+export function ownProcessNamespaceMarkerComputations(): number {
+  return 1;
+}
+
 /** The text of a lock or steal guard owner file */
 export function entryLockFileText(
   processId: number,
