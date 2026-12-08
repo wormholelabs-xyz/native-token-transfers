@@ -229,8 +229,9 @@ Limits:
   The command id is then the same. The participant rejects a duplicate command id only during its
   deduplication period. Thus a retry does not rely on deduplication. It uses the send journal.
 - Before a Canton submit, the CLI writes a journal entry to
-  `~/.ntt-cli/canton-send-journal/<command id>.json`. When the CLI creates the journal directory, it
-  also syncs the parent directories to disk. The entry holds the command id, the nonce, the
+  `~/.ntt-cli/canton-send-journal/<command id>.json`. Until the journal directory holds the file
+  `.parent-directories-synced`, each send syncs the parent directories to disk, then writes that
+  file. The entry holds the command id, the nonce, the
   Ledger API user id, the party, the participant URL, the input holdings, the ledger end and the
   outcome. The CLI shows the entry path and the ledger end.
 - The outcome is `pending`, `committed` with the update id, or `rejected` with the ledger error code.
