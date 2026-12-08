@@ -22,7 +22,7 @@ import {
   entryLockFileText,
   ownProcessNamespaceMarkerIsComplete,
   processNamespaceMarkerOf,
-  type CantonSendJournalLockHooks,
+  type CantonSendJournalTestHooks,
   defaultCantonSendJournalDirectory,
   parseCantonSendCommandId,
   parseCantonSendJournalEntry,
@@ -223,14 +223,14 @@ describe("CantonSendJournal", () => {
     const journal = journalOf();
     journal.createEntry(entryOf(1));
     journal.recordRejected(commandIdOf(1), FIRST_ATTEMPT_ID, "DAML_FAILURE");
-    const retryAttemptId = journal.recordPending(commandIdOf(1));
+    const retryAttemptId = journal.recordPending(entryOf(1));
     expect(retryAttemptId).not.toBe(FIRST_ATTEMPT_ID);
     expect(journal.readEntry(commandIdOf(1))!.outcome).toEqual({
       kind: "pending",
       attemptId: retryAttemptId,
     });
     journal.recordCommitted(commandIdOf(1), "update-1");
-    expect(() => journal.recordPending(commandIdOf(1))).toThrow(
+    expect(() => journal.recordPending(entryOf(1))).toThrow(
       /committed in update update-1/
     );
     expect(() =>
@@ -303,7 +303,7 @@ catch (err) { console.log("refused " + err.message); }`;
     ).toEqual([]);
   });
 
-  test("eviction tolerates an entry that vanished (ENOENT) between the listing and the read", () => {
+  test("eviction does not count an entry that vanished (ENOENT) between the listing and the read, and leaves its path", () => {
     const journal = journalOf(2);
     journal.createEntry(entryOf(1));
     journal.recordCommitted(commandIdOf(1), "update-1");
@@ -313,8 +313,8 @@ catch (err) { console.log("refused " + err.message); }`;
     );
     journal.createEntry(entryOf(3));
     // The vanished entry gives its place; the committed entry stays.
-    expect(() => lstatSync(journal.entryPath(commandIdOf(2)))).toThrow(
-      /ENOENT/
+    expect(lstatSync(journal.entryPath(commandIdOf(2))).isSymbolicLink()).toBe(
+      true
     );
     expect(journal.readEntry(commandIdOf(1))).toBeDefined();
     expect(journal.readEntry(commandIdOf(3))).toBeDefined();
@@ -355,7 +355,7 @@ describe("CantonSendJournal outcome compare-and-set", () => {
     const journal = journalOf();
     journal.createEntry(entryOf(1));
     // Run A submitted attempt FIRST_ATTEMPT_ID; run B retries before A's rejection is written.
-    const retryAttemptId = journal.recordPending(commandIdOf(1));
+    const retryAttemptId = journal.recordPending(entryOf(1));
     expect(() =>
       journal.recordRejected(commandIdOf(1), FIRST_ATTEMPT_ID, "DAML_FAILURE")
     ).toThrow(/is no longer attempt 00000000-0000-4000-8000-000000000001/);
@@ -373,7 +373,7 @@ describe("CantonSendJournal outcome compare-and-set", () => {
   test("a commit is a ledger fact: it replaces any pending attempt", () => {
     const journal = journalOf();
     journal.createEntry(entryOf(1));
-    journal.recordPending(commandIdOf(1));
+    journal.recordPending(entryOf(1));
     journal.recordCommitted(commandIdOf(1), "update-1");
     expect(journal.readEntry(commandIdOf(1))!.outcome).toEqual({
       kind: "committed",
@@ -386,7 +386,7 @@ describe("CantonSendJournal outcome compare-and-set", () => {
     journal.createEntry(entryOf(1));
     const lockPath = `${journal.entryPath(commandIdOf(1))}.lock`;
     writeFileSync(lockPath, entryLockFileText(process.ppid));
-    expect(() => journal.recordPending(commandIdOf(1))).toThrow(
+    expect(() => journal.recordPending(entryOf(1))).toThrow(
       new RegExp(`locked by running process ${process.ppid}`)
     );
     expect(journal.readEntry(commandIdOf(1))!.outcome).toEqual({
@@ -394,16 +394,95 @@ describe("CantonSendJournal outcome compare-and-set", () => {
       attemptId: FIRST_ATTEMPT_ID,
     });
     writeFileSync(lockPath, entryLockFileText(EXITED_PROCESS_ID));
-    journal.recordPending(commandIdOf(1));
+    journal.recordPending(entryOf(1));
     expect(existsSync(lockPath)).toBe(false);
     expect(existsSync(`${lockPath}.steal`)).toBe(false);
+  });
+});
+
+describe("CantonSendJournal retry binds to the entry it read", () => {
+  const retriedEntry = entryOf(1);
+  test.each<[string, Partial<CantonSendJournalEntry>]>([
+    ["createdAt", { createdAt: "2026-12-08T01:00:00.000Z" }],
+    ["ledgerEndBeforeSubmit", { ledgerEndBeforeSubmit: 200 }],
+    ["inputHoldingCids", { inputHoldingCids: [`00${"cd".repeat(33)}`] }],
+    ["transferNonce", { transferNonce: parseTransferNonceU32(77) }],
+    ["userId", { userId: "ntt-cli-other-user" }],
+    ["partyId", { partyId: parseCantonPartyId(`bob::1220${"86".repeat(32)}`) }],
+    ["participantUrl", { participantUrl: "https://other.example.test/" }],
+  ])(
+    "an entry replaced with another %s is refused before the retry submits",
+    (fieldName, replacement) => {
+      const journal = journalOf();
+      journal.createEntry(retriedEntry);
+      journal.recordRejected(commandIdOf(1), FIRST_ATTEMPT_ID, "DAML_FAILURE");
+      rmSync(journal.entryPath(commandIdOf(1)));
+      journal.createEntry(entryOf(1, replacement));
+      expect(() => journal.recordPending(retriedEntry)).toThrow(
+        new RegExp(`is not the entry the retry read: its ${fieldName} differs`)
+      );
+      expect(journal.readEntry(commandIdOf(1))).toEqual(
+        entryOf(1, replacement)
+      );
+    }
+  );
+
+  test("an entry that differs only in its outcome is the retried entry", () => {
+    const journal = journalOf();
+    journal.createEntry(retriedEntry);
+    journal.recordRejected(commandIdOf(1), FIRST_ATTEMPT_ID, "DAML_FAILURE");
+    const retryAttemptId = journal.recordPending(retriedEntry);
+    expect(journal.readEntry(commandIdOf(1))).toEqual({
+      ...retriedEntry,
+      outcome: { kind: "pending", attemptId: retryAttemptId },
+    });
+  });
+});
+
+describe("CantonSendJournal capacity scan of a vanished entry", () => {
+  test("a pending entry created at a vanished entry's path after the scan read it survives", () => {
+    const setupJournal = journalOf(2);
+    setupJournal.createEntry(entryOf(1));
+    setupJournal.createEntry(entryOf(2));
+    setupJournal.recordCommitted(commandIdOf(2), "update-2");
+    const journal = new CantonSendJournal(setupJournal.directory, 2, {
+      afterEntryNamesListed: () =>
+        rmSync(setupJournal.entryPath(commandIdOf(2))),
+      afterVanishedEntryObserved: (commandId) =>
+        setupJournal.createEntry(entryOf(2, { commandId })),
+    });
+    journal.createEntry(entryOf(3));
+    expect(journal.readEntry(commandIdOf(2))).toEqual(entryOf(2));
+    expect(journal.readEntry(commandIdOf(3))).toEqual(entryOf(3));
+  });
+});
+
+describe("CantonSendJournal directory durability", () => {
+  test("a new journal directory: the parent of each created directory is synced, then the journal directory", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "canton-send-journal-root-"));
+    directories.push(root);
+    const journalDirectory = path.join(root, "a", "b", "journal");
+    const syncedDirectories: string[] = [];
+    const journal = new CantonSendJournal(journalDirectory, undefined, {
+      afterDirectorySynced: (directory) => syncedDirectories.push(directory),
+    });
+    journal.createEntry(entryOf(1));
+    expect(syncedDirectories).toEqual([
+      path.join(root, "a", "b"),
+      path.join(root, "a"),
+      root,
+      journalDirectory,
+    ]);
+    syncedDirectories.length = 0;
+    journal.createEntry(entryOf(2));
+    expect(syncedDirectories).toEqual([journalDirectory]);
   });
 });
 
 const EXITED_PROCESS_ID = 2 ** 22 + 1;
 
 describe("CantonSendJournal entry lock: steal and release", () => {
-  function lockedJournal(hooks: CantonSendJournalLockHooks) {
+  function lockedJournal(hooks: CantonSendJournalTestHooks) {
     const setupJournal = journalOf();
     setupJournal.createEntry(entryOf(1));
     const lockPath = `${setupJournal.entryPath(commandIdOf(1))}.lock`;
@@ -438,7 +517,7 @@ describe("CantonSendJournal entry lock: steal and release", () => {
     });
     lockPath = entryLockPath;
     writeFileSync(lockPath, entryLockFileText(EXITED_PROCESS_ID));
-    expect(() => journal.recordPending(commandIdOf(1))).toThrow(
+    expect(() => journal.recordPending(entryOf(1))).toThrow(
       new RegExp(`locked by running process ${process.ppid}`)
     );
     expect(guardEntries).toBe(1);
@@ -464,7 +543,7 @@ describe("CantonSendJournal entry lock: steal and release", () => {
     });
     lockPath = entryLockPath;
     writeFileSync(lockPath, entryLockFileText(EXITED_PROCESS_ID));
-    expect(() => journal.recordPending(commandIdOf(1))).toThrow(
+    expect(() => journal.recordPending(entryOf(1))).toThrow(
       new RegExp(`locked by running process ${EXITED_PROCESS_ID}`)
     );
     expect(readFileSync(lockPath, "utf8")).toBe(
@@ -488,7 +567,7 @@ describe("CantonSendJournal entry lock: steal and release", () => {
       },
     });
     lockPath = entryLockPath;
-    journal.recordPending(commandIdOf(1));
+    journal.recordPending(entryOf(1));
     expect(critical).toBe(1);
     expect(readFileSync(lockPath, "utf8")).toBe(
       entryLockFileText(process.ppid)
@@ -505,7 +584,7 @@ describe("CantonSendJournal entry lock: steal and release", () => {
     );
     let error: Error | undefined;
     try {
-      journal.recordPending(commandIdOf(1));
+      journal.recordPending(entryOf(1));
     } catch (err) {
       error = err as Error;
     }
@@ -523,7 +602,7 @@ describe("CantonSendJournal entry lock: steal and release", () => {
       "other-host|pid:[1]|boot"
     );
     writeFileSync(lockPath, foreignLockText);
-    expect(() => journal.recordPending(commandIdOf(1))).toThrow(
+    expect(() => journal.recordPending(entryOf(1))).toThrow(
       new RegExp(
         `another process namespace.*${lockPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`
       )
@@ -543,7 +622,7 @@ describe("CantonSendJournal entry lock: steal and release", () => {
     let retryAttemptId = "";
     const journal = new CantonSendJournal(setupJournal.directory, 2, {
       afterTerminalEntriesListed: () => {
-        retryAttemptId = setupJournal.recordPending(commandIdOf(1));
+        retryAttemptId = setupJournal.recordPending(entryOf(1));
       },
     });
     expect(() => journal.createEntry(entryOf(3))).toThrow(/is full/);
@@ -593,7 +672,7 @@ describe("CantonSendJournal entry lock across processes", () => {
       writeFileSync(lockPath, entryLockFileText(EXITED_PROCESS_ID));
       const workers = Array.from({ length: 6 }, () =>
         spawnScript(`import { appendFileSync } from "node:fs";
-import { CantonSendJournal, parseCantonSendCommandId } from ${JSON.stringify(modulePath)};
+import { CantonSendJournal, parseCantonSendJournalEntry } from ${JSON.stringify(modulePath)};
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const journal = new CantonSendJournal(${JSON.stringify(journal.directory)}, undefined, {
   insideEntryLock: () => {
@@ -603,7 +682,7 @@ const journal = new CantonSendJournal(${JSON.stringify(journal.directory)}, unde
   },
 });
 try {
-  journal.recordPending(parseCantonSendCommandId(${JSON.stringify(commandIdOf(1))}));
+  journal.recordPending(parseCantonSendJournalEntry(${JSON.stringify(entryOf(1))}));
   console.log("ran");
 } catch (err) { console.log("refused " + err.message); }`)
       );
@@ -640,7 +719,7 @@ try {
     directories.push(lockedSignal);
     // The child's retry holds entry 1's lock, signals, waits, then writes its pending outcome.
     const retry = spawnScript(`import { writeFileSync } from "node:fs";
-import { CantonSendJournal, parseCantonSendCommandId } from ${JSON.stringify(modulePath)};
+import { CantonSendJournal, parseCantonSendJournalEntry } from ${JSON.stringify(modulePath)};
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const journal = new CantonSendJournal(${JSON.stringify(journal.directory)}, undefined, {
   insideEntryLock: () => {
@@ -648,7 +727,7 @@ const journal = new CantonSendJournal(${JSON.stringify(journal.directory)}, unde
     pause(150);
   },
 });
-console.log(journal.recordPending(parseCantonSendCommandId(${JSON.stringify(commandIdOf(1))})));`);
+console.log(journal.recordPending(parseCantonSendJournalEntry(${JSON.stringify(entryOf(1))})));`);
     for (let wait = 0; wait < 200 && !existsSync(lockedSignal); wait++)
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
     expect(existsSync(lockedSignal)).toBe(true);

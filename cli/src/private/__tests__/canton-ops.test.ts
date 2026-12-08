@@ -1695,6 +1695,49 @@ describe("cantonSend retry safety", () => {
     });
   });
 
+  test("a retry whose rejected entry another send replaced during the completions search submits nothing", async () => {
+    const context = setup({
+      deployment: "sbxburn",
+      routes: { [COMPLETIONS]: [{ json: [checkpointAt(100)] }] },
+    });
+    context.journal.createEntry(journalEntry());
+    context.journal.recordRejected(
+      sendCommandId(),
+      FIRST_ATTEMPT_ID,
+      "DAML_FAILURE"
+    );
+    const replacementEntry = {
+      ...journalEntry(),
+      inputHoldingCids: [`00${"cd".repeat(33)}`],
+    };
+    const fakeFetch = context.network.fetchFunction;
+    let entryReplaced = false;
+    context.clients.ledger = new CantonLedgerClient({
+      baseUrl: JSON_API_URL,
+      fetch: async (url: string, init: RequestInit) => {
+        if (new URL(url).pathname === COMPLETIONS && !entryReplaced) {
+          entryReplaced = true;
+          rmSync(context.journal.entryPath(sendCommandId()));
+          context.journal.createEntry(replacementEntry);
+        }
+        return fakeFetch(url, init);
+      },
+    });
+    await expect(
+      cantonSend(
+        context.clients,
+        sendInput(context),
+        sendOptions(context, JOURNALED_RETRY)
+      )
+    ).rejects.toThrow(
+      /is not the entry the retry read: its inputHoldingCids differs/
+    );
+    expect(context.submits()).toHaveLength(0);
+    expect(context.journal.readEntry(sendCommandId())).toEqual(
+      replacementEntry
+    );
+  });
+
   test("a retry of a rejected entry is pending while it is submitted", async () => {
     const context = setup({
       deployment: "sbxburn",

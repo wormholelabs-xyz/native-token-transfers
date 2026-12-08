@@ -55,6 +55,7 @@ import {
   parseCantonSendCommandId,
   type CantonSendCommandId,
   type CantonSendJournal,
+  type CantonSendJournalEntry,
 } from "./canton-send-journal.js";
 
 // The NTT payload layouts (VAA decoding) and the Ntt protocol on Canton.
@@ -592,11 +593,11 @@ function committedEarlierError(
 }
 
 /**
- * The input holdings a retry pins: its journal entry's, after the entry matches this user, party
+ * The journal entry a retry pins its input holdings from, after the entry matches this user, party
  * and participant and the completions after its ledger end show no commit. Undefined for a retry
  * without an entry that allowUnjournaledRetry permits.
  */
-async function inputHoldingsOfRetry(
+async function journalEntryOfRetry(
   clients: CantonClients,
   input: CantonSendInput,
   commandId: CantonSendCommandId,
@@ -604,7 +605,7 @@ async function inputHoldingsOfRetry(
   journal: CantonSendJournal,
   allowUnjournaledRetry: boolean,
   dryRun: boolean
-): Promise<readonly string[] | undefined> {
+): Promise<CantonSendJournalEntry | undefined> {
   const journalPath = journal.entryPath(commandId);
   const entry = journal.readEntry(commandId);
   if (entry === undefined) {
@@ -646,7 +647,7 @@ async function inputHoldingsOfRetry(
   console.log(
     `  no successful completion of command ${commandId} from offset ${entry.ledgerEndBeforeSubmit} to ${search.searchedTo} (${search.failedCompletions} failed); retrying with the journal's input holdings`
   );
-  return entry.inputHoldingCids;
+  return entry;
 }
 
 /** The earlier submission's update and sequence, as far as the ledger answers */
@@ -737,9 +738,9 @@ export async function cantonSend(
   const commandId = sendCommandIdOf(clients, input);
   const journalPath = journal.entryPath(commandId);
   const userId = await readSubmittingUserId(clients);
-  let pinnedInputHoldingCids: readonly string[] | undefined;
+  let retriedEntry: CantonSendJournalEntry | undefined;
   if (attempt.kind === "retry")
-    pinnedInputHoldingCids = await inputHoldingsOfRetry(
+    retriedEntry = await journalEntryOfRetry(
       clients,
       input,
       commandId,
@@ -748,7 +749,7 @@ export async function cantonSend(
       attempt.allowUnjournaledRetry,
       options.dryRun
     );
-  const journaled = pinnedInputHoldingCids !== undefined;
+  const journaled = retriedEntry !== undefined;
   if (!journaled && journal.readEntry(commandId) !== undefined)
     throw new Error(
       `command ${commandId} already has a journal entry (${journalPath}); nothing has been submitted`
@@ -758,7 +759,7 @@ export async function cantonSend(
       `  no journal entry for command ${commandId}; --force-unjournaled-retry: fresh input holdings`
     );
   const inputHoldingCids =
-    pinnedInputHoldingCids ??
+    retriedEntry?.inputHoldingCids ??
     (await ntt.selectTransferInputHoldings(
       new CantonAddress(clients.partyId),
       input.rawAmount
@@ -800,7 +801,7 @@ export async function cantonSend(
     return undefined;
   }
   let submissionAttemptId: string;
-  if (!journaled) {
+  if (retriedEntry === undefined) {
     submissionAttemptId = newSendAttemptId();
     const ledgerEndBeforeSubmit = await clients.ledger.ledgerEnd();
     journal.createEntry({
@@ -818,7 +819,7 @@ export async function cantonSend(
     console.log(
       `  journal ${journalPath}, ledger end ${ledgerEndBeforeSubmit}`
     );
-  } else submissionAttemptId = journal.recordPending(commandId);
+  } else submissionAttemptId = journal.recordPending(retriedEntry);
   let submitted: Awaited<ReturnType<typeof submit>>;
   let lastLedgerClientFailure: unknown;
   try {
