@@ -73,6 +73,7 @@ jobs:
           shopt -s nullglob
           ntt_dars=(ntt/.daml/dist/*.dar)
           genesis_dars=(genesis/.daml/dist/*.dar)
+          core_dars=(dars/wormhole-core-*.dar)
           if [[ "${#ntt_dars[@]}" -ne 1 ]]; then
             echo "error: ntt/.daml/dist holds ${#ntt_dars[@]} DARs, expected 1" >&2
             exit 1
@@ -81,8 +82,14 @@ jobs:
             echo "error: genesis/.daml/dist holds ${#genesis_dars[@]} DARs, expected 1" >&2
             exit 1
           fi
+          if [[ "${#core_dars[@]}" -ne 1 ]]; then
+            echo "error: dars holds ${#core_dars[@]} wormhole-core DARs, expected 1" >&2
+            exit 1
+          fi
           ci/check_dars_never_exercise_consume_digest_test.sh
-          ci/check_dars_never_exercise_consume_digest.sh "${ntt_dars[0]}" "${genesis_dars[0]}"
+          ci/check_dars_never_exercise_consume_digest.sh --core-dar "${core_dars[0]}" \
+            --allowed-ntt-dar "${ntt_dars[0]}" --allowed-genesis-dar "${genesis_dars[0]}" \
+            "${ntt_dars[0]}" "${genesis_dars[0]}"
 
       - name: Run Daml tests
         working-directory: ./canton/test
