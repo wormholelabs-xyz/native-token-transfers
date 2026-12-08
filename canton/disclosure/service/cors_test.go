@@ -74,7 +74,7 @@ func TestCORS_ErrorResponses(t *testing.T) {
 		{"flow with a bad query", http.MethodGet, "/v1/flows/transfer?manager=zz", nil, false, http.StatusBadRequest},
 		{"unknown flow", http.MethodGet, "/v1/flows/nope", nil, false, http.StatusNotFound},
 		{"flow with an unknown parameter", http.MethodGet, flowPath + "&gg=x", nil, false, http.StatusBadRequest},
-		{"query over the limit", http.MethodGet, "/v1/flows/transfer?x=" + strings.Repeat("a", maxFlowQueryBytes), nil, false, http.StatusRequestURITooLong},
+		{"query over the limit", http.MethodGet, "/v1/flows/consolidate?x=" + strings.Repeat("a", maxFlowQueryBytes), nil, false, http.StatusRequestURITooLong},
 		{"flow with an upstream fault", http.MethodGet, flowPath, errors.New("upstream down"), false, http.StatusBadGateway},
 		{"managers with an upstream fault", http.MethodGet, "/v1/managers", errors.New("upstream down"), false, http.StatusBadGateway},
 		{"readyz not ready", http.MethodGet, "/v1/readyz", errors.New("upstream down"), false, http.StatusServiceUnavailable},

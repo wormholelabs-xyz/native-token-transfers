@@ -185,7 +185,7 @@ func TestTruncateForError(t *testing.T) {
 	}
 }
 
-func TestUpstreamListLimitIsAFixedPublicErrorAndCached(t *testing.T) {
+func TestFlowUpstreamListLimitIsOverCapacityAndCached(t *testing.T) {
 	const listLimitBody = `{"code":"LIST_LIMIT","cause":"matching elements 1025 exceed the limit 1024"}`
 	var activeContractsCalls atomic.Int64
 	upstream, _ := newFakeJSONAPI(t, func(w http.ResponseWriter, r *http.Request) {
@@ -197,10 +197,10 @@ func TestUpstreamListLimitIsAFixedPublicErrorAndCached(t *testing.T) {
 
 	for range 5 {
 		recorder := requestFlow(t, srv, "transfer", "manager="+strings.Repeat("ab", 32))
-		require.Equal(t, http.StatusBadGateway, recorder.Code, recorder.Body.String())
+		require.Equal(t, http.StatusServiceUnavailable, recorder.Code, recorder.Body.String())
 		var body publicErrorBody
 		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
-		assert.Equal(t, publicMessageUpstreamListLimit, body.Error)
+		assert.Equal(t, publicMessageFlowListReadOverCapacity, body.Error)
 		assert.NotContains(t, body.Error, "1024")
 		assert.NotContains(t, recorder.Body.String(), "NttManager")
 	}

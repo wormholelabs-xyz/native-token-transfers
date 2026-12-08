@@ -67,7 +67,7 @@ func TestCheckFlowResponseInvariants(t *testing.T) {
 		{"valid register", makeValidRegisterResponse, ""},
 		{"register with a missing entry", func(response *flowResponse) {
 			makeValidRegisterResponse(response)
-			response.Missing = []flowMissingEntry{missingEntry(roleCoveringClaimedRootsNode)}
+			response.Missing = []flowMissingEntry{missingEntry(roleCoveringClaimedRootsGuardianGovernanceReplayNode)}
 		}, "register response has 1 missing entries"},
 		{"register without claimNamespace", func(response *flowResponse) {
 			makeValidRegisterResponse(response)

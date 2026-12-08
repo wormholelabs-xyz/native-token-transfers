@@ -1,5 +1,5 @@
 // Redeem status from the ledger: the rejections that prove a VAA digest consumed, and the redeem that
-// submits when the served ReplayNode records the digest, so the ledger gives the answer.
+// submits when the served GuardianGovernanceReplayNode records the digest, so the ledger gives the answer.
 import { deserialize } from "@wormhole-foundation/sdk-definitions";
 import { encoding } from "@wormhole-foundation/sdk-base";
 import type { Ntt } from "@wormhole-foundation/sdk-definitions-ntt";
@@ -361,12 +361,12 @@ function managerNamespaceOf(flow: unknown): string {
 }
 
 /**
- * The covering ReplayNode of the recorded executed flow, moved to the locking manager's namespace
+ * The covering GuardianGovernanceReplayNode of the recorded executed flow, moved to the locking manager's namespace
  * with the release digest in place of the first consumed digest. Both edits keep every length.
  */
 function lockingReplayNodeRecordingReleaseDigest(): Record<string, unknown> {
   const node = (copy(SANDBOX.executed.after.flow) as FlowBody).disclosures.find(
-    (entry) => entry["role"] === "covering ReplayNode"
+    (entry) => entry["role"] === "covering GuardianGovernanceReplayNode"
   )!;
   const blob = Buffer.from(node["createdEventBlob"] as string, "base64");
   const replaceOnce = (from: string, to: string) => {
@@ -385,7 +385,7 @@ function lockingReplayNodeRecordingReleaseDigest(): Record<string, unknown> {
   return node;
 }
 
-/** The recorded release flow with a stale LockedLedger (balance 0, no pot) and the given ReplayNode */
+/** The recorded release flow with a stale LockedLedger (balance 0, no pot) and the given GuardianGovernanceReplayNode */
 function staleReleaseFlow(replayNode?: Record<string, unknown>) {
   const flow = parseFlowResponse(SANDBOX.release.flow, "release");
   const staleLedger = parseFlowResponse(
@@ -407,7 +407,8 @@ function staleReleaseFlow(replayNode?: Record<string, unknown>) {
     .map((entry) =>
       entry.role === "LockedLedger"
         ? staleLedger
-        : entry.role === "covering ReplayNode" && releaseFlowNode
+        : entry.role === "covering GuardianGovernanceReplayNode" &&
+            releaseFlowNode
           ? releaseFlowNode
           : entry
     );
@@ -428,12 +429,13 @@ function sourceServing(releaseFlow: ReturnType<typeof staleReleaseFlow>) {
         return releaseFlow;
       },
       managers: () => recorded.managers(),
+      manager: (managerAddress: string) => recorded.manager(managerAddress),
     },
     served: () => served,
   };
 }
 
-describe("redeem when the served ReplayNode records the digest", () => {
+describe("redeem when the served GuardianGovernanceReplayNode records the digest", () => {
   it("skips the LockedLedger coverage check and builds the Release, so the ledger answers", async () => {
     const { source, served } = sourceServing(
       staleReleaseFlow(lockingReplayNodeRecordingReleaseDigest())
@@ -445,7 +447,7 @@ describe("redeem when the served ReplayNode records the digest", () => {
     expect(tx!.transaction.commandId).toBe(SANDBOX.release.envelope.commandId);
   });
 
-  it("keeps the coverage check when the served ReplayNode does not record the digest", async () => {
+  it("keeps the coverage check when the served GuardianGovernanceReplayNode does not record the digest", async () => {
     const { source, served } = sourceServing(staleReleaseFlow());
     await expect(
       collect(

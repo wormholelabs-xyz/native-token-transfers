@@ -352,7 +352,7 @@ else
       // The holding is at the 10 decimals of a Daml Decimal.
       expect((await balance(setup.burning)) - before).toBe(25_000_000_000n);
 
-      // The same command again: it interprets against its disclosed pre-redeem ReplayNode, and
+      // The same command again: it interprets against its disclosed pre-redeem GuardianGovernanceReplayNode, and
       // the command id derives from the digest, so the participant deduplicates it.
       const duplicate = await signer
         .signAndSend(txs)
@@ -367,7 +367,7 @@ else
         2000
       );
 
-      // A rebuilt redeem reads the live covering ReplayNode, which records the digest: the
+      // A rebuilt redeem reads the live covering GuardianGovernanceReplayNode, which records the digest: the
       // ledger refuses it in interpretation, before deduplication.
       const rebuilt = await collect(
         burning.redeem([vaa], new CantonAddress(setup.user) as never)
@@ -493,7 +493,7 @@ else
       redeemedRelease = vaa;
     });
 
-    it("submits the replay of a Release when the served ReplayNode records the digest, and the ledger refuses it", async () => {
+    it("submits the replay of a Release when the served GuardianGovernanceReplayNode records the digest, and the ledger refuses it", async () => {
       // The LockedLedger may no longer cover the release; the served node records the digest, so the SDK
       // submits and the ledger gives the answer, which proves the digest consumed.
       if (!redeemedRelease) throw new Error("the Release test did not run");
@@ -533,7 +533,7 @@ else
     });
 
     it("submits the replay of a Release above the LockedLedger balance, and the ledger answers with the replay rejection", async () => {
-      // Only the served ReplayNode's record of the digest lets this replay reach the ledger. Release consumes the
+      // Only the served GuardianGovernanceReplayNode's record of the digest lets this replay reach the ledger. Release consumes the
       // digest before its balance assertion, so the answer is the replay rejection.
       if (!redeemedRelease) throw new Error("the Release test did not run");
       await sleep(FLOW_CACHE_MS);
@@ -725,6 +725,7 @@ else
             manager: setup.burning.managerAddress,
           }),
         managers: () => flowSource.managers(),
+        manager: (managerAddress: string) => flowSource.manager(managerAddress),
       };
       await expect(
         send(nttOf(setup.locking, { flowSource: hostile }))

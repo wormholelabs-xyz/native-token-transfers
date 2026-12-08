@@ -728,7 +728,7 @@ node, do these steps:
 
 1. Get the `register` flow from the disclosure service with the `admin`,
    `instrument-admin` and `instrument-id` parameters.
-2. Give the `covering claimed-roots ReplayNode` as `claimedRootsNodeCid`.
+2. Give the `covering claimed-roots GuardianGovernanceReplayNode` as `claimedRootsNodeCid`.
 
 The service reads the `nextId` of the `NttGovernance` root. It calculates
 `nttNamespaceFor instrumentId admin nextId` and gives it as `claimNamespace`,
@@ -856,6 +856,32 @@ stale or wrong peer cannot send the tokens to a destination manager that the
 user did not select. The SDK option is `recipientManager`. The CLI and the
 manual route pass the destination manager of their own configuration
 (`TestDestinationManagerPin`).
+
+The SDK reads only its own manager from the flow service
+(`/v1/managers?managerAddress=`). A caller that knows the opt-in contract of
+a flow gives its contract ID. The flow service then reads that contract by
+its contract ID. Thus a preapproval flood cannot stop the flow. The SDK
+options are these:
+
+- `recipientPreapprovalContractId` of `redeem`: the `DepositPreapproval`
+  (burn/mint) or the `TransferPreapproval` (lock/unlock) of the recipient.
+- `custodianPreapprovalContractId`: the `TransferPreapproval` of the reserve
+  custodian (lock/unlock). The deployment publishes it. Set it in
+  `contracts.ntt.canton.custodianPreapprovalContractId` for each transfer, or
+  as a `transfer` option for one transfer.
+
+The SDK checks that the served preapproval is the named contract. When
+`contracts.ntt.canton.mode` is not set, the SDK reads the mode of the
+anchored `NttManager` first and refuses a custodian preapproval for a
+burn/mint manager. When the flow service cannot see a named
+`DepositPreapproval`, the redeem error says so and also states what the
+covering replay node says of the digest. The other
+reads of the `transfer` flow (`verifyAddresses`, `quoteDeliveryPrice`,
+`setPeer`, `acceptOwnership`) send `omit-preapproval=true`. The service then
+reads no preapproval.
+
+See "Participant list limit" and "Residual property" in
+[`disclosure/README.md`](disclosure/README.md).
 
 The peer manager address is the 32-byte universal address that the peer
 chain writes as `sourceNttManager` in its transfers. The route and the SDK

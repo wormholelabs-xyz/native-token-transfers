@@ -35,6 +35,14 @@ func (e *upstreamHTTPError) Error() string {
 // above its http-list-max-elements-limit.
 const publicMessageUpstreamListLimit = "upstream ledger list limit reached"
 
+// publicMessageFlowListReadOverCapacity is the fixed client text when a flow list read reaches a
+// bound: the participant list limit, the scan bound, the response byte limit or the match cap.
+const publicMessageFlowListReadOverCapacity = "over_capacity"
+
+// publicMessageParticipantListLimitBelowScanBound is the fixed readiness text for a participant
+// list limit below the scan bound.
+const publicMessageParticipantListLimitBelowScanBound = "participant list limit below the scan bound"
+
 // Fixed client texts of a core disclosure service failure.
 const (
 	publicMessageCoreDisclosureError       = "core disclosure service error"
@@ -46,6 +54,10 @@ const (
 // publicMessageFor is the fixed client text for a 5xx status and its cause.
 func publicMessageFor(status int, err error) string {
 	switch {
+	case status == http.StatusServiceUnavailable && errors.Is(err, errFlowListReadOverCapacity):
+		return publicMessageFlowListReadOverCapacity
+	case status == http.StatusServiceUnavailable && errors.Is(err, errParticipantListLimitBelowScanBound):
+		return publicMessageParticipantListLimitBelowScanBound
 	case status == http.StatusBadGateway && errors.Is(err, errUpstreamListLimitExceeded):
 		return publicMessageUpstreamListLimit
 	case status == http.StatusBadGateway && errors.Is(err, errCoreDisclosureAnswerRejected):

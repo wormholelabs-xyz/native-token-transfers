@@ -8,6 +8,7 @@ import {
   cantonNttContracts,
   cantonRedeem,
   cantonSend,
+  parseCantonPreapprovalFlag,
   type CantonClients,
 } from "../canton-ops.js";
 import { CantonLedgerClient } from "@wormhole-foundation/sdk-canton";
@@ -64,7 +65,7 @@ function fakeNetwork(routes: Record<string, Reply[]>) {
       method: init.method ?? "GET",
       body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
     });
-    const withQuery = `${parsed.pathname}${parsed.search}`;
+    const withQuery = recordedRouteKey(parsed);
     const queue =
       queues.get(withQuery) ?? queues.get(parsed.pathname) ?? undefined;
     if (!queue || queue.length === 0)
@@ -73,11 +74,62 @@ function fakeNetwork(routes: Record<string, Reply[]>) {
       });
     const reply = queue.length > 1 ? queue.shift()! : queue[0]!;
     if ("error" in reply) throw reply.error;
-    return new Response(JSON.stringify(reply.json), {
-      status: reply.status ?? 200,
-    });
+    return new Response(
+      JSON.stringify(
+        flowWithoutOmittedPreapproval(
+          parsed,
+          filteredManagersReply(parsed, reply.json)
+        )
+      ),
+      { status: reply.status ?? 200 }
+    );
   };
   return { fetchFunction, requests };
+}
+
+/** The route key of a request: a flow request without its preapproval parameters, as the flows were recorded */
+function recordedRouteKey(url: URL): string {
+  if (!url.pathname.startsWith("/v1/flows/"))
+    return `${url.pathname}${url.search}`;
+  const recordedParameters = new URLSearchParams(url.search);
+  recordedParameters.delete("preapproval");
+  recordedParameters.delete("omit-preapproval");
+  const query = recordedParameters.toString();
+  return query === "" ? url.pathname : `${url.pathname}?${query}`;
+}
+
+/** The flow service answer to omit-preapproval=true: the transfer flow without the custodian role */
+function flowWithoutOmittedPreapproval(url: URL, json: unknown): unknown {
+  if (url.searchParams.get("omit-preapproval") !== "true") return json;
+  const flow = json as {
+    disclosures?: Array<{ role: string }>;
+    missing?: Array<{ role: string }>;
+  };
+  if (!Array.isArray(flow.disclosures) || !Array.isArray(flow.missing))
+    return json;
+  return {
+    ...flow,
+    disclosures: flow.disclosures.filter(
+      (entry) => entry.role !== "custodian TransferPreapproval"
+    ),
+    missing: flow.missing.filter(
+      (entry) => entry.role !== "custodian TransferPreapproval"
+    ),
+  };
+}
+
+/** The flow service filter of /v1/managers?managerAddress= over a recorded managers body */
+function filteredManagersReply(url: URL, json: unknown): unknown {
+  const managerAddress = url.searchParams.get("managerAddress");
+  if (url.pathname !== "/v1/managers" || managerAddress === null) return json;
+  const managers = (json as { managers?: Array<{ managerAddress: string }> })
+    .managers;
+  if (!Array.isArray(managers)) return json;
+  return {
+    managers: managers.filter(
+      (manager) => manager.managerAddress === managerAddress
+    ),
+  };
 }
 
 function copy<T>(value: T): T {
@@ -637,7 +689,7 @@ describe("cantonRedeem", () => {
     };
   }
 
-  test("mint: replayNodeCid from the covering ReplayNode role, digest in the request, id from the digest", async () => {
+  test("mint: replayNodeCid from the covering GuardianGovernanceReplayNode role, digest in the request, id from the digest", async () => {
     const context = setup({
       deployment: "sbxburn",
       routes: {
@@ -667,7 +719,8 @@ describe("cantonRedeem", () => {
     const argument = exercise.choiceArgument;
     expect(argument.replayNodeCid).toBe(
       SANDBOX.mint.flow.disclosures.find(
-        (disclosure: any) => disclosure.role === "covering ReplayNode"
+        (disclosure: any) =>
+          disclosure.role === "covering GuardianGovernanceReplayNode"
       )!.contractId
     );
     expect(argument.executor).toBe(USER);
@@ -720,10 +773,11 @@ describe("cantonRedeem", () => {
     ).rejects.toThrow(/is not the hash of SdkOther/);
   });
 
-  test("flow without the covering ReplayNode: 0 submits", async () => {
+  test("flow without the covering GuardianGovernanceReplayNode: 0 submits", async () => {
     const flow: any = copy(SANDBOX.mint.flow);
     flow.disclosures = flow.disclosures.filter(
-      (disclosure: any) => disclosure.role !== "covering ReplayNode"
+      (disclosure: any) =>
+        disclosure.role !== "covering GuardianGovernanceReplayNode"
     );
     const context = setup({
       deployment: "sbxburn",
@@ -731,11 +785,11 @@ describe("cantonRedeem", () => {
     });
     await expect(
       cantonRedeem(context.clients, redeemInput(context), { dryRun: false })
-    ).rejects.toThrow(/covering ReplayNode/);
+    ).rejects.toThrow(/covering GuardianGovernanceReplayNode/);
     expect(context.submits()).toHaveLength(0);
   });
 
-  test("404 for mint: nothing is submitted, and an unread ReplayNode leaves the digest state open", async () => {
+  test("404 for mint: nothing is submitted, and an unread GuardianGovernanceReplayNode leaves the digest state open", async () => {
     const context = setup({
       deployment: "sbxburn",
       routes: {
@@ -814,5 +868,79 @@ describe("command ids", () => {
         oldTransferCommandId({ ...fields, transferNonce })
       );
     }
+  });
+});
+
+describe("named preapprovals (flow service list floods)", () => {
+  const custodianPreapproval = SANDBOX.lockTransfer.flow.disclosures.find(
+    (disclosure: any) => disclosure.role === "custodian TransferPreapproval"
+  )!.contractId as string;
+  const recipientPreapproval = `00${"5e".repeat(33)}`;
+
+  test("send names the custodian preapproval in the transfer flow request", async () => {
+    const context = setup({ deployment: "sbxlock" });
+    await cantonSend(
+      context.clients,
+      {
+        ...sendInput(context),
+        custodianPreapprovalContractId: parseCantonPreapprovalFlag(
+          custodianPreapproval,
+          "--custodian-preapproval",
+          true
+        ),
+      },
+      { dryRun: true }
+    );
+    const transferRequests = context
+      .flowRequests()
+      .filter((request) => request.url.pathname === "/v1/flows/transfer");
+    expect(transferRequests.at(-1)!.url.searchParams.get("preapproval")).toBe(
+      custodianPreapproval
+    );
+  });
+
+  test("redeem names the recipient preapproval in the mint flow request", async () => {
+    const context = setup({ deployment: "sbxburn" });
+    await cantonRedeem(
+      context.clients,
+      {
+        registry: context.registry,
+        deployment: context.deployment,
+        parsedVaa: parseTransferVaa(SANDBOX.mint.vaa),
+        recipient: USER,
+        recipientPreapprovalContractId: parseCantonPreapprovalFlag(
+          recipientPreapproval,
+          "--recipient-preapproval",
+          true
+        ),
+      },
+      { dryRun: true }
+    ).catch(() => undefined);
+    expect(context.flowRequests()[0]!.url.searchParams.get("preapproval")).toBe(
+      recipientPreapproval
+    );
+  });
+
+  test.each([
+    ["absent", undefined, true, undefined],
+    ["a contract id", recipientPreapproval, true, recipientPreapproval],
+    ["not a contract id", "not-a-cid", true, /--recipient-preapproval/],
+    ["empty", "", true, /--recipient-preapproval/],
+    [
+      "the Canton leg is not the one it names",
+      recipientPreapproval,
+      false,
+      /--recipient-preapproval applies only/,
+    ],
+  ])("parses --recipient-preapproval: %s", (_name, raw, applies, expected) => {
+    if (expected instanceof RegExp) {
+      expect(() =>
+        parseCantonPreapprovalFlag(raw, "--recipient-preapproval", applies)
+      ).toThrow(expected);
+      return;
+    }
+    expect<string | undefined>(
+      parseCantonPreapprovalFlag(raw, "--recipient-preapproval", applies)
+    ).toBe(expected);
   });
 });

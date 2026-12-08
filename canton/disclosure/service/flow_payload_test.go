@@ -69,12 +69,12 @@ func TestFlowEntriesCarryCreateArgumentVerbatim(t *testing.T) {
 	rr := requestFlow(t, srv, "release", "manager="+b.managerAddr+"&digest="+b.digest+"&recipient="+testRecipient)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	wantPayloadByRole := map[string]string{
-		roleNttManager:                   createArgumentAsFlowEncoded(t, srv, managerArg),
-		roleCoreState:                    coreStateArg,
-		roleCoveringReplayNode:           replayNodeArg(b.gg, b.namespace, ""),
-		roleLockedLedger:                 ledgerArg(b.managerAddr, &potCid),
-		roleCommittedTransferFactory:     coinFactoryArg(b.gg),
-		roleRecipientTransferPreapproval: preapprovalPayload,
+		roleNttManager:                           createArgumentAsFlowEncoded(t, srv, managerArg),
+		roleCoreState:                            coreStateArg,
+		roleCoveringGuardianGovernanceReplayNode: replayNodeArg(b.gg, b.namespace, ""),
+		roleLockedLedger:                         ledgerArg(b.managerAddr, &potCid),
+		roleCommittedTransferFactory:             coinFactoryArg(b.gg),
+		roleRecipientTransferPreapproval:         preapprovalPayload,
 	}
 	entries := rawFlowEntries(t, rr.Body.Bytes())
 	require.Len(t, entries, 7)

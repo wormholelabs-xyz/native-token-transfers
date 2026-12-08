@@ -26,8 +26,8 @@ import (
 // parseFlags
 // ---------------------------------------------------------------------------
 
-// testRequiredFlags are the required reader-party flags with the test parties, then the required core service URL.
-var testRequiredFlags = []string{"--guardian-governance-party", testGuardianGovernanceParty, "--ntt-custody-party", testNttCustodyParty, "--core-disclosure-url", testCoreDisclosureURL}
+// testRequiredFlags are the required reader-party flags with the test parties, the core service URL and the participant list limit.
+var testRequiredFlags = []string{"--guardian-governance-party", testGuardianGovernanceParty, "--ntt-custody-party", testNttCustodyParty, "--core-disclosure-url", testCoreDisclosureURL, "--participant-list-limit", "100000"}
 
 func TestParseFlags_Defaults(t *testing.T) {
 	opts, err := parseFlags(append([]string{"--json-api", "http://127.0.0.1:6975"}, testRequiredFlags...))
@@ -331,13 +331,16 @@ func testReaderParties() readerPartiesByRole {
 
 func newTestServer(t *testing.T, upstream *httptest.Server) *server {
 	t.Helper()
-	return newTestServerWithClient(t, newTestHTTPACSClient(upstream.URL, nil))
+	participantACS := newTestHTTPACSClient(upstream.URL, nil)
+	srv := newTestServerWithClient(t, participantACS)
+	participantACS.participantListLimitReports = srv.participantListLimit
+	return srv
 }
 
 // newTestServerWithClient builds a server over acs with testReaderParties.
 func newTestServerWithClient(t *testing.T, acs acsClient) *server {
 	t.Helper()
-	opts := &options{readerParties: testReaderParties(), maxContractsPerTemplate: defaultMaxContractsPerTemplate}
+	opts := &options{readerParties: testReaderParties(), maxContractsPerTemplate: defaultMaxContractsPerTemplate, participantListLimit: minParticipantListLimit}
 	return newServer(opts, acs, nil)
 }
 
@@ -471,6 +474,7 @@ func TestRun_BannerHealthzAndGracefulShutdown(t *testing.T) {
 		readerParties:           testReaderParties(),
 		maxContractsPerTemplate: defaultMaxContractsPerTemplate,
 		maxUpstreamConcurrency:  defaultMaxUpstreamConcurrency,
+		participantListLimit:    minParticipantListLimit,
 	}
 
 	var out syncBuffer
@@ -676,9 +680,18 @@ func archivedFixtureKey(contractID string) string { return "archived:" + contrac
 // the fixture value, for example "413".
 func upstreamStatusFixtureKey(tail string) string { return "upstream-status:" + tail }
 
+// participantListLimitFixtureKey makes the active-contracts fake answer 413 for a template with
+// more contracts than the decimal limit in the fixture value, with the Canton error body.
+const participantListLimitFixtureKey = "participant-list-limit"
+
 // isFixtureMarkerKey reports a fixture key that holds no contract list.
 func isFixtureMarkerKey(key string) bool {
-	return strings.HasPrefix(key, "archived:") || strings.HasPrefix(key, "upstream-status:")
+	return strings.HasPrefix(key, "archived:") || strings.HasPrefix(key, "upstream-status:") || key == participantListLimitFixtureKey
+}
+
+// participantListLimitResponse is the 413 body of a Canton JSON Ledger API list above its limit.
+func participantListLimitResponse(contractCount, listLimit int) string {
+	return fmt.Sprintf(`{"code":"JSON_API_MAXIMUM_LIST_ELEMENTS_NUMBER_REACHED","cause":"The number of matching elements (%d) is greater than the node limit (%d).","context":{},"errorCategory":2}`, contractCount, listLimit)
 }
 
 // queriedTemplateRecorder records the template tail of each active-contracts query, and the
@@ -749,6 +762,18 @@ func newRecordingFlowTestServerWithCoreRoutes(t *testing.T, fixtures flowFixture
 		body, ok := fixtures[templateTail(tmpl)]
 		if !ok {
 			body = "[]"
+		}
+		if limitText, hasLimit := fixtures[participantListLimitFixtureKey]; hasLimit {
+			listLimit, err := strconv.Atoi(limitText)
+			require.NoError(t, err)
+			var elements []json.RawMessage
+			require.NoError(t, json.Unmarshal([]byte(body), &elements))
+			if len(elements) > listLimit {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				_, _ = w.Write([]byte(participantListLimitResponse(len(elements), listLimit)))
+				return
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -876,7 +901,7 @@ func TestParseHex64(t *testing.T) {
 		wantErr bool
 	}{
 		{"valid lowercase", valid, valid, false},
-		{"valid uppercase normalizes", strings.ToUpper(valid), valid, false},
+		{"uppercase is refused", strings.ToUpper(valid), "", true},
 		{"too short", "abcd", "", true},
 		{"too long", valid + "ab", "", true},
 		{"non-hex characters", strings.Repeat("zz", 32), "", true},
@@ -1105,7 +1130,7 @@ func TestHandleFlows_Release_HappyPath_NoPotNoRecipient(t *testing.T) {
 	resp := decodeFlowResponse(t, rr)
 	assert.Equal(t, "release", resp.Flow)
 	assert.Equal(t,
-		[]string{roleNttManager, roleCoreState, roleCoveringReplayNode, roleLockedLedger, roleCommittedTransferFactory},
+		[]string{roleNttManager, roleCoreState, roleCoveringGuardianGovernanceReplayNode, roleLockedLedger, roleCommittedTransferFactory},
 		rolesOf(resp.Disclosures))
 	assert.Empty(t, resp.Missing)
 }
@@ -1128,7 +1153,7 @@ func TestHandleFlows_Release_HappyPath_WithPotAndRecipient(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	resp := decodeFlowResponse(t, rr)
 	assert.Equal(t,
-		[]string{roleNttManager, roleCoreState, roleCoveringReplayNode, roleLockedLedger, roleTrackedCustodyHolding(0), roleCommittedTransferFactory, roleRecipientTransferPreapproval},
+		[]string{roleNttManager, roleCoreState, roleCoveringGuardianGovernanceReplayNode, roleLockedLedger, roleTrackedCustodyHolding(0), roleCommittedTransferFactory, roleRecipientTransferPreapproval},
 		rolesOf(resp.Disclosures))
 	assert.Empty(t, resp.Missing)
 }
@@ -1262,7 +1287,7 @@ func TestHandleFlows_CoveringNode_ZeroMatches_502(t *testing.T) {
 	srv := newFlowTestServer(t, fixtures)
 	logged := captureServerLog(srv)
 	rr := requestFlow(t, srv, "release", "manager="+b.managerAddr+"&digest="+b.digest)
-	requireCorePublicErrorWithLoggedDetail(t, rr, logged, http.StatusBadGateway, publicMessageCoreDisclosureError, roleCoveringReplayNode)
+	requireCorePublicErrorWithLoggedDetail(t, rr, logged, http.StatusBadGateway, publicMessageCoreDisclosureError, roleCoveringGuardianGovernanceReplayNode)
 }
 
 func TestHandleFlows_CoveringNode_TwoMatches_502(t *testing.T) {
@@ -1300,7 +1325,7 @@ func TestHandleFlows_Mint_HappyPath(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	resp := decodeFlowResponse(t, rr)
 	assert.Equal(t,
-		[]string{roleNttManager, roleCoreState, roleCoveringReplayNode, roleDepositPreapproval, roleCommittedCanonicalCoinFactory},
+		[]string{roleNttManager, roleCoreState, roleCoveringGuardianGovernanceReplayNode, roleDepositPreapproval, roleCommittedCanonicalCoinFactory},
 		rolesOf(resp.Disclosures))
 }
 
@@ -1348,7 +1373,7 @@ func TestHandleFlows_SetPeer_HappyPath(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	resp := decodeFlowResponse(t, rr)
 	assert.Equal(t,
-		[]string{roleNttManager, roleCoreState, roleTransceiverEmitter, roleCoveringReplayNode},
+		[]string{roleNttManager, roleCoreState, roleTransceiverEmitter, roleCoveringGuardianGovernanceReplayNode},
 		rolesOf(resp.Disclosures))
 }
 
@@ -1386,7 +1411,7 @@ func TestHandleFlows_AcceptAdmin_LockUnlock_WithPot(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	resp := decodeFlowResponse(t, rr)
 	assert.Equal(t,
-		[]string{roleNttManager, roleCoreState, roleCoveringReplayNode, roleLockedLedger, roleTrackedCustodyHolding(0), roleCommittedTransferFactory, roleNewCustodianTransferPreapproval},
+		[]string{roleNttManager, roleCoreState, roleCoveringGuardianGovernanceReplayNode, roleLockedLedger, roleTrackedCustodyHolding(0), roleCommittedTransferFactory, roleNewCustodianTransferPreapproval},
 		rolesOf(resp.Disclosures))
 	assert.Equal(t, "pre-"+b.nttCustody, resp.Disclosures[len(resp.Disclosures)-1].ContractID)
 	assert.Empty(t, resp.Missing)
@@ -1428,7 +1453,7 @@ func TestHandleFlows_AcceptAdmin_LockUnlock_EmptyPot_NoNewCustodianPreapproval(t
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	resp := decodeFlowResponse(t, rr)
 	assert.Equal(t,
-		[]string{roleNttManager, roleCoreState, roleCoveringReplayNode, roleLockedLedger},
+		[]string{roleNttManager, roleCoreState, roleCoveringGuardianGovernanceReplayNode, roleLockedLedger},
 		rolesOf(resp.Disclosures))
 	assert.Empty(t, resp.Missing)
 }
@@ -1446,7 +1471,7 @@ func TestHandleFlows_AcceptAdmin_BurnMint_NoLedger(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	resp := decodeFlowResponse(t, rr)
 	assert.Equal(t,
-		[]string{roleNttManager, roleCoreState, roleCoveringReplayNode},
+		[]string{roleNttManager, roleCoreState, roleCoveringGuardianGovernanceReplayNode},
 		rolesOf(resp.Disclosures))
 }
 
@@ -1584,7 +1609,7 @@ func TestHandleFlows_Register_Basic(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	resp := decodeFlowResponse(t, rr)
 	assert.Equal(t,
-		[]string{roleNttGovernance, roleEmitterRegistry, roleReplayRootRegistry, roleCoreState, roleCoveringClaimedRootsNode},
+		[]string{roleNttGovernance, roleEmitterRegistry, roleReplayRootRegistry, roleCoreState, roleCoveringClaimedRootsGuardianGovernanceReplayNode},
 		rolesOf(resp.Disclosures))
 	assert.Equal(t, []string{}, missingRolesOf(resp.Missing))
 	claim := decodeRegisterClaimResponse(t, rr)
@@ -1615,7 +1640,7 @@ func TestHandleFlows_Register_ByVaa(t *testing.T) {
 	resp := decodeFlowResponse(t, rr)
 	assert.Equal(t,
 		[]string{roleNttGovernance, roleEmitterRegistry, roleReplayRootRegistry, roleCoreState, roleCanonicalCoinFactory,
-			roleCoveringClaimedRootsNode, roleCoveringNttGovernanceNode},
+			roleCoveringClaimedRootsGuardianGovernanceReplayNode, roleCoveringNttGovernanceGuardianGovernanceReplayNode},
 		rolesOf(resp.Disclosures))
 	assert.Equal(t, []string{}, missingRolesOf(resp.Missing))
 }
@@ -1744,7 +1769,7 @@ func TestHandleFlows_Register_ClaimedRootsNode(t *testing.T) {
 				return
 			}
 			resp := decodeFlowResponse(t, rr)
-			assert.Equal(t, append(append([]string{}, anchorRoles...), roleCoveringClaimedRootsNode), rolesOf(resp.Disclosures))
+			assert.Equal(t, append(append([]string{}, anchorRoles...), roleCoveringClaimedRootsGuardianGovernanceReplayNode), rolesOf(resp.Disclosures))
 			assert.Equal(t, tc.wantClaimedRootsNode, resp.Disclosures[len(resp.Disclosures)-1].ContractID)
 			assert.Equal(t, []string{}, missingRolesOf(resp.Missing))
 			claim := decodeRegisterClaimResponse(t, rr)
@@ -1969,11 +1994,11 @@ func TestHandleIndexListsRegistryRoutesOnlyWhenRegistryIsOn(t *testing.T) {
 
 func TestHandleIndexFlowParamsMatchFlowParamNames(t *testing.T) {
 	wantFlowParams := map[string][]string{
-		"release":      {"manager", "digest", "recipient (optional)"},
-		"mint":         {"manager", "digest", "recipient"},
+		"release":      {"manager", "digest", "recipient (optional)", "preapproval (optional, with recipient)"},
+		"mint":         {"manager", "digest", "recipient", "preapproval (optional)"},
 		"set-peer":     {"manager", "digest"},
-		"accept-admin": {"manager", "digest"},
-		"transfer":     {"manager"},
+		"accept-admin": {"manager", "digest", "preapproval (optional)"},
+		"transfer":     {"manager", "preapproval (optional)", "omit-preapproval (optional bool, not with preapproval)"},
 		"register":     {"admin", "instrument-admin", "instrument-id", "gg (optional)", "by-vaa (optional bool)", "vaa-digest (with by-vaa)"},
 		"consolidate":  {"manager"},
 	}
@@ -2262,7 +2287,7 @@ func TestHandleFlows_AmuletLockUnlock(t *testing.T) {
 			name:            "release",
 			flow:            "release",
 			query:           "manager=" + b.managerAddr + "&digest=" + b.digest + "&recipient=" + testRecipient,
-			wantDisclosures: []string{roleNttManager, roleCoreState, roleCoveringReplayNode, roleLockedLedger, roleTrackedCustodyHolding(0)},
+			wantDisclosures: []string{roleNttManager, roleCoreState, roleCoveringGuardianGovernanceReplayNode, roleLockedLedger, roleTrackedCustodyHolding(0)},
 			wantMissing:     []string{roleCommittedTransferFactory, roleRecipientTransferPreapproval},
 		},
 		{

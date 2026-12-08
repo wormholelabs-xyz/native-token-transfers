@@ -10,6 +10,7 @@ import type {
 import type { NttFlowName } from "../src/index.js";
 import {
   CantonNtt,
+  NttFlowServiceError,
   StaticNttFlowSource,
   parseFlowResponse,
   parseManagersResponse,
@@ -87,7 +88,7 @@ export function contractsOf(
 /** The recorded flows, as a static source keyed by their recorded parameters */
 export function recordedFlowSource(
   managersResponse: unknown = SANDBOX.managers
-): StaticNttFlowSource {
+): NttFlowSource {
   const entries = [
     SANDBOX.burnTransfer,
     SANDBOX.lockTransfer,
@@ -105,10 +106,41 @@ export function recordedFlowSource(
       response: parseFlowResponse(recorded.flow, flow),
     };
   });
-  return new StaticNttFlowSource({
-    flows: entries,
-    managers: parseManagersResponse(managersResponse),
-  });
+  return withServiceFlowParameters(
+    new StaticNttFlowSource({
+      flows: entries,
+      managers: parseManagersResponse(managersResponse),
+    })
+  );
+}
+
+/**
+ * Answers the flow service parameters over recorded flows: a request with `preapproval` gets the recorded flow,
+ * and a transfer request with `omit-preapproval=true` gets it without the custodian TransferPreapproval role.
+ */
+export function withServiceFlowParameters(inner: NttFlowSource): NttFlowSource {
+  return {
+    flow: async (flow, parameters) => {
+      const {
+        preapproval: _preapproval,
+        "omit-preapproval": omitPreapproval,
+        ...recordedParameters
+      } = parameters;
+      const served = await inner.flow(flow, recordedParameters);
+      if (omitPreapproval !== "true") return served;
+      return {
+        ...served,
+        disclosures: served.disclosures.filter(
+          (entry) => entry.role !== "custodian TransferPreapproval"
+        ),
+        missingRoles: served.missingRoles.filter(
+          (role) => role !== "custodian TransferPreapproval"
+        ),
+      };
+    },
+    managers: () => inner.managers(),
+    manager: (managerAddress) => inner.manager(managerAddress),
+  };
 }
 
 export function nttOf(
@@ -153,19 +185,21 @@ export function copy<T>(value: T): T {
 export function flowSourceOf(
   flows: ReadonlyArray<{ flowUrl: string; flow: unknown }>,
   managersResponse: unknown
-): StaticNttFlowSource {
-  return new StaticNttFlowSource({
-    flows: flows.map((recorded) => {
-      const url = new URL(recorded.flowUrl, "http://flows.test");
-      const flow = url.pathname.split("/").at(-1) as NttFlowName;
-      return {
-        flow,
-        parameters: Object.fromEntries(url.searchParams.entries()),
-        response: parseFlowResponse(recorded.flow, flow),
-      };
-    }),
-    managers: parseManagersResponse(managersResponse),
-  });
+): NttFlowSource {
+  return withServiceFlowParameters(
+    new StaticNttFlowSource({
+      flows: flows.map((recorded) => {
+        const url = new URL(recorded.flowUrl, "http://flows.test");
+        const flow = url.pathname.split("/").at(-1) as NttFlowName;
+        return {
+          flow,
+          parameters: Object.fromEntries(url.searchParams.entries()),
+          response: parseFlowResponse(recorded.flow, flow),
+        };
+      }),
+      managers: parseManagersResponse(managersResponse),
+    })
+  );
 }
 
 /** A participant that answers ledger-end and one active-contracts response */
@@ -226,4 +260,36 @@ export function withPendingAdmin(flow: unknown, pendingAdmin: string): unknown {
   if (manager.createArgument !== undefined)
     manager.createArgument = { ...manager.createArgument, pendingAdmin };
   return changed;
+}
+
+/**
+ * A flow service whose custodian TransferPreapproval list is flooded: a transfer flow that reads that list
+ * answers 503 over_capacity. A transfer flow with `omit-preapproval=true` is served without the custodian role,
+ * and one with `preapproval` is served by the inner source; both reach it with their recorded parameters.
+ */
+export function floodedCustodianPreapprovalListSource(
+  inner: NttFlowSource
+): NttFlowSource & { requested: Array<Record<string, string>> } {
+  const requested: Array<Record<string, string>> = [];
+  const served = withServiceFlowParameters(inner);
+  return {
+    requested,
+    flow: async (flow, parameters) => {
+      requested.push({ ...parameters });
+      if (
+        flow === "transfer" &&
+        parameters["preapproval"] === undefined &&
+        parameters["omit-preapproval"] !== "true"
+      )
+        throw new NttFlowServiceError(
+          "/v1/flows/transfer",
+          503,
+          "over_capacity",
+          "flooded"
+        );
+      return served.flow(flow, parameters);
+    },
+    managers: () => inner.managers(),
+    manager: (managerAddress) => inner.manager(managerAddress),
+  };
 }

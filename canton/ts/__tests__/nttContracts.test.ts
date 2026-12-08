@@ -330,7 +330,7 @@ describe("choice arguments", () => {
   });
 });
 
-// The core's ReplayNode (getIsExecuted) and the admin layouts
+// The core's GuardianGovernanceReplayNode (getIsExecuted) and the admin layouts
 
 /** Encoders of a serialized Daml-LF Value (lfValue.ts), to build blobs the reader must refuse */
 const lf = (() => {
@@ -417,7 +417,8 @@ describe("GuardianGovernanceReplayNode layout (wormhole-core 0.15.0)", () => {
 
   it("reads the recorded covering node: the redeemed digest is in its consumed set", () => {
     const entry = SANDBOX.executed.after.flow.disclosures.find(
-      (disclosure) => disclosure.role === "covering ReplayNode"
+      (disclosure) =>
+        disclosure.role === "covering GuardianGovernanceReplayNode"
     )!;
     const node = decodeGuardianGovernanceReplayNode(
       readCreatedEventBlob(entry.createdEventBlob).createArgument
@@ -440,7 +441,8 @@ describe("GuardianGovernanceReplayNode layout (wormhole-core 0.15.0)", () => {
     ).searchParams.get("digest")!;
     expect(replayNodeRecordsDigest(node, executedDigest)).toBe(true);
     const before = SANDBOX.executed.before.flow.disclosures.find(
-      (disclosure) => disclosure.role === "covering ReplayNode"
+      (disclosure) =>
+        disclosure.role === "covering GuardianGovernanceReplayNode"
     )!;
     expect(
       replayNodeRecordsDigest(

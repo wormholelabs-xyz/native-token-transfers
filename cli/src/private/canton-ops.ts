@@ -40,6 +40,8 @@ import {
 } from "./config.js";
 import {
   hex32ToBytes,
+  parseCantonContractId,
+  type CantonContractId,
   type CantonPartyId,
   type Hex32,
   type RawAmount,
@@ -204,6 +206,29 @@ export function isDefiniteLedgerRejection(err: unknown): boolean {
   );
 }
 
+/**
+ * Parses --custodian-preapproval or --recipient-preapproval. cantonLegApplies is false when the Canton leg is
+ * not the one the flag names: the send source for the custodian, the redeem destination for the recipient.
+ */
+export function parseCantonPreapprovalFlag(
+  raw: string | undefined,
+  flagName: "--custodian-preapproval" | "--recipient-preapproval",
+  cantonLegApplies: boolean
+): CantonContractId | undefined {
+  if (raw === undefined) return undefined;
+  if (!cantonLegApplies)
+    throw new Error(
+      flagName === "--custodian-preapproval"
+        ? `${flagName} applies only to a send from Canton`
+        : `${flagName} applies only to a redeem on Canton`
+    );
+  try {
+    return parseCantonContractId(raw);
+  } catch (err) {
+    throw new Error(`${flagName}: ${(err as Error).message}`);
+  }
+}
+
 export interface CantonSendInput {
   registry: PrivateRegistry;
   deployment: Deployment;
@@ -215,6 +240,8 @@ export interface CantonSendInput {
   /** The destination leg's manager in the registry; the Canton peer for destinationChain must equal it */
   destinationManager: Hex32;
   transferNonce: TransferNonceU32;
+  /** The reserve custodian's TransferPreapproval (lock/unlock); the flow service then reads no preapproval list */
+  custodianPreapprovalContractId?: CantonContractId;
 }
 
 export interface CantonSendResult {
@@ -252,6 +279,12 @@ export async function cantonSend(
         recipientManager: new UniversalAddress(
           hex32ToBytes(input.destinationManager)
         ),
+        ...(input.custodianPreapprovalContractId !== undefined
+          ? {
+              custodianPreapprovalContractId:
+                input.custodianPreapprovalContractId,
+            }
+          : {}),
       }
     )
   );
@@ -303,6 +336,8 @@ export interface CantonRedeemInput {
   deployment: Deployment;
   parsedVaa: ParsedTransferVaa;
   recipient: CantonPartyId;
+  /** The recipient's DepositPreapproval (burn/mint) or TransferPreapproval (lock/unlock) */
+  recipientPreapprovalContractId?: CantonContractId;
 }
 
 export interface CantonRedeemResult {
@@ -342,7 +377,15 @@ export async function cantonRedeem(
     ntt.redeem(
       [attestationOf(input.parsedVaa)],
       new CantonAddress(clients.partyId),
-      { recipient: input.recipient }
+      {
+        recipient: input.recipient,
+        ...(input.recipientPreapprovalContractId !== undefined
+          ? {
+              recipientPreapprovalContractId:
+                input.recipientPreapprovalContractId,
+            }
+          : {}),
+      }
     )
   );
   if (options.dryRun) {

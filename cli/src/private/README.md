@@ -194,6 +194,18 @@ A lock or release through the token-cip0056 `CoinFactory` settles only with the 
 `TransferPreapproval`. The SDK puts it in the choice's `extraArgs` context: the custodian's for a
 send, the recipient's for a release.
 
+A stranger can create many preapprovals at no cost. Then the flow service cannot read the
+preapproval list and answers `over_capacity`. To skip that list read, name the contract:
+
+- `send --custodian-preapproval <contract id>` (from Canton, lock/unlock): the `TransferPreapproval`
+  of the reserve custodian. The deployment publishes this contract ID. The SDK setting is
+  `contracts.ntt.canton.custodianPreapprovalContractId`.
+- `redeem --recipient-preapproval <contract id>` (to Canton): the `DepositPreapproval` (burn/mint)
+  or the `TransferPreapproval` (lock/unlock) of the recipient. The recipient's wallet knows it.
+
+The CLI refuses each flag on a leg that is not Canton. The SDK checks that the flow serves the named
+contract.
+
 Limits:
 
 - The CLI does not check that a Canton recipient party exists. The flow routes need a VAA digest, thus

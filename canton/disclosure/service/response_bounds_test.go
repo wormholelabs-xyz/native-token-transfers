@@ -76,7 +76,7 @@ func TestHandleManagersStreamsSortedEntries(t *testing.T) {
 		wantAddresses []string
 	}{
 		{"three managers, sorted", 3, http.StatusOK, []string{addresses[1], addresses[2], addresses[0]}},
-		{"over the cap", 2, http.StatusBadGateway, nil},
+		{"over the cap is over_capacity", 2, http.StatusServiceUnavailable, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

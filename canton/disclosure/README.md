@@ -32,12 +32,9 @@ The service does not start with a `--listen` address that is not a loopback
 IP address, unless you set `--behind-edge-proxy`. The name `localhost` is not
 a loopback IP address for this check.
 
-The participant list limit stops a flow when a template has more contracts
-than the limit. See [Bounds](#bounds). This applies to the flow routes and to
-the CIP-0056 registry routes. One of these changes removes the failure:
-
-- A contract index.
-- Pages from `/v2/state/active-contracts-page` in place of one full list.
+The participant list limit must be 100 000 or more. Set it on the
+participant and give the same value with `--participant-list-limit`. See
+[Participant list limit](#participant-list-limit).
 
 ## Endpoints
 
@@ -49,7 +46,9 @@ the CIP-0056 registry routes. One of these changes removes the failure:
   the last upstream ledger-end call succeeded. Else it returns 503. The
   service makes one such call in 2 s or more, with a timeout of 3 s. Each
   other caller in that time gets the last result. The service writes one
-  log line for each failed call, not for each 503.
+  log line for each failed call, not for each 503. It also returns 503 with
+  `participant list limit below the scan bound` after a participant 413
+  states a list limit below 100 000.
 
 The inbound cap of 64 requests does not apply to `/v1`, `/v1/healthz`, and
 `/v1/readyz`. Thus an orchestrator gets a probe result when flow requests
@@ -62,25 +61,54 @@ fill the cap.
   `managerAddress` as 64 lowercase hex characters. It gives `managerId` as
   a JSON string of the decimal value, as the JSON Ledger API gives a Daml
   `Int`. A `managerId` that is not an integer from 0 to 2^63-1 gives 500
-  for the full list. See "Manager summary".
+  for the full list. See "Manager summary". With
+  `managerAddress=<64 hex characters>`, the response holds only the
+  deployment with that address, or no deployment. The service applies this
+  filter while it reads the list. A client of one deployment uses this form.
 - `GET /v1/flows/{flow}` — the disclosure set of one flow. A role labels each
   contract. The parameters of each flow are:
 
   | Flow           | Parameters                                                                                                                  |
   | -------------- | --------------------------------------------------------------------------------------------------------------------------- |
-  | `release`      | `manager`, `digest`, `recipient` (optional)                                                                                 |
-  | `mint`         | `manager`, `digest`, `recipient`                                                                                            |
+  | `release`      | `manager`, `digest`, `recipient` (optional), `preapproval` (optional, with `recipient`)                                     |
+  | `mint`         | `manager`, `digest`, `recipient`, `preapproval` (optional)                                                                  |
   | `set-peer`     | `manager`, `digest`                                                                                                         |
-  | `accept-admin` | `manager`, `digest`                                                                                                         |
-  | `transfer`     | `manager`                                                                                                                   |
+  | `accept-admin` | `manager`, `digest`, `preapproval` (optional)                                                                               |
+  | `transfer`     | `manager`, `preapproval` (optional), `omit-preapproval` (`true` or `false`, optional, not with `preapproval`)               |
   | `register`     | `admin`, `instrument-admin`, `instrument-id`, `gg` (optional), `by-vaa` (bool, optional), `vaa-digest` (with `by-vaa=true`) |
   | `consolidate`  | `manager`                                                                                                                   |
 
 `accept-admin` gives 409 when the admin of the manager is `gg`, or when the
 `pendingAdmin` of the manager is not `gg`.
 
-`manager` is the manager address and `digest` is the VAA hash. Each is a hex
-string of 64 characters. `recipient`, `gg`, `admin` and `instrument-admin` are
+`preapproval` is the contract ID of the opt-in contract of the flow:
+
+| Flow           | Contract                                           |
+| -------------- | -------------------------------------------------- |
+| `mint`         | The `DepositPreapproval` of `recipient`            |
+| `release`      | The `TransferPreapproval` of `recipient`           |
+| `transfer`     | The `TransferPreapproval` of the reserve custodian |
+| `accept-admin` | The `TransferPreapproval` of `nttCustody`          |
+
+With `preapproval`, the service reads that contract by its contract ID. It
+reads no preapproval list. The read is at the current ledger state, not at
+the offset of the other contracts of the response. The contract must have
+the template of the row, the owner of the row, and the instrument of the
+deployment. Each other contract gives 422. When the reader parties cannot
+see the contract, each of the four flows returns 200 and names the role in
+`missing`. These requests give 409:
+
+- `transfer` or `accept-admin` with `preapproval` for a burn/mint deployment.
+- `accept-admin` with `preapproval` when the custody pot is empty.
+
+`transfer` with `omit-preapproval=true` serves the flow without the
+`custodian TransferPreapproval` role, in `disclosures` and in `missing`. The
+service then reads no preapproval. A client that uses only the other roles
+sends it. `omit-preapproval=true` with `preapproval` gives 400. Each value
+other than `true` and `false` gives 400.
+
+`manager` is the manager address and `digest` is the VAA hash. Each is 64
+lowercase hex characters. A value with uppercase or white space gives 400. `recipient`, `gg`, `admin` and `instrument-admin` are
 party ids with the format
 `<hint>::1220<fingerprint>`. The hint has 1 to 185 characters from
 `[A-Za-z0-9 :_-]`. This is the Canton party character set. The service
@@ -88,8 +116,10 @@ splits the value at the first `::`, as Canton does. The fingerprint has 64
 lowercase hex characters. The
 service rejects a different value with 400 before it reads the ledger. Give each parameter one time only. The service
 rejects a repeated parameter and a parameter that the flow does not use. The
-query string of `register` is 3897 bytes or less. The query string of each
-other flow is 1024 bytes or less. The `register` limit holds each parameter
+query string of `register` is 3897 bytes or less. The query string of
+`release`, `mint`, `accept-admin` and `transfer` is 1187 bytes or less. The
+query string of `set-peer`, `consolidate` and `/v1/managers` is 1024 bytes or
+less. The `register` limit holds each parameter
 value at its maximum length with each byte percent-encoded. The parameter
 names count without encoding.
 
@@ -162,7 +192,7 @@ service calculates the replay namespace that the registration claims, as
 `nttNamespaceFor` does: `nttNamespaceFor instrumentId admin nextId`. Then it
 calculates `claimedRootDigest gg namespace` as the core does. It serves the
 node of the `gg` claimed-roots tree that covers this digest, with the role
-`covering claimed-roots ReplayNode`. Give this node as `claimedRootsNodeCid`.
+`covering claimed-roots GuardianGovernanceReplayNode`. Give this node as `claimedRootsNodeCid`.
 The service gets this node from the core disclosure service
 (`/v1/claimed-roots-node`) and checks that it covers the digest. When the
 core disclosure service has no such node, the flow returns 502. The
@@ -184,17 +214,18 @@ It reads the pot by its contract id.
 
 The flows get these core contracts from the core disclosure service:
 
-| Role                                | Route of the core disclosure service | Key that the service checks                           |
-| ----------------------------------- | ------------------------------------ | ----------------------------------------------------- |
-| `CoreState`                         | `/v1/core-state`                     | `guardianGovernance`                                  |
-| `EmitterRegistry`                   | `/v1/emitter-registry`               | `guardianGovernance`                                  |
-| `ReplayRootRegistry`                | `/v1/replay-root-registry`           | `guardianGovernance`                                  |
-| `covering ReplayNode`               | `/v1/replay-node`                    | `guardianGovernance`, `namespace`, prefix of `digest` |
-| `covering claimed-roots ReplayNode` | `/v1/claimed-roots-node`             | `guardianGovernance`, `namespace`, prefix of digest   |
+| Role                                                  | Route of the core disclosure service | Key that the service checks                           |
+| ----------------------------------------------------- | ------------------------------------ | ----------------------------------------------------- |
+| `CoreState`                                           | `/v1/core-state`                     | `guardianGovernance`                                  |
+| `EmitterRegistry`                                     | `/v1/emitter-registry`               | `guardianGovernance`                                  |
+| `ReplayRootRegistry`                                  | `/v1/replay-root-registry`           | `guardianGovernance`                                  |
+| `covering GuardianGovernanceReplayNode`               | `/v1/replay-node`                    | `guardianGovernance`, `namespace`, prefix of `digest` |
+| `covering claimed-roots GuardianGovernanceReplayNode` | `/v1/claimed-roots-node`             | `guardianGovernance`, `namespace`, prefix of digest   |
 
-From core 0.15.0, both replay roles hold a `GuardianGovernanceReplayNode`. The
-role names stay the same. The service sends `consumer=gg` to the core
-disclosure service.
+Each replay role holds a `GuardianGovernanceReplayNode`. The `register` flow
+with `by-vaa=true` also serves the role
+`covering NTT governance GuardianGovernanceReplayNode`. The service sends
+`consumer=gg` to the core disclosure service.
 
 The core disclosure service is `guardiand canton-disclosure-service` in the
 wormhole repository. `--core-disclosure-url` gives its base URL. The service
@@ -335,10 +366,13 @@ upstream text.
 The service log quotes each value from a client, for example the path.
 Thus a client value cannot start a new log line.
 
-When the participant returns 413 for a template list, the flow returns 502
-with the fixed message `upstream ledger list limit reached`. The log line
-names the template and `http-list-max-elements-limit`. It also holds the
-start of the participant response body.
+When a list read of a flow or of `/v1/managers` stops at a bound, the
+response is 503 with the fixed message `over_capacity`. The bounds are the
+participant list limit (413), 100 000 scanned contracts, 64 MiB, and the
+match cap. The match cap is 8 matching contracts, and
+`--max-contracts-per-template` for the full `/v1/managers` list. The same request gets the same answer. To skip the
+preapproval list read, give `preapproval`. The log line names the template.
+For a 413, it also holds the start of the participant response body.
 
 Each response has `Cache-Control: no-store` and
 `X-Content-Type-Options: nosniff`.
@@ -405,7 +439,8 @@ The routes are public. The owner accepts this exposure by design:
 - A `mint` request tells if a known party has a `DepositPreapproval` for a
   deployment. The service returns 404 when it has none. A `release` request
   with `recipient` tells the same for a `TransferPreapproval`. The caller
-  must know the party id.
+  must know the party id. A request with `preapproval` tells if that
+  contract ID is an active preapproval of the owner.
 - `/v1/managers` gives the `instrumentId.admin`, `reserveCustodian` and
   `admin` party ids and the peers of each deployment. The probes do not give
   party ids.
@@ -441,33 +476,96 @@ contract in `missing`.
 
 ## Bounds
 
-| Bound                                                         | Value                                                                                                                                                                                                                                                                                                              |
-| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Contracts in one upstream template list                       | The participant `http-list-max-elements-limit`. The Canton documentation gives 1024 as the default. Above it, the participant returns 413, and each flow that reads the template returns 502. This is the first bound for the registry reads of `Coin` and `TransferPreapproval`. See "Registry reads at a bound". |
-| Time to read the headers and the body of one request          | 10 s                                                                                                                                                                                                                                                                                                               |
-| Inbound requests at one time                                  | 64, without `/v1`, `/v1/healthz`, and `/v1/readyz`; the next request gets 503                                                                                                                                                                                                                                      |
-| Upstream readiness calls                                      | 1 in 2 s, with a 3 s timeout                                                                                                                                                                                                                                                                                       |
-| Time for one request                                          | 60 s                                                                                                                                                                                                                                                                                                               |
-| Bytes of blobs and ids in one flow response or choice context | 4 MiB                                                                                                                                                                                                                                                                                                              |
-| Query string of a flow or a registry route                    | 1024 bytes; 3897 bytes for `register`                                                                                                                                                                                                                                                                              |
-| Bytes of createArgument payloads in one flow response         | 4 MiB, a budget of its own next to the 4 MiB of blobs and ids. Above it, the flow returns 502.                                                                                                                                                                                                                     |
-| Request body of a registry route                              | 64 KiB                                                                                                                                                                                                                                                                                                             |
-| Matching contracts for one selector                           | 8                                                                                                                                                                                                                                                                                                                  |
-| Instruments in one registry page                              | 100                                                                                                                                                                                                                                                                                                                |
-| Instruments with a `Coin` total                               | 1000                                                                                                                                                                                                                                                                                                               |
-| Contracts scanned in one upstream response                    | 100 000                                                                                                                                                                                                                                                                                                            |
-| Time for one core disclosure request                          | 10 s; above it, the flow returns 504                                                                                                                                                                                                                                                                               |
-| Bytes of one core disclosure answer                           | 1 MiB; above it, the flow returns 502                                                                                                                                                                                                                                                                              |
-| Bytes of one upstream response                                | 64 MiB                                                                                                                                                                                                                                                                                                             |
+| Bound                                                         | Value                                                                                                                                                                                                                                    |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Contracts in one upstream template list                       | The participant `http-list-max-elements-limit`, 100 000 or more. Above it, the participant returns 413, and each flow that reads the template returns 503 `over_capacity`. See "Participant list limit" and "Registry reads at a bound". |
+| Time to read the headers and the body of one request          | 10 s                                                                                                                                                                                                                                     |
+| Inbound requests at one time                                  | 64, without `/v1`, `/v1/healthz`, and `/v1/readyz`; the next request gets 503                                                                                                                                                            |
+| Upstream readiness calls                                      | 1 in 2 s, with a 3 s timeout                                                                                                                                                                                                             |
+| Time for one request                                          | 60 s                                                                                                                                                                                                                                     |
+| Bytes of blobs and ids in one flow response or choice context | 4 MiB                                                                                                                                                                                                                                    |
+| Query string of a flow or a registry route                    | 1024 bytes; 3897 bytes for `register`                                                                                                                                                                                                    |
+| Bytes of createArgument payloads in one flow response         | 4 MiB, a budget of its own next to the 4 MiB of blobs and ids. Above it, the flow returns 502.                                                                                                                                           |
+| Request body of a registry route                              | 64 KiB                                                                                                                                                                                                                                   |
+| Matching contracts for one selector                           | 8                                                                                                                                                                                                                                        |
+| Instruments in one registry page                              | 100                                                                                                                                                                                                                                      |
+| Instruments with a `Coin` total                               | 1000                                                                                                                                                                                                                                     |
+| Contracts scanned in one upstream response                    | 100 000                                                                                                                                                                                                                                  |
+| Time for one core disclosure request                          | 10 s; above it, the flow returns 504                                                                                                                                                                                                     |
+| Bytes of one core disclosure answer                           | 1 MiB; above it, the flow returns 502                                                                                                                                                                                                    |
+| Bytes of one upstream response                                | 64 MiB                                                                                                                                                                                                                                   |
 
-The list limit is a participant setting. Each deployment sets it on its own
-participant. The service cannot read the value. Record the value of each
-participant in the deployment notes.
+### Participant list limit
 
-A stranger can make the first bound fail. For example, a stranger can create
-1025 `DepositPreapproval` contracts with `instrumentId.admin = gg`. `gg` is an
-observer of each. Each `mint` flow then returns 502. `gg` cannot archive these
-contracts. The contract index in [Open items](#open-items) removes this failure.
+The service reads each template list in one
+`POST /v2/state/active-contracts` request. The participant refuses a list
+with more contracts than its `http-list-max-elements-limit`. It returns 413.
+The Canton default is 1024. The owner is the only signatory of each
+`DepositPreapproval` and each `TransferPreapproval`. `gg` is an observer.
+Thus a stranger can create 1025 of them at no cost, and `gg` cannot archive
+them. With the default limit, each flow that reads that list then stops.
+
+Do these steps on each participant that the service reads:
+
+1. Set `http-list-max-elements-limit` to 100 000 or more:
+   `canton.participants.<participant>.http-ledger-api.websocket-config.http-list-max-elements-limit = 100000`.
+2. Give the same value to the service with `--participant-list-limit`.
+
+The service checks the limit in these ways:
+
+- At startup, it refuses a `--participant-list-limit` below 100 000. The
+  JSON Ledger API has no call that returns the limit. Thus the flag is the
+  declared value.
+- Each 413 response body states the limit of the participant. The service
+  reads 64 KiB of the body or less to find it. When a 413 states a limit
+  below 100 000, `/v1/readyz` returns 503 with
+  `participant list limit below the scan bound`. This state stays until the
+  service restarts. This is deliberate: a change of the participant limit
+  needs a participant restart, and the operator then restarts the service
+  with the correct `--participant-list-limit`.
+- The `Coin` totals read of the registry also reports its 413 limit.
+- Each list request asks for 100 001 contracts or fewer (the `limit` query
+  parameter). A participant with a higher limit thus stops at 100 001
+  contracts. The scan bound of the service then refuses the list.
+
+With a limit of 100 000 or more, the participant refuses a list only when
+the scan bound of the service also refuses it.
+
+### Residual property
+
+The service is optional and untrusted. Guardians and the ledger do not read
+it. A client checks each flow before it submits (see
+[Client checks](#client-checks)).
+
+A client that names its opt-in contract with `preapproval` is never stopped
+by a preapproval flood: the service reads no preapproval list. A client that
+does not name it reads the list. A flood of more than 100 000 preapprovals
+then gives `over_capacity` to that client. The recipient's own wallet knows
+the contract ID. A relayer gets it from the recipient. The deployment
+publishes the contract ID of the `TransferPreapproval` of its reserve
+custodian. A client that reads the `transfer` flow only for the manager,
+the `CoreState`, the `Emitter` or the `LockedLedger` sends
+`omit-preapproval=true`, and the service reads no preapproval.
+
+The flows also read the `NttManager`, `LockedLedger` and `Emitter` lists.
+Each new `NttManager` and each new `Emitter` costs the `EmitterRegistry`
+`registrationFee`. A registration also costs the `ReplayRootRegistry`
+`claimFee`. The core sets a floor on each fee: `minimumRegistrationFee = 1`
+and `minimumClaimFee = 1`, in units of 10^-10 of the fee instrument
+(`Wormhole.Core.State`). The genesis sets the real fees.
+Each of `SetRegistrationFee` and `SetClaimFee` changes its fee. The new fee
+is from the floor to `maxOnboardingFee`. Thus 100 000 `Emitter` contracts cost at least
+100 000 times `registrationFee`.
+
+Above 100 000 contracts of one template, the flows that read it give
+`over_capacity`. This is a design property for the `Emitter` list: an
+`Emitter` flood above 100 000 contracts stops the `transfer` and `set-peer`
+flows, also with a named preapproval. The transceiver `Emitter` read stays a
+list read, for these reasons:
+
+- The core disclosure service has no `Emitter` route.
+- The `NttManager` holds the emitter ID, not its contract ID.
+- Each publish replaces the `Emitter` contract.
 
 The service can hold 8 upstream responses at one time, each up to 64 MiB.
 Set the memory limit of the container to more than 512 MiB.
@@ -480,6 +578,9 @@ Set the memory limit of the container to more than 512 MiB.
 - `--guardian-governance-party`, `--ntt-custody-party` (required) — the
   reader parties. The token must grant `readAs` for each. One participant
   must host both of them.
+- `--participant-list-limit` (required) — the `http-list-max-elements-limit`
+  of the participant, 100 000 to 2 147 483 647. See
+  [Participant list limit](#participant-list-limit).
 - `--core-disclosure-url` (required) — base URL of the core disclosure
   service. Use `https`. Plain `http` works only to a loopback IP address.
   The URL must not contain user information, a query, or a fragment. It
@@ -517,7 +618,7 @@ Set the memory limit of the container to more than 512 MiB.
 3. Run `./disclosure-service --json-api <url>
 --guardian-governance-party <gg-party> --ntt-custody-party
 <ntt-custody-party> --core-disclosure-url <core-url>
-[--access-token-file <jwt-file>]`.
+--participant-list-limit <limit> [--access-token-file <jwt-file>]`.
 
 Container: run `docker build -t disclosure-service canton/disclosure/service`.
 Then run the container with `--listen 0.0.0.0:7599
@@ -852,9 +953,10 @@ each case, the service writes one log line for each request.
 The cache keeps the failed read for `--cache-ttl`. Thus a repeat request in
 the same cache window does not read the participant again.
 
-These results occur in normal use. For example, NTT mints to more than 1024
-holders, or a stranger makes 1025 preapprovals with `instrumentId.admin =
-gg`. Any other upstream fault gives 502.
+These results occur in normal use. For example, NTT mints to more than
+100 000 holders, or a stranger makes more than 100 000 preapprovals with
+`instrumentId.admin = gg`. An `offer` in place of a `direct` is safe. Any
+other upstream fault gives 502.
 
 ### Debug fields
 
@@ -987,6 +1089,7 @@ set the flag.
 | `--behind-edge-proxy`         | Set it only with a `--listen` address that is not loopback.                                                                     |
 | `--json-api`                  | The `https://` URL of the participant JSON Ledger API.                                                                          |
 | `--core-disclosure-url`       | The `https://` base URL of the core disclosure service.                                                                         |
+| `--participant-list-limit`    | The `http-list-max-elements-limit` of the participant, 100 000 or more. See "Participant list limit".                           |
 | `--json-api-ca-file`          | The PEM CA bundle of the participant server certificate. It replaces the system roots.                                          |
 | `--json-api-client-cert-file` | The PEM client certificate for mutual TLS.                                                                                      |
 | `--json-api-client-key-file`  | The PEM private key of that certificate.                                                                                        |
@@ -1048,6 +1151,7 @@ Example:
   --guardian-governance-party '<gg>' \
   --ntt-custody-party '<nttCustody>' \
   --core-disclosure-url https://core-disclosure.example \
+  --participant-list-limit 100000 \
   --json-api-ca-file /etc/disclosure/participant-ca.pem \
   --json-api-client-cert-file /etc/disclosure/gateway.crt \
   --json-api-client-key-file /etc/disclosure/gateway.key \
@@ -1179,8 +1283,6 @@ change the module and the checksum in the workflow together.
 
 ## Open items
 
-- The contract index. Until it is in place, the participant list limit stops
-  a flow (see [Bounds](#bounds)). This blocks public traffic.
 - Live checks that did not run:
   - The list limit and its status code on a participant.
   - The `events-by-contract-id` response shape on a live participant.

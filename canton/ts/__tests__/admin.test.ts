@@ -35,6 +35,7 @@ import {
   mockFetch,
   nttOf,
   withPendingAdmin,
+  floodedCustodianPreapprovalListSource,
 } from "./helpers.js";
 
 register();
@@ -148,7 +149,7 @@ describe("getIsExecuted and getIsApproved", () => {
   const sourceOf = (recorded: { flowUrl: string; flow: unknown }) =>
     flowSourceOf([recorded], SANDBOX.managers);
 
-  it("reads the consumed set of the covering ReplayNode: false before the redeem, true after", async () => {
+  it("reads the consumed set of the covering GuardianGovernanceReplayNode: false before the redeem, true after", async () => {
     const before = nttOf("burning", {
       flowSource: sourceOf(SANDBOX.executed.before),
     });
@@ -170,6 +171,7 @@ describe("getIsExecuted and getIsApproved", () => {
         return recorded.flow(flow, parameters);
       },
       managers: () => recorded.managers(),
+      manager: (managerAddress: string) => recorded.manager(managerAddress),
     };
     await nttOf("burning", { flowSource: counting }).getIsExecuted(vaa);
     const query = new URL(SANDBOX.executed.after.flowUrl, "http://x")
@@ -190,12 +192,12 @@ describe("getIsExecuted and getIsApproved", () => {
     ).rejects.toThrow(/The VAA is for manager .*, not the configured/);
   });
 
-  it("refuses a ReplayNode of another trie, and one that does not cover the digest", async () => {
+  it("refuses a GuardianGovernanceReplayNode of another trie, and one that does not cover the digest", async () => {
     // The release flow's node is in the lock/unlock deployment's namespace.
     const otherTrie = copy(SANDBOX.executed.after.flow) as FlowBody;
     otherTrie.disclosures = otherTrie.disclosures.map((entry) =>
-      entry["role"] === "covering ReplayNode"
-        ? entryOf(SANDBOX.release.flow, "covering ReplayNode")
+      entry["role"] === "covering GuardianGovernanceReplayNode"
+        ? entryOf(SANDBOX.release.flow, "covering GuardianGovernanceReplayNode")
         : entry
     );
     await expect(
@@ -208,13 +210,13 @@ describe("getIsExecuted and getIsApproved", () => {
     ).rejects.toThrow(/has namespace .*, not the NttManager's/);
   });
 
-  it("refuses another contract's blob in the ReplayNode's place", async () => {
-    // A CoreState blob under the ReplayNode's role and template id: same package and signer.
+  it("refuses another contract's blob in the GuardianGovernanceReplayNode's place", async () => {
+    // A CoreState blob under the GuardianGovernanceReplayNode's role and template id: same package and signer.
     // (Layout mismatches inside a GuardianGovernanceReplayNode blob: nttContracts.test.ts, decodeGuardianGovernanceReplayNode.)
     const wrongLayout = copy(SANDBOX.executed.after.flow) as FlowBody;
     const coreState = entryOf(wrongLayout, "CoreState");
     wrongLayout.disclosures = wrongLayout.disclosures.map((entry) =>
-      entry["role"] === "covering ReplayNode"
+      entry["role"] === "covering GuardianGovernanceReplayNode"
         ? {
             ...entry,
             contractId: coreState.contractId,
@@ -421,6 +423,7 @@ describe("getters from the admin's own view", () => {
     const failing: NttFlowSource = {
       flow: () => Promise.reject(new Error("unreachable")),
       managers: () => Promise.reject(new Error("service down")),
+      manager: () => Promise.reject(new Error("service down")),
     };
     const own = nttOf("burning", {
       ledgerFetch: acsLedger(SANDBOX.unpause.acs).fetchFunction,
@@ -507,6 +510,32 @@ describe("the peer setters", () => {
       ).toBe(universalHex);
     }
   );
+
+  it("reads the transfer flow without the custodian preapproval list, so a flood does not stop setPeer", async () => {
+    const flooded = floodedCustodianPreapprovalListSource(
+      flowSourceOf(
+        [
+          {
+            flowUrl: SANDBOX.setPeerFull.flowUrl,
+            flow: SANDBOX.setPeerFull.flow,
+          },
+        ],
+        SANDBOX.setPeerFull.managers
+      )
+    );
+    const ntt = nttOf("burning", {
+      ledgerFetch: acsLedger(SANDBOX.setPeerFull.acs).fetchFunction,
+      flowSource: flooded,
+      nttOptions: { adminParty: BURN_ADMIN },
+    });
+    const [tx] = await collect(
+      ntt.setPeer({ chain: "Ethereum", address: manager }, 6, 0n)
+    );
+    expect(tx).toBeDefined();
+    expect(
+      flooded.requested.map((parameters) => parameters["omit-preapproval"])
+    ).toEqual(["true"]);
+  });
 
   it("updates one field of an existing peer and keeps the others", async () => {
     const [managerUpdate] = await collect(
@@ -746,6 +775,27 @@ describe("setOwner, retractAdminTransfer and acceptOwnership", () => {
         )
       )
     ).rejects.toThrow(/is not the admin of NttManager/);
+  });
+
+  it("accepts with a flooded custodian preapproval list: the transfer flow omits that role", async () => {
+    const recorded = pendingToOther();
+    const flooded = floodedCustodianPreapprovalListSource(
+      flowSourceOf(
+        [{ flowUrl: recorded.flowUrl, flow: recorded.flow }],
+        recorded.managers
+      )
+    );
+    const [tx] = await collect(
+      nttOf("owned", {
+        ledgerFetch: mockFetch({}).fetchFunction,
+        flowSource: flooded,
+        canton: { reserveCustodian: undefined },
+      }).acceptOwnership(party(SETUP.other), factory)
+    );
+    expect(tx!.transaction).toEqual(SANDBOX.accept.envelope);
+    expect(
+      flooded.requested.map((parameters) => parameters["omit-preapproval"])
+    ).toEqual(["true"]);
   });
 
   it("accepts: AcceptAdminTransfer on the manager as its pendingAdmin, with the anchored manager and ledger disclosed", async () => {

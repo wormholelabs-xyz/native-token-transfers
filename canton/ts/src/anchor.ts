@@ -94,6 +94,19 @@ export class NttAnchorError extends Error {
   }
 }
 
+/** The mint flow names the requested DepositPreapproval missing: the flow service cannot see that contract */
+export class NttNamedDepositPreapprovalNotVisibleError extends NttAnchorError {
+  /** The refusal without the "nothing has been submitted" suffix */
+  readonly refusal: string;
+
+  constructor(readonly namedPreapprovalContractId: string) {
+    const refusal = `the named DepositPreapproval ${namedPreapprovalContractId} is not visible to the flow service (archived, a wrong contract id, or not disclosed to guardianGovernance)`;
+    super(refusal);
+    this.refusal = refusal;
+    this.name = "NttNamedDepositPreapprovalNotVisibleError";
+  }
+}
+
 interface Envelope {
   signatories: string[];
   createArgument: Uint8Array;
@@ -320,6 +333,35 @@ export interface FlowContext {
    * its absence is not an error. Default: every role of the flow.
    */
   uses?: readonly string[];
+  /**
+   * The preapproval contract id the request named (the `preapproval` flow parameter); the served preapproval role
+   * must be that contract
+   */
+  namedPreapprovalContractId?: string;
+}
+
+/** The role that serves the preapproval a flow request names */
+const NAMED_PREAPPROVAL_ROLE: Readonly<Partial<Record<NttFlowName, string>>> = {
+  transfer: FLOW_ROLES.custodianTransferPreapproval,
+  release: FLOW_ROLES.recipientTransferPreapproval,
+  mint: FLOW_ROLES.DepositPreapproval,
+};
+
+/** Requires the served preapproval role, when served, to be the named contract */
+function checkServedPreapprovalIsNamed(
+  flow: NttFlowName,
+  roles: ReadonlyMap<string, DisclosedContract>,
+  namedPreapprovalContractId: string | undefined
+): void {
+  if (namedPreapprovalContractId === undefined) return;
+  const role = NAMED_PREAPPROVAL_ROLE[flow];
+  if (role === undefined)
+    throw new NttAnchorError(`the ${flow} flow takes no named preapproval`);
+  const served = roles.get(role);
+  if (served !== undefined && served.contractId !== namedPreapprovalContractId)
+    throw new NttAnchorError(
+      `the ${flow} flow serves ${role} ${served.contractId}, not the named preapproval ${namedPreapprovalContractId}`
+    );
 }
 
 function roleSpecs(
@@ -411,7 +453,7 @@ function roleSpecs(
         coreContract(FLOW_CORE_TEMPLATES.Emitter)
       );
       add(
-        FLOW_ROLES.coveringReplayNode,
+        FLOW_ROLES.coveringGuardianGovernanceReplayNode,
         true,
         coreContract(FLOW_CORE_TEMPLATES.GuardianGovernanceReplayNode)
       );
@@ -421,7 +463,7 @@ function roleSpecs(
       if (context.recipient === undefined)
         throw new Error(`The ${flow} flow needs a recipient`);
       add(
-        FLOW_ROLES.coveringReplayNode,
+        FLOW_ROLES.coveringGuardianGovernanceReplayNode,
         true,
         coreContract(FLOW_CORE_TEMPLATES.GuardianGovernanceReplayNode)
       );
@@ -513,6 +555,19 @@ export function verifyFlow(
     roles.set(entry.role, entry);
     disclosures.push(entry);
   }
+  checkServedPreapprovalIsNamed(
+    flow.flow,
+    roles,
+    context.namedPreapprovalContractId
+  );
+  if (
+    flow.flow === "mint" &&
+    context.namedPreapprovalContractId !== undefined &&
+    flow.missingRoles.includes(FLOW_ROLES.DepositPreapproval)
+  )
+    throw new NttNamedDepositPreapprovalNotVisibleError(
+      context.namedPreapprovalContractId
+    );
   const preapprovalNeeded = needsTransferPreapproval(roles);
   const used = (role: string) =>
     role === FLOW_ROLES.NttManager ||
@@ -626,10 +681,12 @@ export function flowReplayNodeRecordsDigest(
   flow: VerifiedNttFlow,
   digest: string
 ): boolean {
-  const contract = flow.roles.get(FLOW_ROLES.coveringReplayNode);
+  const contract = flow.roles.get(
+    FLOW_ROLES.coveringGuardianGovernanceReplayNode
+  );
   if (!contract)
     throw new NttAnchorError(
-      `the ${flow.flow} flow has no "${FLOW_ROLES.coveringReplayNode}" role`
+      `the ${flow.flow} flow has no "${FLOW_ROLES.coveringGuardianGovernanceReplayNode}" role`
     );
   let node;
   try {

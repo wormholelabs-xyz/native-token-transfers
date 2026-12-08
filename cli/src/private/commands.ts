@@ -13,7 +13,12 @@ import {
   formatRawAmount,
   parseHumanAmount,
 } from "./amounts.js";
-import { cantonRedeem, cantonSend, type CantonClients } from "./canton-ops.js";
+import {
+  cantonRedeem,
+  cantonSend,
+  parseCantonPreapprovalFlag,
+  type CantonClients,
+} from "./canton-ops.js";
 import {
   CHAIN_NAMES,
   loadRegistry,
@@ -172,6 +177,7 @@ export interface SendArguments {
   acceptRawRecipient: boolean;
   acceptUnchecksummedAddress: boolean;
   transferNonce?: string;
+  custodianPreapproval?: string;
   dryRun: boolean;
   yes: boolean;
   yesRecipient?: string;
@@ -203,6 +209,11 @@ export async function runSend(
   const destinationChain = parseChainAlias(sendArguments.to);
   if (sourceChain === destinationChain)
     throw new Error("--from and --to must be different chains");
+  const custodianPreapprovalContractId = parseCantonPreapprovalFlag(
+    sendArguments.custodianPreapproval,
+    "--custodian-preapproval",
+    sourceChain === "Canton"
+  );
   const source = chainLegIdentity(deployment, sourceChain);
   const destination = chainLegIdentity(deployment, destinationChain);
   const rawAmount = parseHumanAmount(sendArguments.amount, source.decimals);
@@ -273,6 +284,9 @@ export async function runSend(
         transferNonce,
         tokenDecimals: source.decimals,
         destinationManager: destination.manager,
+        ...(custodianPreapprovalContractId !== undefined
+          ? { custodianPreapprovalContractId }
+          : {}),
       },
       options
     );
@@ -316,6 +330,7 @@ interface RedeemArguments {
   deployment: string;
   vaa: string;
   recipient?: string;
+  recipientPreapproval?: string;
   dryRun: boolean;
   yes: boolean;
   yesRecipient?: string;
@@ -331,6 +346,11 @@ async function runRedeem(redeemArguments: RedeemArguments): Promise<void> {
     deployment
   );
   const options = { dryRun: redeemArguments.dryRun };
+  const recipientPreapprovalContractId = parseCantonPreapprovalFlag(
+    redeemArguments.recipientPreapproval,
+    "--recipient-preapproval",
+    destinationChain === "Canton"
+  );
 
   let cantonRecipientPartyId: CantonPartyId | undefined;
   if (destinationChain === "Canton") {
@@ -376,7 +396,15 @@ async function runRedeem(redeemArguments: RedeemArguments): Promise<void> {
     // The recipient executes its own redeem: the token must act as it.
     const result = await cantonRedeem(
       buildCantonClients(registry, cantonRecipientPartyId),
-      { registry, deployment, parsedVaa, recipient: cantonRecipientPartyId! },
+      {
+        registry,
+        deployment,
+        parsedVaa,
+        recipient: cantonRecipientPartyId!,
+        ...(recipientPreapprovalContractId !== undefined
+          ? { recipientPreapprovalContractId }
+          : {}),
+      },
       options
     );
     if (result)
@@ -579,6 +607,11 @@ export function registerPrivateCommands(yargs: Argv): Argv {
             describe: "Canton transfer nonce (u32) of a transfer to retry",
             type: "string",
           })
+          .option("custodian-preapproval", {
+            describe:
+              "contract id of the reserve custodian's TransferPreapproval (Canton lock/unlock send); the deployment publishes it",
+            type: "string",
+          })
           .option("dry-run", DRY_RUN_OPTION)
           .option("yes", YES_OPTION)
           .option("yes-recipient", YES_RECIPIENT_OPTION)
@@ -595,6 +628,7 @@ export function registerPrivateCommands(yargs: Argv): Argv {
           acceptRawRecipient: argv["i-accept-raw-recipient"],
           acceptUnchecksummedAddress: argv["accept-unchecksummed-address"],
           transferNonce: argv["transfer-nonce"],
+          custodianPreapproval: argv["custodian-preapproval"],
           dryRun: argv["dry-run"],
           yes: argv.yes,
           yesRecipient: argv["yes-recipient"],
@@ -619,6 +653,11 @@ export function registerPrivateCommands(yargs: Argv): Argv {
             describe: "Canton recipient party id (Canton redeem only)",
             type: "string",
           })
+          .option("recipient-preapproval", {
+            describe:
+              "contract id of the recipient's DepositPreapproval (burn/mint) or TransferPreapproval (lock/unlock); Canton redeem only",
+            type: "string",
+          })
           .option("dry-run", DRY_RUN_OPTION)
           .option("yes", YES_OPTION)
           .option("yes-recipient", YES_RECIPIENT_OPTION)
@@ -629,6 +668,7 @@ export function registerPrivateCommands(yargs: Argv): Argv {
           deployment: argv.deployment,
           vaa: argv.vaa,
           recipient: argv.recipient,
+          recipientPreapproval: argv["recipient-preapproval"],
           dryRun: argv["dry-run"],
           yes: argv.yes,
           yesRecipient: argv["yes-recipient"],

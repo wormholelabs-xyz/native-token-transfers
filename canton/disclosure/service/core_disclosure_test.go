@@ -244,7 +244,7 @@ func coreServiceFlowCases() []coreServiceFlowCase {
 	registerFixtures := registerFlowFixtures(testGuardianGovernanceParty, testRegisterNextID, claimedRootsTreeRootJSON(testGuardianGovernanceParty))
 	return []coreServiceFlowCase{
 		{
-			name: "release: CoreState and the covering ReplayNode of a split trie",
+			name: "release: CoreState and the covering GuardianGovernanceReplayNode of a split trie",
 			fixtures: flowFixtures{
 				tailNttManager:                   jsonArray(lockUnlock.managerJSON()),
 				tailCoreState:                    jsonArray(lockUnlock.coreStateJSON()),
@@ -254,7 +254,7 @@ func coreServiceFlowCases() []coreServiceFlowCase {
 			},
 			flow: "release", query: digestQuery(lockUnlock),
 			wantCoreRoutes: []string{coreRouteCoreState, coreRouteReplayNode},
-			wantCoreRoles:  map[string]string{roleCoreState: testContractID("cs-cid-1"), roleCoveringReplayNode: testContractID("node-c")},
+			wantCoreRoles:  map[string]string{roleCoreState: testContractID("cs-cid-1"), roleCoveringGuardianGovernanceReplayNode: testContractID("node-c")},
 		},
 		{
 			name: "mint",
@@ -267,7 +267,7 @@ func coreServiceFlowCases() []coreServiceFlowCase {
 			},
 			flow: "mint", query: digestQuery(burnMint) + "&recipient=" + testRecipient,
 			wantCoreRoutes: []string{coreRouteCoreState, coreRouteReplayNode},
-			wantCoreRoles:  map[string]string{roleCoreState: testContractID("cs-cid-1"), roleCoveringReplayNode: testContractID("node-cid-1")},
+			wantCoreRoles:  map[string]string{roleCoreState: testContractID("cs-cid-1"), roleCoveringGuardianGovernanceReplayNode: testContractID("node-cid-1")},
 		},
 		{
 			name: "set-peer",
@@ -279,7 +279,7 @@ func coreServiceFlowCases() []coreServiceFlowCase {
 			},
 			flow: "set-peer", query: digestQuery(lockUnlock),
 			wantCoreRoutes: []string{coreRouteCoreState, coreRouteReplayNode},
-			wantCoreRoles:  map[string]string{roleCoreState: testContractID("cs-cid-1"), roleCoveringReplayNode: testContractID("node-cid-1")},
+			wantCoreRoles:  map[string]string{roleCoreState: testContractID("cs-cid-1"), roleCoveringGuardianGovernanceReplayNode: testContractID("node-cid-1")},
 		},
 		{
 			name: "accept-admin",
@@ -290,7 +290,7 @@ func coreServiceFlowCases() []coreServiceFlowCase {
 			},
 			flow: "accept-admin", query: digestQuery(burnMint),
 			wantCoreRoutes: []string{coreRouteCoreState, coreRouteReplayNode},
-			wantCoreRoles:  map[string]string{roleCoreState: testContractID("cs-cid-1"), roleCoveringReplayNode: testContractID("node-cid-1")},
+			wantCoreRoles:  map[string]string{roleCoreState: testContractID("cs-cid-1"), roleCoveringGuardianGovernanceReplayNode: testContractID("node-cid-1")},
 		},
 		{
 			name: "transfer",
@@ -310,10 +310,10 @@ func coreServiceFlowCases() []coreServiceFlowCase {
 			flow:     "register", query: testRegisterClaimQuery(),
 			wantCoreRoutes: []string{coreRouteEmitterRegistry, coreRouteReplayRootRegistry, coreRouteCoreState, coreRouteClaimedRootsNode},
 			wantCoreRoles: map[string]string{
-				roleEmitterRegistry:          testContractID("emreg-cid-9"),
-				roleReplayRootRegistry:       testContractID("rrreg-cid-9"),
-				roleCoreState:                testContractID("cs-cid-9"),
-				roleCoveringClaimedRootsNode: testContractID("claimed-root"),
+				roleEmitterRegistry:    testContractID("emreg-cid-9"),
+				roleReplayRootRegistry: testContractID("rrreg-cid-9"),
+				roleCoreState:          testContractID("cs-cid-9"),
+				roleCoveringClaimedRootsGuardianGovernanceReplayNode: testContractID("claimed-root"),
 			},
 		},
 	}
@@ -495,7 +495,7 @@ func TestFlowsRejectBadCoreServiceAnswers(t *testing.T) {
 		{name: "template without a package", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"templateId": tailCoreState})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "packageId:Module:Entity"},
 		{name: "contract id not hex", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"contractId": "cs-cid-1"})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "contractId"},
 		{name: "contract id without a version prefix", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"contractId": "02aa"})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "version prefix"},
-		{name: "contract id over the length limit", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"contractId": "00" + strings.Repeat("a", maxCoreContractIDHexLength)})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "contractId has"},
+		{name: "contract id over the length limit", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"contractId": "00" + strings.Repeat("a", maxCantonContractIDHexLength)})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "contractId has"},
 		{name: "blob not base64", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"createdEventBlob": "not base64!"})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "base64"},
 		{name: "empty blob", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"createdEventBlob": ""})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "createdEventBlob is empty"},
 		{name: "empty synchronizer", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"synchronizerId": ""})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "synchronizerId"},
@@ -512,13 +512,13 @@ func TestFlowsRejectBadCoreServiceAnswers(t *testing.T) {
 			wantStatus:  http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "guardianGovernance is",
 		},
 		{
-			name:        "ReplayNode of another namespace",
+			name:        "GuardianGovernanceReplayNode of another namespace",
 			fixtures:    withFixture(tailGuardianGovernanceReplayNode, b.replayNodeJSON(""), otherNamespaceNode),
 			coreHandler: replayNodeAnswerOf(otherNamespaceNode),
 			wantStatus:  http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "namespace is",
 		},
 		{
-			name:        "ReplayNode that does not cover the digest",
+			name:        "GuardianGovernanceReplayNode that does not cover the digest",
 			fixtures:    withFixture(tailGuardianGovernanceReplayNode, b.replayNodeJSON(""), notCoveringNode),
 			coreHandler: replayNodeAnswerOf(notCoveringNode),
 			wantStatus:  http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "does not cover",
@@ -603,7 +603,7 @@ func TestCoreLookupSendsTheRequestedKey(t *testing.T) {
 		{"core state", coreStateLookup(), "/base" + coreRouteCoreState, map[string][]string{}},
 		{"emitter registry", emitterRegistryLookup(), "/base" + coreRouteEmitterRegistry, map[string][]string{}},
 		{"replay root registry", replayRootRegistryLookup(), "/base" + coreRouteReplayRootRegistry, map[string][]string{}},
-		{"replay node", coveringReplayNodeLookup(gg, "ntt:x y", digest), "/base" + coreRouteReplayNode, map[string][]string{"consumer": {string(gg)}, "namespace": {"ntt:x y"}, "digest": {digest.vaaDigestHexText}}},
+		{"replay node", coveringGuardianGovernanceReplayNodeLookup(gg, "ntt:x y", digest), "/base" + coreRouteReplayNode, map[string][]string{"consumer": {string(gg)}, "namespace": {"ntt:x y"}, "digest": {digest.vaaDigestHexText}}},
 		{"claimed-roots node", claimedRootsNodeLookup(gg, claimNamespace), "/base" + coreRouteClaimedRootsNode, map[string][]string{"consumer": {string(gg)}, "namespace": {"ntt:a&b=c"}}},
 	}
 	for _, tc := range cases {
@@ -709,8 +709,8 @@ func TestParseCoreContractID(t *testing.T) {
 	}{
 		{"version 00", "00" + strings.Repeat("ab", 33), false},
 		{"version 01", "01" + strings.Repeat("ab", 33), false},
-		{"at the length limit", "00" + strings.Repeat("a", maxCoreContractIDHexLength-2), false},
-		{"one pair over the length limit", "00" + strings.Repeat("a", maxCoreContractIDHexLength), true},
+		{"at the length limit", "00" + strings.Repeat("a", maxCantonContractIDHexLength-2), false},
+		{"one pair over the length limit", "00" + strings.Repeat("a", maxCantonContractIDHexLength), true},
 		{"prefix only", "00", true},
 		{"empty", "", true},
 		{"odd length", "00a", true},
@@ -720,7 +720,7 @@ func TestParseCoreContractID(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			parsed, err := parseCoreContractID(tc.rawContractID)
+			parsed, err := parseCantonContractID(tc.rawContractID)
 			if tc.wantError {
 				assert.Error(t, err)
 				assert.Empty(t, parsed)
@@ -768,7 +768,7 @@ func TestCheckCoreDisclosureURL(t *testing.T) {
 }
 
 func TestParseFlagsCoreDisclosureURL(t *testing.T) {
-	withoutCoreURL := append([]string{"--json-api", "http://127.0.0.1:6975"}, testRequiredFlags[:4]...)
+	withoutCoreURL := append([]string{"--json-api", "http://127.0.0.1:6975", "--participant-list-limit", "100000"}, testRequiredFlags[:4]...)
 	_, err := parseFlags(withoutCoreURL)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--core-disclosure-url is required")
