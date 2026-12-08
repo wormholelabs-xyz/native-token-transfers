@@ -163,17 +163,21 @@ func parsePreapprovalParam(params map[string]string) (*preapprovalContractID, er
 	return &preapprovalContractID{preapprovalContractIDValue: parsedContractID}, nil
 }
 
-// parseOmitPreapprovalParam reads the transfer flow's omit-preapproval bool. An absent value is false.
+// parseOmitPreapprovalParam reads the transfer flow's omit-preapproval: exactly "true" or "false".
+// An absent value is false.
 func parseOmitPreapprovalParam(params map[string]string) (bool, error) {
 	rawOmit, present, err := optionalParam(params, "omit-preapproval")
 	if err != nil || !present {
 		return false, err
 	}
-	omitPreapproval, err := strconv.ParseBool(rawOmit)
-	if err != nil {
-		return false, newFlowError(http.StatusBadRequest, "omit-preapproval must be a bool, got %q", truncateForError(rawOmit))
+	switch rawOmit {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, newFlowError(http.StatusBadRequest, "omit-preapproval must be true or false, got %q", truncateForError(rawOmit))
 	}
-	return omitPreapproval, nil
 }
 
 // parseByVAA reads the register flow's by-vaa value. An absent value is false.

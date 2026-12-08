@@ -59,6 +59,7 @@ import type {
 } from "./anchor.js";
 import {
   NttAnchorError,
+  NttNamedDepositPreapprovalNotVisibleError,
   checkManagerContract,
   flowCoreState,
   flowDisclosures,
@@ -1551,6 +1552,17 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       throw new NttAnchorError(
         "a transfer needs the configured reserve custodian (contracts.ntt.canton.reserveCustodian)"
       );
+    if (
+      preapprovalParameters["preapproval"] !== undefined &&
+      this.settings.mode === undefined
+    ) {
+      // the service refuses a named preapproval for burn/mint; refuse before naming it
+      const { tokenConfig } = await this.verifiedManager();
+      if (tokenConfig !== "LockUnlock")
+        throw new NttAnchorError(
+          `a custodian preapproval names the TransferPreapproval of a lock/unlock reserve; the NttManager is ${tokenConfig}`
+        );
+    }
     const flow = await this.verifiedFlow(
       "transfer",
       preapprovalParameters,
@@ -1858,7 +1870,13 @@ export class CantonNtt<N extends Network, C extends CantonChains>
         { recipient, ...namedPreapprovalContext(preapprovalParameters) }
       );
     } catch (err) {
-      if (!(err instanceof NttFlowServiceError && err.notFound)) throw err;
+      const namedDepositPreapprovalNotVisible =
+        err instanceof NttNamedDepositPreapprovalNotVisibleError;
+      if (
+        !(err instanceof NttFlowServiceError && err.notFound) &&
+        !namedDepositPreapprovalNotVisible
+      )
+        throw err;
       let report: ServedDigestReport;
       try {
         report = servedDigestReportOf(
@@ -1871,8 +1889,10 @@ export class CantonNtt<N extends Network, C extends CantonChains>
             : { kind: "noAnswer" };
       }
       throw new Error(
-        `${err.message}; nothing has been submitted; ${servedDigestReportClause(report)}` +
-          (flowName === "mint" && report.kind === "notConsumed"
+        `${namedDepositPreapprovalNotVisible ? err.refusal : err.message}; nothing has been submitted; ${servedDigestReportClause(report)}` +
+          (flowName === "mint" &&
+          report.kind === "notConsumed" &&
+          !namedDepositPreapprovalNotVisible
             ? " (a burning-mode recipient needs a DepositPreapproval)"
             : ""),
         report.kind === "nodeFailsAnchorCheck"

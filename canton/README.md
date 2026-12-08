@@ -870,7 +870,12 @@ options are these:
   `contracts.ntt.canton.custodianPreapprovalContractId` for each transfer, or
   as a `transfer` option for one transfer.
 
-The SDK checks that the served preapproval is the named contract. The other
+The SDK checks that the served preapproval is the named contract. When
+`contracts.ntt.canton.mode` is not set, the SDK reads the mode of the
+anchored `NttManager` first and refuses a custodian preapproval for a
+burn/mint manager. When the flow service cannot see a named
+`DepositPreapproval`, the redeem error says so and also states what the
+covering replay node says of the digest. The other
 reads of the `transfer` flow (`verifyAddresses`, `quoteDeliveryPrice`,
 `setPeer`, `acceptOwnership`) send `omit-preapproval=true`. The service then
 reads no preapproval.

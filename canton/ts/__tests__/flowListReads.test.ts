@@ -286,8 +286,9 @@ describe("a named preapproval", () => {
     );
     expect(transfer!.transaction).toEqual(SANDBOX.lockTransfer.envelope);
     expect(
-      recording.requested.find((request) => request.flow === "transfer")
-        ?.parameters["preapproval"]
+      recording.requested
+        .filter((request) => request.flow === "transfer")
+        .at(-1)?.parameters["preapproval"]
     ).toBe(custodianPreapproval);
   });
 

@@ -74,7 +74,7 @@ fill the cap.
   | `mint`         | `manager`, `digest`, `recipient`, `preapproval` (optional)                                                                  |
   | `set-peer`     | `manager`, `digest`                                                                                                         |
   | `accept-admin` | `manager`, `digest`, `preapproval` (optional)                                                                               |
-  | `transfer`     | `manager`, `preapproval` (optional), `omit-preapproval` (bool, optional, not with `preapproval`)                            |
+  | `transfer`     | `manager`, `preapproval` (optional), `omit-preapproval` (`true` or `false`, optional, not with `preapproval`)               |
   | `register`     | `admin`, `instrument-admin`, `instrument-id`, `gg` (optional), `by-vaa` (bool, optional), `vaa-digest` (with `by-vaa=true`) |
   | `consolidate`  | `manager`                                                                                                                   |
 
@@ -104,7 +104,8 @@ see the contract, each of the four flows returns 200 and names the role in
 `transfer` with `omit-preapproval=true` serves the flow without the
 `custodian TransferPreapproval` role, in `disclosures` and in `missing`. The
 service then reads no preapproval. A client that uses only the other roles
-sends it. `omit-preapproval=true` with `preapproval` gives 400.
+sends it. `omit-preapproval=true` with `preapproval` gives 400. Each value
+other than `true` and `false` gives 400.
 
 `manager` is the manager address and `digest` is the VAA hash. Each is 64
 lowercase hex characters. A value with uppercase or white space gives 400. `recipient`, `gg`, `admin` and `instrument-admin` are

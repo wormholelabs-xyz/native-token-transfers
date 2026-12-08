@@ -94,6 +94,19 @@ export class NttAnchorError extends Error {
   }
 }
 
+/** The mint flow names the requested DepositPreapproval missing: the flow service cannot see that contract */
+export class NttNamedDepositPreapprovalNotVisibleError extends NttAnchorError {
+  /** The refusal without the "nothing has been submitted" suffix */
+  readonly refusal: string;
+
+  constructor(readonly namedPreapprovalContractId: string) {
+    const refusal = `the named DepositPreapproval ${namedPreapprovalContractId} is not visible to the flow service (archived, a wrong contract id, or not disclosed to guardianGovernance)`;
+    super(refusal);
+    this.refusal = refusal;
+    this.name = "NttNamedDepositPreapprovalNotVisibleError";
+  }
+}
+
 interface Envelope {
   signatories: string[];
   createArgument: Uint8Array;
@@ -547,6 +560,14 @@ export function verifyFlow(
     roles,
     context.namedPreapprovalContractId
   );
+  if (
+    flow.flow === "mint" &&
+    context.namedPreapprovalContractId !== undefined &&
+    flow.missingRoles.includes(FLOW_ROLES.DepositPreapproval)
+  )
+    throw new NttNamedDepositPreapprovalNotVisibleError(
+      context.namedPreapprovalContractId
+    );
   const preapprovalNeeded = needsTransferPreapproval(roles);
   const used = (role: string) =>
     role === FLOW_ROLES.NttManager ||
