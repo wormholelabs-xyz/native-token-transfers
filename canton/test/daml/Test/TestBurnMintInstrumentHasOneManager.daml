@@ -1,4 +1,4 @@
--- | A burn/mint instrument has exactly one 'NttManager' (F-35). A second
+-- | A burn/mint instrument has exactly one 'NttManager'. A second
 -- registration of the instrument fails on the gg claimed-roots claim, by VAA,
 -- without a VAA, and under a second 'NttGovernance' root. One instrument can
 -- have any number of lock/unlock managers beside its burn/mint manager.

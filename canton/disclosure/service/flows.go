@@ -383,8 +383,7 @@ func reserveCustodianFor(guardianGovernance, nttCustody, admin partyID) partyID 
 	return admin
 }
 
-// checkReserveCustodianFollowsAdmin mirrors the NttManager template's ensure clause. A payload
-// with no nttCustody predates ntt 0.4.0.
+// checkReserveCustodianFollowsAdmin mirrors the NttManager template's ensure clause.
 func checkReserveCustodianFollowsAdmin(manager daNttManager) error {
 	if manager.NttCustody == "" {
 		return newFlowError(http.StatusInternalServerError, "NttManager %s has no nttCustody: ntt 0.4.0 or later is required", manager.ManagerAddress)

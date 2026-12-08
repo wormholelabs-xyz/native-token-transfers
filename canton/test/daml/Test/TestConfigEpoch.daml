@@ -166,7 +166,7 @@ canonicalCoinFactory env = do
   pure (BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory coinFactoryCid))
 
 ----------------------------------------------------------------------
--- F-12: a pending admin transfer belongs to one epoch
+-- A pending admin transfer belongs to one epoch
 ----------------------------------------------------------------------
 
 -- | A proposes B; the role goes A to C to A; B's pending transfer is gone. A
@@ -213,7 +213,7 @@ testOnlyTheAdminProposesAnAdminTransfer = do
   proposed.configEpoch === mgr.configEpoch
 
 ----------------------------------------------------------------------
--- F-9: a peer VAA pins the epoch
+-- A peer VAA pins the epoch
 ----------------------------------------------------------------------
 
 -- | gg holds the role; the quorum signs a peer VAA; the role goes gg to X to gg.
@@ -238,7 +238,7 @@ testStalePeerVaaRejectedAfterAdminRoundTrip = do
   setPeerByVaaAttempt env relayer managerCid freshVaa >>= expectAccepted "fresh peer VAA"
 
 ----------------------------------------------------------------------
--- F-6: a handoff VAA pins the epoch
+-- A handoff VAA pins the epoch
 ----------------------------------------------------------------------
 
 -- | The quorum signs A's handoff; A hands the role to D, who proposes to gg.

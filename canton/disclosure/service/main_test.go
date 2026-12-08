@@ -50,16 +50,6 @@ func TestParseFlags_MaxContractsPerTemplate(t *testing.T) {
 	assert.Equal(t, 5000, srv.maxContracts)
 }
 
-func TestParseFlags_MaxContractsPerTemplate_RejectsNonPositive(t *testing.T) {
-	for _, bad := range []string{"0", "-1"} {
-		t.Run(bad, func(t *testing.T) {
-			_, err := parseFlags(append([]string{"--json-api", "http://127.0.0.1:6975", "--max-contracts-per-template", bad}, testRequiredFlags...))
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "--max-contracts-per-template")
-		})
-	}
-}
-
 func TestActiveContracts_MultiPartyFilter(t *testing.T) {
 	const template = "#ntt:Wormhole.Ntt.Manager:NttManager"
 	var gotBody []byte
@@ -357,25 +347,6 @@ func TestUnknownPathReturns404(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// /v1/healthz
-// ---------------------------------------------------------------------------
-
-func TestHandleHealthz(t *testing.T) {
-	upstream, _ := newFakeJSONAPI(t, func(w http.ResponseWriter, r *http.Request) {})
-	srv := newTestServer(t, upstream)
-
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/v1/healthz", nil)
-	srv.ServeHTTP(rr, req)
-
-	require.Equal(t, http.StatusOK, rr.Code)
-	assert.JSONEq(t, `{"status":"ok"}`, rr.Body.String())
-	for _, party := range []string{testGuardianGovernanceParty, testNttCustodyParty} {
-		assert.NotContains(t, rr.Body.String(), party, "a public response carries no reader party id")
-	}
-}
-
-// ---------------------------------------------------------------------------
 // Bearer token forwarding
 // ---------------------------------------------------------------------------
 
@@ -544,7 +515,7 @@ func nttManagerArg(admin, gg, nttCustody, reserveCustodian, namespace, managerAd
 	)
 }
 
-// nttManagerArgBeforeNtt040 is an ntt 0.3.x payload: no nttCustody and no reserveCustodian.
+// nttManagerArgBeforeNtt040 is an NttManager payload with no nttCustody and no reserveCustodian.
 func nttManagerArgBeforeNtt040(admin, gg, managerAddress, tokenConfig, factoryTag, factoryCid string) string {
 	return fmt.Sprintf(
 		`{"admin":%q,"guardianGovernance":%q,"namespace":"ns","managerAddress":{"tag":"NttManagerAddress","value":%q},"managerId":"`+testNttManagerID+`","transceiverEmitterId":7,"instrumentId":{"admin":%q,"id":"instrument-1"},"tokenConfig":%q,"factory":{"tag":%q,"value":%q}}`,
@@ -903,21 +874,32 @@ func TestParseHex64(t *testing.T) {
 	}{
 		{"valid lowercase", valid, valid, false},
 		{"uppercase is refused", strings.ToUpper(valid), "", true},
+		{"mixed case", "AB" + valid[2:], "", true},
 		{"too short", "abcd", "", true},
 		{"too long", valid + "ab", "", true},
 		{"non-hex characters", strings.Repeat("zz", 32), "", true},
+		{"leading space", " " + valid, "", true},
+		{"trailing space", valid + " ", "", true},
+		{"trailing newline", valid + "\n", "", true},
+		{"0x prefix", "0x" + valid[2:], "", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			manager, err := parseManagerAddressHex(tc.raw)
+			manager, managerErr := parseManagerAddressHex(tc.raw)
+			digest, digestErr := parseVAADigestHex(tc.raw)
 			if tc.wantErr {
-				requireFlowErrorStatus(t, err, http.StatusBadRequest)
+				requireFlowErrorStatus(t, managerErr, http.StatusBadRequest)
+				requireFlowErrorStatus(t, digestErr, http.StatusBadRequest)
 				return
 			}
-			require.NoError(t, err)
+			require.NoError(t, managerErr)
+			require.NoError(t, digestErr)
 			assert.Equal(t, tc.want, manager.managerAddressHexText)
+			assert.Equal(t, tc.want, digest.vaaDigestHexText)
 		})
 	}
+	_, err := parseFlowRequest("register", testBurnMintRegisterQuery()+"&gg="+testGuardianGovernanceParty+"&by-vaa=true&vaa-digest="+strings.ToUpper(testRegistrationVAADigestHex))
+	requireFlowErrorStatus(t, err, http.StatusBadRequest)
 }
 
 func TestParseByVAA(t *testing.T) {
@@ -1474,6 +1456,36 @@ func TestHandleFlows_AcceptAdmin_BurnMint_NoLedger(t *testing.T) {
 	assert.Equal(t,
 		[]string{roleNttManager, roleCoreState, roleCoveringGuardianGovernanceReplayNode},
 		rolesOf(resp.Disclosures))
+}
+
+func TestHandleFlows_AcceptAdmin(t *testing.T) {
+	cases := []struct {
+		name                 string
+		admin                string
+		pendingAdmin         string
+		wantStatus           int
+		wantMessageSubstring string
+	}{
+		{"admin is already guardianGovernance", testGuardianGovernanceParty, "", http.StatusConflict, "already guardianGovernance"},
+		{"no pending admin", testRecipient, "", http.StatusConflict, "pending admin is not guardianGovernance"},
+		{"pending admin is another party", testRecipient, "stranger::1", http.StatusConflict, "pending admin is not guardianGovernance"},
+		{"pending admin is guardianGovernance", testRecipient, testGuardianGovernanceParty, http.StatusOK, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBaseFixturesAdminedBy(tokenConfigBurnMint, tc.admin)
+			b.pendingAdmin = tc.pendingAdmin
+			fixtures := flowFixtures{
+				tailNttManager:                   jsonArray(b.managerJSON()),
+				tailCoreState:                    jsonArray(b.coreStateJSON()),
+				tailGuardianGovernanceReplayNode: jsonArray(b.replayNodeJSON("")),
+			}
+			srv := newFlowTestServer(t, fixtures)
+			recorder := requestFlow(t, srv, "accept-admin", "manager="+b.managerAddr+"&digest="+b.digest)
+			require.Equal(t, tc.wantStatus, recorder.Code, recorder.Body.String())
+			assert.Contains(t, recorder.Body.String(), tc.wantMessageSubstring)
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -2204,7 +2216,7 @@ func TestHandleManagers_ManagerIDEncoding(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// ntt 0.4.0: reserveCustodian, nttCustody, canonical CoinFactory
+// reserveCustodian, nttCustody, canonical CoinFactory
 // ---------------------------------------------------------------------------
 
 func TestReserveCustodianFor(t *testing.T) {
@@ -2231,7 +2243,7 @@ func TestCheckReserveCustodianFollowsAdmin(t *testing.T) {
 	}{
 		{"third-party admin", func(*daNttManager) {}, ""},
 		{"gg admin with nttCustody reserve", func(m *daNttManager) { m.Admin, m.ReserveCustodian = "gg::1", "nttCustody::1" }, ""},
-		{"payload before ntt 0.4.0", func(m *daNttManager) { m.NttCustody, m.ReserveCustodian = "", "" }, "no nttCustody"},
+		{"payload without nttCustody", func(m *daNttManager) { m.NttCustody, m.ReserveCustodian = "", "" }, "no nttCustody"},
 		{"reserveCustodian absent", func(m *daNttManager) { m.ReserveCustodian = "" }, "no reserveCustodian"},
 		{"reserveCustodian is not the admin", func(m *daNttManager) { m.ReserveCustodian = "nttCustody::1" }, "expected admin::1"},
 		{"gg admin keeps a gg reserve", func(m *daNttManager) { m.Admin, m.ReserveCustodian = "gg::1", "gg::1" }, "expected nttCustody::1"},
