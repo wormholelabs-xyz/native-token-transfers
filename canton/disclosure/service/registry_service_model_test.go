@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -288,9 +289,16 @@ func TestRegistryUpstreamListLimitIsAFixedPublicError(t *testing.T) {
 }
 
 func TestHTTPACSClientAmountTotalsMapsUpstream413ToListLimit(t *testing.T) {
-	upstream, _ := newFakeJSONAPI(t, func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, `{"code":"LIST_LIMIT"}`, http.StatusRequestEntityTooLarge)
+	var requestedLimits []string
+	upstream, _ := newFakeJSONAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		requestedLimits = append(requestedLimits, r.URL.Query()["limit"]...)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		_, _ = w.Write([]byte(participantListLimitResponse(1025, 1024)))
 	})
+	client := newTestHTTPACSClient(upstream.URL, nil)
+	check := newParticipantListLimitCheck(minParticipantListLimit)
+	client.participantListLimitReports = check
 	query := amountTotalsQuery{
 		contracts: activeContractsQuery{
 			readerParties:  []partyID{registryTestGG},
@@ -303,12 +311,14 @@ func TestHTTPACSClientAmountTotalsMapsUpstream413ToListLimit(t *testing.T) {
 		amountFieldPath: []string{"amount"},
 		maxGroups:       maxRegistryInstruments,
 	}
-	_, err := newTestHTTPACSClient(upstream.URL, nil).ActiveContractAmountTotals(context.Background(), query)
+	_, err := client.ActiveContractAmountTotals(context.Background(), query)
 	require.ErrorIs(t, err, errUpstreamListLimitExceeded)
 	assert.Contains(t, err.Error(), registryQualifiedTemplate(tailCoin))
 	var httpError *upstreamHTTPError
 	require.ErrorAs(t, err, &httpError)
 	assert.Equal(t, http.StatusRequestEntityTooLarge, httpError.statusCode)
+	assert.Equal(t, []string{strconv.Itoa(maxScannedContractsPerQuery + 1)}, requestedLimits)
+	require.ErrorIs(t, check.checkListLimit(), errParticipantListLimitBelowScanBound)
 }
 
 func TestRegistryErrorLogQuotesThePathAndTheError(t *testing.T) {

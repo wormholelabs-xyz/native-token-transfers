@@ -28,6 +28,7 @@ func TestParseFlagsNumericBounds(t *testing.T) {
 		{"cache ttl maximum", "--cache-ttl", "60s", false},
 		{"cache ttl above maximum", "--cache-ttl", "61s", true},
 		{"contracts per template below minimum", "--max-contracts-per-template", "0", true},
+		{"contracts per template negative", "--max-contracts-per-template", "-1", true},
 		{"contracts per template minimum", "--max-contracts-per-template", "1", false},
 		{"contracts per template maximum", "--max-contracts-per-template", "10000", false},
 		{"contracts per template above maximum", "--max-contracts-per-template", "10001", true},
@@ -85,4 +86,7 @@ func TestHandleHealthzIsLivenessOnly(t *testing.T) {
 	require.Equal(t, http.StatusOK, recorder.Code)
 	assert.Zero(t, upstream.ledgerCalls.Load(), "healthz reads no upstream")
 	assert.JSONEq(t, `{"status":"ok"}`, recorder.Body.String())
+	for _, party := range []string{testGuardianGovernanceParty, testNttCustodyParty} {
+		assert.NotContains(t, recorder.Body.String(), party, "a public response carries no reader party id")
+	}
 }

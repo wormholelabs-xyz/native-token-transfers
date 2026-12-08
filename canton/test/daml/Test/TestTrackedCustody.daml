@@ -117,7 +117,7 @@ releaseTo env managerCid recipient sequence wireAmount = do
   releaseAttempt env managerCid (inboundCallBy env recipient recipient) vaaBytes >>= expectAccepted "release"
 
 ----------------------------------------------------------------------
--- Sibling isolation (F-7)
+-- Sibling isolation
 ----------------------------------------------------------------------
 
 -- | Two deployments share a custodian. A release and a consolidation of A spend
