@@ -82,7 +82,7 @@ describe("acceptedDuplicateOfCommand", () => {
   it("the recorded accepted duplicate names its completion offset", () => {
     expect(
       acceptedDuplicateOfCommand(duplicateRejection(), MINT_COMMAND_ID)
-    ).toEqual({ completionOffset: 1176 });
+    ).toEqual({ completionOffset: 477 });
   });
 
   it.each([
@@ -137,7 +137,7 @@ describe("acceptedDuplicateOfCommand", () => {
 describe("redeemRejectionProvesDigestConsumed", () => {
   it("pins the recorded rejection texts of the replay assertion and the duplicate command id", () => {
     expect(MINT_DIGEST).toBe(
-      "646599a31314e270fcff3be6825d9bb6ee108bc261e78aa47d62ae3221858dc8"
+      "2fa634af9f5364b1f1f93f7e7825812940d2303729a1403a362f678b4a57b1bf"
     );
     const replay = JSON.parse(SANDBOX.mintReplayError) as RejectionBody;
     expect(replay.code).toBe("DAML_FAILURE");
