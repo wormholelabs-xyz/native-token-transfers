@@ -1,47 +1,52 @@
-// Recipient account read for the Solana send recipient check, on a web3.js connection.
-import { PublicKey } from "@solana/web3.js";
+// Recipient account read for the Solana send recipient check, on a @solana/kit RPC.
+import {
+  getAddressDecoder,
+  getAddressEncoder,
+  isOffCurveAddress,
+  type GetAccountInfoApi,
+  type Rpc,
+} from "@solana/kit";
 
+import { bytesOfSolanaRpcBase64Data } from "./solana-rpc.js";
 import {
   SOLANA_ACCOUNT_DATA_BYTES_MAX,
   type SolanaRecipientAddressReader,
 } from "./solana-recipient.js";
 import { hex32FromBytes, hex32ToBytes } from "./types.js";
 
-/** The web3.js Connection method that buildSolanaRecipientAddressReader reads. */
-export interface SolanaRecipientAccountConnection {
-  getAccountInfo(
-    address: PublicKey,
-    commitment: "confirmed"
-  ): Promise<{
-    owner: PublicKey;
-    executable: boolean;
-    data: Uint8Array;
-  } | null>;
-}
-
 export function buildSolanaRecipientAddressReader(
-  connection: SolanaRecipientAccountConnection
+  rpc: Rpc<GetAccountInfoApi>
 ): SolanaRecipientAddressReader {
   return {
     async readRecipientAddressState(recipient) {
-      const recipientAddress = new PublicKey(hex32ToBytes(recipient));
-      const account = await connection.getAccountInfo(
-        recipientAddress,
-        "confirmed"
+      const recipientAddress = getAddressDecoder().decode(
+        hex32ToBytes(recipient)
       );
-      if (account && account.data.length > SOLANA_ACCOUNT_DATA_BYTES_MAX)
+      const { value: account } = await rpc
+        .getAccountInfo(recipientAddress, {
+          commitment: "confirmed",
+          encoding: "base64",
+        })
+        .send();
+      const accountData = account
+        ? bytesOfSolanaRpcBase64Data(account.data)
+        : undefined;
+      if (accountData && accountData.length > SOLANA_ACCOUNT_DATA_BYTES_MAX)
         throw new Error(
-          `account data is ${account.data.length} bytes; the runtime maximum is ${SOLANA_ACCOUNT_DATA_BYTES_MAX}`
+          `account data is ${accountData.length} bytes; the runtime maximum is ${SOLANA_ACCOUNT_DATA_BYTES_MAX}`
         );
       return {
-        account: account
-          ? {
-              ownerProgram: hex32FromBytes(account.owner.toBytes()),
-              executable: account.executable,
-              accountData: account.data,
-            }
-          : undefined,
-        addressIsOnCurve: PublicKey.isOnCurve(recipientAddress.toBytes()),
+        account:
+          account && accountData
+            ? {
+                ownerProgram: hex32FromBytes(
+                  Uint8Array.from(getAddressEncoder().encode(account.owner))
+                ),
+                executable: account.executable,
+                accountData,
+              }
+            : undefined,
+        addressIsOnCurve: !isOffCurveAddress(recipientAddress),
       };
     },
   };

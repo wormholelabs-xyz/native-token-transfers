@@ -4,7 +4,6 @@ import {
   SolanaConfirmationUnknownError,
   SolanaTransactionExpiredError,
   SolanaTransactionFailedError,
-  buildSolanaStatusRpc,
   highestObservedSlotOfSolanaOutcomeError,
   checkSolanaKeyFileMode,
   checkSolanaPeerIsRegistryManager,
@@ -15,7 +14,6 @@ import {
   waitForSolanaConfirmation,
   type SolanaFinalizedPosition,
   type SolanaSignatureStatusRead,
-  type SolanaStatusConnection,
   type SolanaStatusRpc,
 } from "../solana-pure.js";
 import { parseHex32 } from "../types.js";
@@ -450,139 +448,6 @@ describe("sendSignedSolanaTransaction", () => {
       expect(err.message).toContain("sig-123")
     );
     expect(statusReadCount()).toBe(0);
-  });
-});
-
-describe("buildSolanaStatusRpc", () => {
-  function fakeStatusConnection(script: {
-    signatureStatus: {
-      slot?: number;
-      confirmationStatus?: string | null;
-      err: unknown;
-    } | null;
-    contextSlot: number;
-    epochInfo: { absoluteSlot: number; blockHeight?: number };
-  }) {
-    const calls: { method: string; argument: unknown }[] = [];
-    const connection: SolanaStatusConnection = {
-      async getSignatureStatus(signature, config) {
-        calls.push({
-          method: "getSignatureStatus",
-          argument: { signature, config },
-        });
-        return {
-          context: { slot: script.contextSlot },
-          value: script.signatureStatus as any,
-        };
-      },
-      async getEpochInfo(commitment) {
-        calls.push({ method: "getEpochInfo", argument: commitment });
-        return script.epochInfo;
-      },
-    };
-    return { connection, calls };
-  }
-
-  test("the finalized position read passes finalized and returns height and slot", async () => {
-    const { connection, calls } = fakeStatusConnection({
-      signatureStatus: null,
-      contextSlot: 1,
-      epochInfo: { absoluteSlot: 900, blockHeight: 850 },
-    });
-    expect(
-      await buildSolanaStatusRpc(connection).readFinalizedPosition()
-    ).toEqual({
-      blockHeight: 850,
-      slot: 900,
-    });
-    expect(calls).toEqual([{ method: "getEpochInfo", argument: "finalized" }]);
-  });
-
-  test("a finalized position read without a block height throws", async () => {
-    const { connection } = fakeStatusConnection({
-      signatureStatus: null,
-      contextSlot: 1,
-      epochInfo: { absoluteSlot: 900 },
-    });
-    await expect(
-      buildSolanaStatusRpc(connection).readFinalizedPosition()
-    ).rejects.toThrow(/block height/);
-  });
-
-  test.each([
-    ["absent", null, { contextSlot: 77, status: undefined }],
-    [
-      "null commitment with an error reads as processed and failed",
-      {
-        slot: 70,
-        confirmationStatus: null,
-        err: { InstructionError: [0, "Custom"] },
-      },
-      {
-        contextSlot: 77,
-        status: { commitment: "processed", failed: true, slot: 70 },
-      },
-    ],
-    [
-      "missing commitment reads as processed",
-      { slot: 70, err: null },
-      {
-        contextSlot: 77,
-        status: { commitment: "processed", failed: false, slot: 70 },
-      },
-    ],
-    [
-      "confirmed with an error",
-      {
-        slot: 70,
-        confirmationStatus: "confirmed",
-        err: { InstructionError: [0, "Custom"] },
-      },
-      {
-        contextSlot: 77,
-        status: { commitment: "confirmed", failed: true, slot: 70 },
-      },
-    ],
-    [
-      "finalized without an error",
-      { slot: 70, confirmationStatus: "finalized", err: null },
-      {
-        contextSlot: 77,
-        status: { commitment: "finalized", failed: false, slot: 70 },
-      },
-    ],
-  ] as const)(
-    "status read: %s",
-    async (_caseName, signatureStatus, expected) => {
-      const { connection, calls } = fakeStatusConnection({
-        signatureStatus,
-        contextSlot: 77,
-        epochInfo: { absoluteSlot: 1, blockHeight: 1 },
-      });
-      expect(
-        await buildSolanaStatusRpc(connection).readSignatureStatus("sig")
-      ).toEqual(expected);
-      expect(calls).toEqual([
-        {
-          method: "getSignatureStatus",
-          argument: {
-            signature: "sig",
-            config: { searchTransactionHistory: true },
-          },
-        },
-      ]);
-    }
-  );
-
-  test("an unknown commitment text throws", async () => {
-    const { connection } = fakeStatusConnection({
-      signatureStatus: { slot: 70, confirmationStatus: "rooted", err: null },
-      contextSlot: 77,
-      epochInfo: { absoluteSlot: 1, blockHeight: 1 },
-    });
-    await expect(
-      buildSolanaStatusRpc(connection).readSignatureStatus("sig")
-    ).rejects.toThrow(/rooted/);
   });
 });
 

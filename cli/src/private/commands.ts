@@ -198,11 +198,15 @@ export interface SendDependencies {
 
 const PRODUCTION_SEND_DEPENDENCIES: SendDependencies = {
   async connectSolanaRecipientAddressReader(registry) {
-    const { buildSolanaConnection } = await import("./solana.js");
+    const { buildSolanaRpc, solanaRpcUrlForNetwork } = await import(
+      "./solana-rpc.js"
+    );
     const { buildSolanaRecipientAddressReader } = await import(
       "./solana-recipient-reader.js"
     );
-    return buildSolanaRecipientAddressReader(buildSolanaConnection(registry));
+    return buildSolanaRecipientAddressReader(
+      buildSolanaRpc(solanaRpcUrlForNetwork(registry.network))
+    );
   },
 };
 

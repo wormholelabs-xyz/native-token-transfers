@@ -1,10 +1,14 @@
-// SolanaNtt adapter. SolanaNtt yields @solana/web3.js transactions, so this module keeps web3.js;
-// address parsing uses parseSolanaAddressBytes32.
+// SolanaNtt adapter. SolanaNtt takes a @solana/web3.js Connection and yields web3.js transactions,
+// so those objects stay web3.js; the reads and sends of this module use the @solana/kit RPC.
+import {
+  address,
+  signature as parseSolanaSignature,
+  type Address,
+} from "@solana/kit";
 import {
   Connection,
   Keypair,
   PublicKey,
-  SYSVAR_CLOCK_PUBKEY,
   Transaction,
   VersionedTransaction,
   type Signer,
@@ -50,7 +54,6 @@ import {
   type InboundTransferState,
 } from "./inbound-transfer.js";
 import {
-  buildSolanaStatusRpc,
   checkSolanaPeerIsRegistryManager,
   parseSolanaKeypairFileText,
   checkRegistryDecimalsMatchChain,
@@ -59,15 +62,24 @@ import {
   runSolanaRedeemSteps,
   sendSignedSolanaTransaction,
 } from "./solana-pure.js";
+import {
+  SOLANA_RPC_PROXY_ORIGIN,
+  SOLANA_RPC_TIMEOUT_MS,
+  base64WireTransactionOfSerializedBytes,
+  buildSolanaRpc,
+  buildSolanaStatusRpc,
+  bytesOfSolanaRpcBase64Data,
+  safeIntegerOfSolanaRpcInteger,
+  solanaRpcUrlForNetwork,
+  stringifySolanaRpcValue,
+  type SolanaRpc,
+} from "./solana-rpc.js";
 
 registerNttPayloads();
 
-const DEFAULT_SOLANA_RPC_BY_NETWORK = {
-  Mainnet: "https://rpc.labsapis.com/mainnet/solana",
-  Testnet: "https://rpc.labsapis.com/testnet/solana",
-} as const;
-const RPC_PROXY_ORIGIN = "https://portalbridge.com";
-const SOLANA_RPC_TIMEOUT_MS = 15_000;
+const SOLANA_CLOCK_SYSVAR_ADDRESS = address(
+  "SysvarC1ock11111111111111111111111111111111"
+);
 const SEQUENCE_LOG_PREFIX = "Program log: Sequence: ";
 const SOLANA_KEYPAIR_FILE_BYTES_MAX = 4096;
 const FINALIZED_WAIT_MAX_POLLS = 30;
@@ -79,19 +91,17 @@ const DESCRIPTIONS_THAT_NEED_FINALITY = new Set([
   "Redeem.CreateATA",
 ]);
 
-export function buildSolanaConnection(registry: PrivateRegistry): Connection {
-  return new Connection(
-    process.env.SOL_RPC ?? DEFAULT_SOLANA_RPC_BY_NETWORK[registry.network],
-    {
-      commitment: "confirmed",
-      httpHeaders: { Origin: RPC_PROXY_ORIGIN },
-      fetchMiddleware: (info, init, fetchWithInit) =>
-        fetchWithInit(info, {
-          ...init,
-          signal: AbortSignal.timeout(SOLANA_RPC_TIMEOUT_MS),
-        }),
-    }
-  );
+/** The SolanaNtt and spl-token reads take a web3.js Connection. */
+function buildSolanaSdkConnection(registry: PrivateRegistry): Connection {
+  return new Connection(solanaRpcUrlForNetwork(registry.network), {
+    commitment: "confirmed",
+    httpHeaders: { Origin: SOLANA_RPC_PROXY_ORIGIN },
+    fetchMiddleware: (info, init, fetchWithInit) =>
+      fetchWithInit(info, {
+        ...init,
+        signal: AbortSignal.timeout(SOLANA_RPC_TIMEOUT_MS),
+      }),
+  });
 }
 
 function loadSolanaKeypair(): Keypair {
@@ -130,15 +140,31 @@ function solanaLeg(deployment: Deployment): SolanaChainConfig {
   return solana;
 }
 
+function addressOfPublicKey(publicKey: PublicKey): Address {
+  return address(publicKey.toBase58());
+}
+
+interface SolanaClients {
+  rpc: SolanaRpc;
+  sdkConnection: Connection;
+}
+
+function buildSolanaClients(registry: PrivateRegistry): SolanaClients {
+  return {
+    rpc: buildSolanaRpc(solanaRpcUrlForNetwork(registry.network)),
+    sdkConnection: buildSolanaSdkConnection(registry),
+  };
+}
+
 function buildSolanaNtt(
   registry: PrivateRegistry,
-  connection: Connection,
+  sdkConnection: Connection,
   solana: SolanaChainConfig
 ) {
   return new SolanaNtt(
     registry.network as Network,
     "Solana",
-    connection,
+    sdkConnection,
     {
       coreBridge: solana.coreBridge,
       ntt: {
@@ -151,20 +177,19 @@ function buildSolanaNtt(
   );
 }
 
-async function waitFinalized(
-  connection: Connection,
-  signature: string
-): Promise<void> {
+async function waitFinalized(rpc: SolanaRpc, signature: string): Promise<void> {
   for (
     let pollNumber = 1;
     pollNumber <= FINALIZED_WAIT_MAX_POLLS;
     pollNumber++
   ) {
     try {
-      const status = await connection.getSignatureStatus(signature, {
-        searchTransactionHistory: true,
-      });
-      if (status.value?.confirmationStatus === "finalized") return;
+      const statuses = await rpc
+        .getSignatureStatuses([parseSolanaSignature(signature)], {
+          searchTransactionHistory: true,
+        })
+        .send();
+      if (statuses.value[0]?.confirmationStatus === "finalized") return;
     } catch {
       // A read error continues the bounded poll.
     }
@@ -182,8 +207,36 @@ interface SolanaConfirmedTransaction {
   slot: number;
 }
 
+async function simulateSerializedTransaction(
+  rpc: SolanaRpc,
+  serializedTransaction: Uint8Array,
+  description: string
+): Promise<void> {
+  const simulation = await rpc
+    .simulateTransaction(
+      base64WireTransactionOfSerializedBytes(serializedTransaction),
+      { encoding: "base64", commitment: "confirmed", sigVerify: false }
+    )
+    .send();
+  console.log(
+    `  [dry-run] ${description}: ${simulation.value.err ? `ERROR ${stringifySolanaRpcValue(simulation.value.err)}` : "ok"}`
+  );
+}
+
+async function sendSerializedTransaction(
+  rpc: SolanaRpc,
+  serializedTransaction: Uint8Array
+): Promise<void> {
+  await rpc
+    .sendTransaction(
+      base64WireTransactionOfSerializedBytes(serializedTransaction),
+      { encoding: "base64", preflightCommitment: "confirmed" }
+    )
+    .send();
+}
+
 async function driveTransaction(
-  connection: Connection,
+  rpc: SolanaRpc,
   payer: Keypair,
   unsigned: {
     transaction: { transaction: any; signers?: Signer[] };
@@ -192,25 +245,32 @@ async function driveTransaction(
   dryRun: boolean
 ): Promise<SolanaConfirmedTransaction | undefined> {
   const { transaction, signers } = unsigned.transaction;
-  const { blockhash, lastValidBlockHeight } =
-    await connection.getLatestBlockhash();
+  const latestBlockhash = await rpc
+    .getLatestBlockhash({ commitment: "confirmed" })
+    .send();
+  const blockhash = latestBlockhash.value.blockhash;
+  const lastValidBlockHeight = safeIntegerOfSolanaRpcInteger(
+    latestBlockhash.value.lastValidBlockHeight,
+    "last valid block height"
+  );
   if (isVersionedTransaction(transaction)) {
     transaction.message.recentBlockhash = blockhash;
     transaction.sign([payer, ...(signers ?? [])]);
     if (dryRun) {
-      const simulation = await connection.simulateTransaction(transaction);
-      console.log(
-        `  [dry-run] ${unsigned.description}: ${simulation.value.err ? `ERROR ${JSON.stringify(simulation.value.err)}` : "ok"}`
+      await simulateSerializedTransaction(
+        rpc,
+        transaction.serialize(),
+        unsigned.description
       );
       return undefined;
     }
     const signature = encoding.b58.encode(transaction.signatures[0]);
     console.log(`  ${unsigned.description}: tx ${signature}`);
     const { slot } = await sendSignedSolanaTransaction(
-      buildSolanaStatusRpc(connection),
+      buildSolanaStatusRpc(rpc),
       signature,
       lastValidBlockHeight,
-      () => connection.sendRawTransaction(transaction.serialize())
+      () => sendSerializedTransaction(rpc, transaction.serialize())
     );
     return { signature, slot };
   } else {
@@ -218,14 +278,10 @@ async function driveTransaction(
     transaction.lastValidBlockHeight = lastValidBlockHeight;
     transaction.feePayer = transaction.feePayer ?? payer.publicKey;
     if (dryRun) {
-      const simulation = await connection.simulateTransaction(
-        new VersionedTransaction(transaction.compileMessage()),
-        {
-          sigVerify: false,
-        }
-      );
-      console.log(
-        `  [dry-run] ${unsigned.description}: ${simulation.value.err ? `ERROR ${JSON.stringify(simulation.value.err)}` : "ok"}`
+      await simulateSerializedTransaction(
+        rpc,
+        new VersionedTransaction(transaction.compileMessage()).serialize(),
+        unsigned.description
       );
       return undefined;
     }
@@ -235,31 +291,26 @@ async function driveTransaction(
     const signature = encoding.b58.encode(transaction.signature);
     console.log(`  ${unsigned.description}: tx ${signature}`);
     const { slot } = await sendSignedSolanaTransaction(
-      buildSolanaStatusRpc(connection),
+      buildSolanaStatusRpc(rpc),
       signature,
       lastValidBlockHeight,
-      () => connection.sendRawTransaction(transaction.serialize())
+      () => sendSerializedTransaction(rpc, transaction.serialize())
     );
     return { signature, slot };
   }
 }
 
 async function driveGenerator(
-  connection: Connection,
+  rpc: SolanaRpc,
   payer: Keypair,
   generator: AsyncGenerator<any>,
   dryRun: boolean
 ) {
   let lastConfirmed: SolanaConfirmedTransaction | undefined;
   for await (const unsigned of generator) {
-    const confirmed = await driveTransaction(
-      connection,
-      payer,
-      unsigned,
-      dryRun
-    );
+    const confirmed = await driveTransaction(rpc, payer, unsigned, dryRun);
     if (confirmed && DESCRIPTIONS_THAT_NEED_FINALITY.has(unsigned.description))
-      await waitFinalized(connection, confirmed.signature);
+      await waitFinalized(rpc, confirmed.signature);
     lastConfirmed = confirmed ?? lastConfirmed;
   }
   return lastConfirmed;
@@ -294,9 +345,9 @@ export async function solanaSend(
   options: { dryRun: boolean }
 ): Promise<{ signature: string; sequence?: string } | undefined> {
   const solana = solanaLeg(parameters.deployment);
-  const connection = buildSolanaConnection(parameters.registry);
+  const { rpc, sdkConnection } = buildSolanaClients(parameters.registry);
   const payer = loadSolanaKeypair();
-  const ntt = buildSolanaNtt(parameters.registry, connection, solana);
+  const ntt = buildSolanaNtt(parameters.registry, sdkConnection, solana);
   await checkPeer(
     ntt,
     parameters.registry,
@@ -310,7 +361,7 @@ export async function solanaSend(
     );
   }
   const mintInfo = await splToken.getMint(
-    connection,
+    sdkConnection,
     nttConfig.mint,
     "confirmed",
     nttConfig.tokenProgram
@@ -342,7 +393,7 @@ export async function solanaSend(
     }
   );
   const lastConfirmed = await driveGenerator(
-    connection,
+    rpc,
     payer,
     generator,
     options.dryRun
@@ -351,10 +402,13 @@ export async function solanaSend(
   const lastSignature = lastConfirmed.signature;
   let sequenceLine: string | undefined;
   try {
-    const transaction = await connection.getTransaction(lastSignature, {
-      commitment: "confirmed",
-      maxSupportedTransactionVersion: 0,
-    });
+    const transaction = await rpc
+      .getTransaction(parseSolanaSignature(lastSignature), {
+        commitment: "confirmed",
+        encoding: "json",
+        maxSupportedTransactionVersion: 0,
+      })
+      .send();
     sequenceLine = transaction?.meta?.logMessages?.find((line) =>
       line.startsWith(SEQUENCE_LOG_PREFIX)
     );
@@ -381,7 +435,7 @@ type SolanaTransferAttestation = ReturnType<
  * of the same slot. minContextSlot: the read waits until the node is at or past that slot.
  */
 async function readSolanaInboundTransferStateOnce(
-  connection: Connection,
+  rpc: SolanaRpc,
   ntt: SolanaNtt<Network, "Solana">,
   attestation: SolanaTransferAttestation,
   minContextSlot: number | undefined
@@ -390,22 +444,34 @@ async function readSolanaInboundTransferStateOnce(
     attestation.emitterChain,
     attestation.payload.nttManagerPayload
   );
-  const response = await connection.getMultipleAccountsInfoAndContext(
-    [inboxItemAddress, SYSVAR_CLOCK_PUBKEY],
-    { commitment: "confirmed", minContextSlot }
-  );
+  const response = await rpc
+    .getMultipleAccounts(
+      [addressOfPublicKey(inboxItemAddress), SOLANA_CLOCK_SYSVAR_ADDRESS],
+      {
+        commitment: "confirmed",
+        encoding: "base64",
+        ...(minContextSlot === undefined
+          ? {}
+          : { minContextSlot: BigInt(minContextSlot) }),
+      }
+    )
+    .send();
   if (response.value.length !== 2)
     throw new Error(
       `account read returned ${response.value.length} accounts; expected exactly 2`
     );
-  if (minContextSlot !== undefined && response.context.slot < minContextSlot)
+  const contextSlot = safeIntegerOfSolanaRpcInteger(
+    response.context.slot,
+    "account read context slot"
+  );
+  if (minContextSlot !== undefined && contextSlot < minContextSlot)
     throw new Error(
-      `account read at slot ${response.context.slot} is below the transaction slot ${minContextSlot}`
+      `account read at slot ${contextSlot} is below the transaction slot ${minContextSlot}`
     );
   const [inboxItemAccount, clockAccount] = response.value;
   if (!clockAccount) throw new Error("the Clock sysvar read returned nothing");
   const clusterUnixTimestampSeconds = readSolanaClockUnixTimestampSeconds(
-    clockAccount.data
+    bytesOfSolanaRpcBase64Data(clockAccount.data)
   );
   if (!inboxItemAccount)
     return classifySolanaInboxReleaseStatus(
@@ -413,14 +479,14 @@ async function readSolanaInboundTransferStateOnce(
       clusterUnixTimestampSeconds
     );
   // SECURITY: only the manager program can own its inbox item.
-  if (!inboxItemAccount.owner.equals(ntt.program.programId))
+  if (inboxItemAccount.owner !== addressOfPublicKey(ntt.program.programId))
     throw new Error(
-      `inbox item ${inboxItemAddress.toBase58()} is owned by ${inboxItemAccount.owner.toBase58()}, not the manager program ${ntt.program.programId.toBase58()}`
+      `inbox item ${inboxItemAddress.toBase58()} is owned by ${inboxItemAccount.owner}, not the manager program ${ntt.program.programId.toBase58()}`
     );
   const inboxItemClient = ntt.program.account.inboxItem;
   const inboxItem = inboxItemClient.coder.accounts.decode(
     inboxItemClient.idlAccount.name,
-    inboxItemAccount.data
+    Buffer.from(bytesOfSolanaRpcBase64Data(inboxItemAccount.data))
   );
   if (inboxItem.init !== true)
     throw new Error(
@@ -433,7 +499,7 @@ async function readSolanaInboundTransferStateOnce(
 }
 
 async function readSolanaInboundTransferState(
-  connection: Connection,
+  rpc: SolanaRpc,
   ntt: SolanaNtt<Network, "Solana">,
   attestation: SolanaTransferAttestation,
   minContextSlot: number | undefined
@@ -446,7 +512,7 @@ async function readSolanaInboundTransferState(
   ) {
     try {
       return await readSolanaInboundTransferStateOnce(
-        connection,
+        rpc,
         ntt,
         attestation,
         minContextSlot
@@ -465,7 +531,7 @@ async function readSolanaInboundTransferState(
 }
 
 async function checkRecipientTokenAccountExists(
-  connection: Connection,
+  rpc: SolanaRpc,
   ntt: SolanaNtt<Network, "Solana">,
   attestation: SolanaTransferAttestation
 ): Promise<void> {
@@ -479,7 +545,13 @@ async function checkRecipientTokenAccountExists(
     true,
     nttConfig.tokenProgram
   );
-  if (!(await connection.getAccountInfo(tokenAccount))) {
+  const tokenAccountRead = await rpc
+    .getAccountInfo(addressOfPublicKey(tokenAccount), {
+      commitment: "confirmed",
+      encoding: "base64",
+    })
+    .send();
+  if (!tokenAccountRead.value) {
     throw new Error(
       `recipient ${recipient.toBase58()} has no associated token account ${tokenAccount.toBase58()}; create it, then run the command again. The VAA stays redeemable.`
     );
@@ -511,18 +583,18 @@ interface SolanaInboundParameters {
 
 function buildSolanaInboundContext(parameters: SolanaInboundParameters) {
   const solana = solanaLeg(parameters.deployment);
-  const connection = buildSolanaConnection(parameters.registry);
+  const { rpc, sdkConnection } = buildSolanaClients(parameters.registry);
   const payer = loadSolanaKeypair();
-  const ntt = buildSolanaNtt(parameters.registry, connection, solana);
+  const ntt = buildSolanaNtt(parameters.registry, sdkConnection, solana);
   const attestation = deserialize("Ntt:WormholeTransfer", parameters.vaaBytes);
-  return { connection, payer, ntt, attestation };
+  return { rpc, payer, ntt, attestation };
 }
 
 export async function solanaRedeem(
   parameters: SolanaInboundParameters,
   options: { dryRun: boolean }
 ): Promise<InboundFlowResult> {
-  const { connection, payer, ntt, attestation } =
+  const { rpc, payer, ntt, attestation } =
     buildSolanaInboundContext(parameters);
   if (options.dryRun) {
     console.log(
@@ -533,17 +605,17 @@ export async function solanaRedeem(
   return runInboundRedeem(
     {
       readStateBeforeSubmit: () =>
-        readSolanaInboundTransferState(connection, ntt, attestation, undefined),
+        readSolanaInboundTransferState(rpc, ntt, attestation, undefined),
       submitRedeem: (dryRun) =>
         runSolanaRedeemSteps(
           {
             checkRecipientTokenAccount: () =>
-              checkRecipientTokenAccountExists(connection, ntt, attestation),
+              checkRecipientTokenAccountExists(rpc, ntt, attestation),
             driveRedeem: () =>
               driveAndRecordSlot(
                 () =>
                   driveGenerator(
-                    connection,
+                    rpc,
                     payer,
                     ntt.redeem(
                       [attestation],
@@ -558,7 +630,7 @@ export async function solanaRedeem(
         ),
       readStateAfterSubmit: () =>
         readSolanaInboundTransferState(
-          connection,
+          rpc,
           ntt,
           attestation,
           slotRecord.minContextSlot
@@ -573,20 +645,20 @@ export async function solanaRelease(
   parameters: SolanaInboundParameters,
   options: { dryRun: boolean }
 ): Promise<InboundFlowResult> {
-  const { connection, payer, ntt, attestation } =
+  const { rpc, payer, ntt, attestation } =
     buildSolanaInboundContext(parameters);
   const slotRecord = { minContextSlot: undefined as number | undefined };
   return runInboundRelease(
     {
       readStateBeforeSubmit: () =>
-        readSolanaInboundTransferState(connection, ntt, attestation, undefined),
+        readSolanaInboundTransferState(rpc, ntt, attestation, undefined),
       readManagerIsPaused: async () => (await ntt.getConfig()).paused,
       async submitRelease(dryRun, releaseAction) {
         if (releaseAction.kind !== "ReleaseQueuedTransfer")
           throw new Error(
             `Solana releases only a queued transfer; got ${releaseAction.kind}`
           );
-        await checkRecipientTokenAccountExists(connection, ntt, attestation);
+        await checkRecipientTokenAccountExists(rpc, ntt, attestation);
         const config = await ntt.getConfig();
         const nttMessage = attestation.payload.nttManagerPayload;
         const releaseArguments = {
@@ -616,7 +688,7 @@ export async function solanaRelease(
         return driveAndRecordSlot(
           () =>
             driveTransaction(
-              connection,
+              rpc,
               payer,
               {
                 transaction: { transaction },
@@ -629,7 +701,7 @@ export async function solanaRelease(
       },
       readStateAfterSubmit: () =>
         readSolanaInboundTransferState(
-          connection,
+          rpc,
           ntt,
           attestation,
           slotRecord.minContextSlot

@@ -107,26 +107,8 @@ export interface SolanaStatusRpc {
   readFinalizedPosition(): Promise<SolanaFinalizedPosition>;
 }
 
-/** The web3.js Connection methods that buildSolanaStatusRpc reads. */
-export interface SolanaStatusConnection {
-  getSignatureStatus(
-    signature: string,
-    config: { searchTransactionHistory: boolean }
-  ): Promise<{
-    context: { slot: number };
-    value: {
-      slot: number;
-      confirmationStatus?: string | null;
-      err: unknown;
-    } | null;
-  }>;
-  getEpochInfo(
-    commitment: "finalized"
-  ): Promise<{ absoluteSlot: number; blockHeight?: number }>;
-}
-
 /** A missing commitment counts as processed. */
-function parseSolanaCommitment(
+export function parseSolanaCommitment(
   commitmentText: string | null | undefined
 ): SolanaCommitment {
   if (commitmentText === null || commitmentText === undefined)
@@ -138,38 +120,6 @@ function parseSolanaCommitment(
   )
     return commitmentText;
   throw new Error(`unknown Solana confirmation status "${commitmentText}"`);
-}
-
-export function buildSolanaStatusRpc(
-  connection: SolanaStatusConnection
-): SolanaStatusRpc {
-  return {
-    async readSignatureStatus(signature) {
-      const response = await connection.getSignatureStatus(signature, {
-        searchTransactionHistory: true,
-      });
-      const status = response.value;
-      return {
-        contextSlot: response.context.slot,
-        status: status
-          ? {
-              commitment: parseSolanaCommitment(status.confirmationStatus),
-              failed: status.err !== null && status.err !== undefined,
-              slot: status.slot,
-            }
-          : undefined,
-      };
-    },
-    async readFinalizedPosition() {
-      const epochInfo = await connection.getEpochInfo("finalized");
-      if (epochInfo.blockHeight === undefined)
-        throw new Error("finalized epoch info has no block height");
-      return {
-        blockHeight: epochInfo.blockHeight,
-        slot: epochInfo.absoluteSlot,
-      };
-    },
-  };
 }
 
 export interface SolanaConfirmationBounds {
