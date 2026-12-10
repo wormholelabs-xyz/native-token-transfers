@@ -40,8 +40,11 @@ export const FLOW_REQUEST_TIMEOUT_MS = 15_000;
 export const FLOW_RESPONSE_MAX_BYTES = 10 * 1024 * 1024;
 /** Entries one flow response may hold before the client refuses */
 export const FLOW_DISCLOSURES_MAX = 32;
-/** Managers one /v1/managers response may hold before the client refuses */
-export const MANAGERS_MAX = 512;
+/**
+ * Managers one /v1/managers response may hold before the client refuses: the largest list the flow service
+ * serves (--max-contracts-per-template, 1 to 10 000; default 1000)
+ */
+export const MANAGERS_MAX = 10_000;
 
 /**
  * Wait before a rebuild reads a flow again after a stale-contract rejection; the flow service caches answers,

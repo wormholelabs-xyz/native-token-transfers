@@ -61,10 +61,13 @@ export function sendableAmount(
   );
 }
 
+/** The largest wire amount: the NTT payload carries a uint64 (Get.daml parseWireAmountUint64) */
+const WIRE_AMOUNT_MAX = 2n ** 64n - 1n;
+
 /**
  * The trimmed wire amount of a transfer. Throws, as NttManager.Transfer would, for an amount that
- * is zero after trimming or that has dust the peer cannot represent; the message names the
- * sendable amount.
+ * is zero after trimming, that is above the uint64 of the wire format, or that has dust the peer
+ * cannot represent; the dust message names the sendable amount.
  */
 export function checkTransferAmount(
   rawAmount: bigint,
@@ -77,6 +80,10 @@ export function checkTransferAmount(
   if (trimmed.amount === 0n)
     throw new Error(
       `The transfer amount ${rawAmount} (at ${tokenDecimals} decimals) is zero after trimming to ${trimmed.decimals} decimals`
+    );
+  if (trimmed.amount > WIRE_AMOUNT_MAX)
+    throw new Error(
+      `The transfer amount ${rawAmount} (at ${tokenDecimals} decimals) is ${trimmed.amount} at ${trimmed.decimals} decimals, above the wire maximum 2^64 - 1`
     );
   const sendable = untrimAmount(trimmed, tokenDecimals);
   if (sendable !== rawAmount)

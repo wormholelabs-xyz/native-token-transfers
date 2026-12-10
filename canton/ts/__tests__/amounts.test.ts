@@ -59,6 +59,18 @@ describe("checkTransferAmount", () => {
       /toDecimals must be an integer/
     );
   });
+
+  it("refuses a wire amount above uint64, as parseWireAmountUint64 does", () => {
+    const wireMax = 2n ** 64n - 1n;
+    // 10 decimals trimmed to 8: the wire amount is the raw amount without its last two digits.
+    expect(checkTransferAmount(wireMax * 100n, 10, 18)).toEqual({
+      amount: wireMax,
+      decimals: 8,
+    });
+    expect(() => checkTransferAmount((wireMax + 1n) * 100n, 10, 18)).toThrow(
+      "The transfer amount 1844674407370955161600 (at 10 decimals) is 18446744073709551616 at 8 decimals, above the wire maximum 2^64 - 1"
+    );
+  });
 });
 
 describe("command ids", () => {

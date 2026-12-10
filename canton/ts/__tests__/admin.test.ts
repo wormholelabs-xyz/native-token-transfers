@@ -607,7 +607,7 @@ describe("the peer setters", () => {
         }).setPeerFull("Sui", manager, transceiver, 9)
       )
     ).rejects.toThrow(
-      /the core message fee is 1 .*only a zero fee is supported until milestone N5; nothing has been submitted/
+      /the core message fee is 1 .*this client supports only a zero fee; nothing has been submitted/
     );
   });
 

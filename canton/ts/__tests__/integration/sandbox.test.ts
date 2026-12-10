@@ -1,20 +1,25 @@
 // Opt-in integration test of the Canton NTT SDK against a ledger and the NTT flow service.
 //
-//   1. A ledger with the JSON Ledger API, for example a local sandbox (from an empty directory):
-//        DPM_SDK_VERSION=3.7.3 dpm sandbox --json-api-port 7575
+//   1. A ledger with the JSON Ledger API, for example a local sandbox (from an empty directory), with
+//      the list limit that the flow service needs:
+//        DPM_SDK_VERSION=3.7.3 dpm sandbox --json-api-port 7575 \
+//          -C canton.participants.sandbox.http-ledger-api.websocket-config.http-list-max-elements-limit=100000
 //   2. The deployments, under fresh parties (the DAR uploads ntt, core and token-cip0056):
 //        cd canton/ts/__tests__/integration/daml && dpm build
 //        dpm script --dar .daml/dist/ntt-sdk-integration-setup-0.1.0.dar \
 //          --script-name SdkSetup:sdkSetup --ledger-host localhost --ledger-port 6865 \
 //          --upload-dar yes --input-file setup-in.json --output-file setup-out.json
-//      with setup-in.json: {"runLabel": "r1", "peerChainId": 2, "peerManager": "<64 hex>",
-//        "peerTransceiver": "<64 hex>", "peerDecimals": 18, "userCoins": "100.0"}
+//      with setup-in.json (the peer addresses are the ones this test names and signs VAAs for):
+//        {"runLabel": "r1", "peerChainId": 2,
+//         "peerManager": "000000000000000000000000b1ff5e8b2c1f3a6d0a9b1c2d3e4f5a6b7c8d9e0f",
+//         "peerTransceiver": "000000000000000000000000c2aa5e8b2c1f3a6d0a9b1c2d3e4f5a6b7c8d9e0f",
+//         "peerDecimals": 18, "userCoins": "100.0"}
 //   3. The flow service (canton/disclosure/service) against that ledger, as the setup's
 //      guardianGovernance and nttCustody, with a core disclosure service
 //      (guardiand canton-disclosure-service) for that gg on 127.0.0.1:7600:
 //        ./disclosure-service --json-api http://127.0.0.1:7575 --listen 127.0.0.1:7599 \
 //          --guardian-governance-party <gg> --ntt-custody-party <nttCustody> \
-//          --core-disclosure-url http://127.0.0.1:7600
+//          --core-disclosure-url http://127.0.0.1:7600 --participant-list-limit 100000
 //   4. CANTON_JSON_API_URL=http://localhost:7575 CANTON_NTT_FLOW_SERVICE_URL=http://127.0.0.1:7599 \
 //      CANTON_NTT_SETUP=<setup-out.json> bun run test
 //
@@ -22,9 +27,11 @@
 // (default ntt-sdk-test; a ledger without auth needs one on each submission),
 // CANTON_NTT_FIXTURE_OUT (a file to write the recorded service and ledger responses to;
 // fixtures/writeSandboxFixtures.ts turns it into fixtures/sandbox.ts).
-// It can run more than once against one setup: VAA sequences are fresh and balances are compared
-// before and after, the admin tests unpause and hand the admin role back, and the peer they set
-// is replaced on a rerun.
+// Use a new runLabel for each run, and start both services for its parties: the locking transfer has a
+// fixed nonce, so on a second run against one setup its command id repeats and the participant answers
+// DUPLICATE_COMMAND within its deduplication period. The other tests tolerate a rerun: VAA sequences
+// are fresh and balances are compared before and after, the admin tests unpause and hand the admin
+// role back, and the peer they set is replaced.
 import { jest } from "@jest/globals";
 import fs from "node:fs";
 import type { Chain, Network } from "@wormhole-foundation/sdk-base";

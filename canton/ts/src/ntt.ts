@@ -1079,7 +1079,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   }
 
   // Admin methods: the admin signs each (payer argument, else options.adminParty). When gg is admin they refuse;
-  // use the governance VAA flows (SetPeerByVaa, AcceptAdminTransferByVaa, SetFactoryByVaa).
+  // use the governance VAA choices (SetPeerByVaa, SetPausedByVaa, ProposeAdminTransferByVaa, AcceptAdminTransferByVaa,
+  // SetFactoryByVaa), which this client does not build.
 
   /** The admin party of an admin method: the payer, else options.adminParty */
   private adminPartyOf(
@@ -1224,7 +1225,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     const fee = flowCoreState(flow).messageFee;
     if (fee !== 0n)
       throw new NttAnchorError(
-        `the core message fee is ${fee} (10^-10 units of the fee instrument); SetPeer publishes a registration message, and only a zero fee is supported until milestone N5`
+        `the core message fee is ${fee} (10^-10 units of the fee instrument); SetPeer publishes a registration message, and this client supports only a zero fee`
       );
     return this.exerciseEnvelope(
       own.contract,
@@ -1698,7 +1699,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     const fee = flowCoreState(flow).messageFee;
     if (fee !== 0n)
       throw new NttAnchorError(
-        `the core message fee is ${fee} (10^-10 units of the fee instrument); only a zero fee is supported until milestone N5`
+        `the core message fee is ${fee} (10^-10 units of the fee instrument); this client supports only a zero fee`
       );
     const recipientChain = toChainId(destination.chain);
     const peer = manager.peers.get(recipientChain);

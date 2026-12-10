@@ -194,7 +194,9 @@ describe("parseManagersResponse", () => {
       parseManagersResponse({
         managers: Array.from({ length: MANAGERS_MAX + 1 }, () => manager),
       })
-    ).toThrow(/more than 512 managers/);
+    ).toThrow(/more than 10000 managers/);
+    // The service's own upper bound (--max-contracts-per-template) is accepted.
+    expect(MANAGERS_MAX).toBe(10_000);
     expect(() => parseManagersResponse({})).toThrow(/no managers array/);
   });
 });
