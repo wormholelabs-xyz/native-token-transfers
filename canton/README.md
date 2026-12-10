@@ -263,8 +263,9 @@ possible:
   second message with an earlier message ID. A new emitter with another
   emitter address loses its peers on the other chains.
 - A `configEpoch` that starts at 0 lets a withheld governance VAA or a stale
-  `AdminTransferProposal` succeed. Nobody submitted that VAA, so the carried
-  trie has no record of it. For example, it can set a replaced peer again.
+  admin handoff proposal (the `pendingAdmin` field) succeed. Nobody submitted
+  that VAA, so the carried trie has no record of it. For example, it can set a
+  replaced peer again.
 - A paused manager that moves with `paused` false starts transfers, releases
   and mints again. Its admin did not exercise `SetPaused` to start them.
 - A lower `LockedLedger` balance stops releases. A higher balance lets one
@@ -620,7 +621,9 @@ rule for each transfer registry:
 1. Examine the registry before you sign an `AcceptAdminToGovernance` VAA.
 2. Examine each new version of the registry before a guardian participant
    vets it.
-3. Examine the registry again before you sign a `SetFactory` VAA for it.
+3. Examine the registry again before the `gg` owner keys sign a `SetFactory`
+   transaction for it. A lock/unlock deployment has no VAA path for a factory
+   change: `SetFactoryByVaa` accepts only burn/mint deployments.
 4. Do not vet a registry version that you did not examine.
 
 The same registry cannot do these things:
@@ -759,7 +762,7 @@ scale byte, at most 8 decimals. `TestNtt:testNttCodec` covers round-trips.
 The same module also codes the governance packets of NTT:
 `module(32) "Ntt" ‖ action(1) ‖ chain(2) ‖ <action-specific>`. The module id
 `"Ntt"` makes sure that a core governance VAA and an NTT governance VAA never
-replace each other. `NttGovernanceAction` is a sum type over the four actions
+replace each other. `NttGovernanceAction` is a sum type over the six actions
 that guardians can sign:
 
 - Accept an admin handoff (`AcceptAdminToGovernance`,
@@ -770,6 +773,10 @@ that guardians can sign:
   `NttManager.SetFactoryByVaa`).
 - Edit the peer table of a gg-adminned deployment (`SetPeerByGovernance`,
   `NttManager.SetPeerByVaa`).
+- Pause or unpause a gg-adminned deployment (`SetPausedByGovernance`,
+  `NttManager.SetPausedByVaa`).
+- Propose a handoff from gg to a new admin (`ProposeAdminTransferByGovernance`,
+  `NttManager.ProposeAdminTransferByVaa`).
 
 Every call site dispatches on the parsed constructor exhaustively and aborts on
 the wrong one. This holds even where two actions share one byte layout

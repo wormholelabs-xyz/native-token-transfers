@@ -157,7 +157,8 @@ Rule for the guardian quorum:
 
 1. Examine the transfer registry before you sign an `AcceptAdminToGovernance` VAA.
 2. Examine each new version of that registry before a guardian participant vets it.
-3. Examine the registry again before you sign a `SetFactory` VAA for it.
+3. Examine the registry again before the `gg` owner keys sign a `SetFactory` transaction for it.
+   A lock/unlock deployment has no VAA path for a factory change: `SetFactoryByVaa` accepts only burn/mint deployments.
 4. Do not vet a registry version that you did not examine.
 
 `README.md`, section "Custody party", lists what the registry cannot do.
