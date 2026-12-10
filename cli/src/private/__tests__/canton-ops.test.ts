@@ -721,6 +721,10 @@ describe("cantonSend result handling", () => {
       expect(message).toContain("result unknown");
       expect(message).not.toContain("was rejected");
       expect(message).toContain(`HTTP ${status}`);
+      // The cause is the participant's answer, not the signer's advice text around it.
+      expect(message).not.toMatch(/deduplicat/i);
+      expect(message).not.toContain("Check the ledger for command id");
+      expect(message.match(/result unknown/g)).toHaveLength(1);
       expect(message).toContain("--transfer-nonce 7");
       expect(message).toContain(context.submits()[0]!.body.commands.commandId);
     }

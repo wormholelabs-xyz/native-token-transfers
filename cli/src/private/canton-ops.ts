@@ -14,6 +14,7 @@ import {
   CantonAddress,
   CantonLedgerError,
   CantonLocalSigner,
+  CantonSubmitResultUnknownError,
   CantonTokenProviderError,
   CantonUnsignedTransaction,
 } from "@wormhole-foundation/sdk-canton";
@@ -687,13 +688,19 @@ async function describeAcceptedEarlier(
 }
 
 /**
- * The cause of a failed submit as the CLI states it. A signer that saw no ledger answer wraps the
- * ledger client's error in its own advice text; the CLI states the ledger client's error instead.
+ * The cause of a failed submit as the CLI states it. For a result that stays open (no ledger answer, or
+ * an answer that is no verdict, such as HTTP 504), the signer wraps the underlying error in its own advice
+ * text (CantonSubmitResultUnknownError); the CLI states the underlying error instead and gives its own advice.
  */
 function submitFailureCause(
   signerError: unknown,
   lastLedgerClientFailure: unknown
 ): string {
+  if (
+    signerError instanceof CantonSubmitResultUnknownError &&
+    signerError.cause instanceof Error
+  )
+    return signerError.cause.message;
   const signerSawNoLedgerAnswer =
     !(signerError instanceof CantonLedgerError) &&
     !(signerError instanceof CantonTokenProviderError) &&
