@@ -2343,7 +2343,7 @@ func TestHandleFlows_ManagerPayloadBeforeNtt040_500(t *testing.T) {
 		t.Run(tc.flow, func(t *testing.T) {
 			logged := captureServerLog(srv)
 			rr := requestFlow(t, srv, tc.flow, tc.query)
-			requirePublicErrorWithLoggedDetail(t, rr, logged, http.StatusInternalServerError, "ntt 0.4.0 or later is required")
+			requirePublicErrorWithLoggedDetail(t, rr, logged, http.StatusInternalServerError, "the contract is not of a supported ntt version")
 		})
 	}
 }

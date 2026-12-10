@@ -386,10 +386,10 @@ func reserveCustodianFor(guardianGovernance, nttCustody, admin partyID) partyID 
 // checkReserveCustodianFollowsAdmin mirrors the NttManager template's ensure clause.
 func checkReserveCustodianFollowsAdmin(manager daNttManager) error {
 	if manager.NttCustody == "" {
-		return newFlowError(http.StatusInternalServerError, "NttManager %s has no nttCustody: ntt 0.4.0 or later is required", manager.ManagerAddress)
+		return newFlowError(http.StatusInternalServerError, "NttManager %s has no nttCustody: the contract is not of a supported ntt version", manager.ManagerAddress)
 	}
 	if manager.ReserveCustodian == "" {
-		return newFlowError(http.StatusInternalServerError, "NttManager %s has no reserveCustodian: ntt 0.4.0 or later is required", manager.ManagerAddress)
+		return newFlowError(http.StatusInternalServerError, "NttManager %s has no reserveCustodian: the contract is not of a supported ntt version", manager.ManagerAddress)
 	}
 	if want := reserveCustodianFor(manager.GuardianGovernance, manager.NttCustody, manager.Admin); manager.ReserveCustodian != want {
 		return newFlowError(http.StatusInternalServerError, "NttManager %s reserveCustodian is %s, expected %s", manager.ManagerAddress, manager.ReserveCustodian, want)
