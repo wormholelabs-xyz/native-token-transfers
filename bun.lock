@@ -750,9 +750,9 @@
 
     "@wormhole-foundation/sdk-btc": ["@wormhole-foundation/sdk-btc@6.1.6", "", { "dependencies": { "@wormhole-foundation/sdk-connect": "6.1.6" } }, "sha512-M3n1Av9YAq+F3J/zo/08wufswZuUT9WY5AiZW8ONRxDEXkw17NZNDaHtQ25cVI138Pm9BIw8fzM3IoAktTzaPw=="],
 
-    "@wormhole-foundation/sdk-canton": ["@wormhole-foundation/sdk-canton@./vendor/wormhole-foundation-sdk-canton-6.1.6.tgz", { "dependencies": { "@wormhole-foundation/sdk-connect": "6.1.6" } }, "sha512-1btYLZuo9DUcvh/O8Zsc7uyOh70rJUXflhwUp/Qu9sZR4Vhj6IGd12DuXjeJzwoGDnFcZgrk1xhONpUh2lTvhQ=="],
+    "@wormhole-foundation/sdk-canton": ["@wormhole-foundation/sdk-canton@./vendor/wormhole-foundation-sdk-canton-6.1.6.tgz", { "dependencies": { "@wormhole-foundation/sdk-connect": "6.1.6" } }, "sha512-tVcj24mGV2rY4lS7JHpmSKVAIYWPF6j/irPfezpltlP3aZGYeu4n8mUgcLMPB9i4zFSjbZnnv/7+ykl1XJPlcQ=="],
 
-    "@wormhole-foundation/sdk-canton-core": ["@wormhole-foundation/sdk-canton-core@./vendor/wormhole-foundation-sdk-canton-core-6.1.6.tgz", { "dependencies": { "@wormhole-foundation/sdk-canton": "6.1.6", "@wormhole-foundation/sdk-connect": "6.1.6" } }, "sha512-d01KBk4/BR7AuRwuU8nyvY4ZwO3gDezdmyZriV3tmlTmEnpgZa4mEtPYf7wPIuOYbLxMCNzvLTg6oa53yHSabg=="],
+    "@wormhole-foundation/sdk-canton-core": ["@wormhole-foundation/sdk-canton-core@./vendor/wormhole-foundation-sdk-canton-core-6.1.6.tgz", { "dependencies": { "@wormhole-foundation/sdk-canton": "6.1.6", "@wormhole-foundation/sdk-connect": "6.1.6" } }, "sha512-23+3oZKEGcCNBs3EQZR/jwfHxjaT3bC7rxmjmag5+M0/3yhbEq6JbLyfTW39uKODKm8pkL4nJ2YnzYZbcr1mHA=="],
 
     "@wormhole-foundation/sdk-canton-ntt": ["@wormhole-foundation/sdk-canton-ntt@workspace:canton/ts"],
 
