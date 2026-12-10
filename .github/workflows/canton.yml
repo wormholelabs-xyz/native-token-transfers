@@ -31,8 +31,9 @@ jobs:
       # dpm is Digital Asset's Daml package manager. The step installs the
       # dpm SDK tarball of the SDK version in every daml.yaml (3.7.3), checked
       # by SHA-256, as the wormhole repo's canton/Dockerfile does. The Daml
-      # source builds against the vendored wormhole-core DAR; this job never
-      # rebuilds core.
+      # source builds against the vendored wormhole-core DAR. The job builds
+      # core from its source only to compare package ids (wormhole-core DAR
+      # provenance).
       - name: Install dpm and the Daml SDK
         env:
           DAML_SDK_VERSION: "3.7.3"
@@ -79,6 +80,33 @@ jobs:
           echo "vendored token-cip0056 package: $vendored"
           if [[ ! "$built" =~ ^[0-9a-f]{64}$ || "$built" != "$vendored" ]]; then
             echo "error: built token-cip0056 package $built, vendored $vendored" >&2
+            exit 1
+          fi
+
+      # Source of dars/wormhole-core-0.15.0.dar: wormhole branch integration/canton, PR #163.
+      - name: Check out the wormhole-core source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          repository: wormholelabs-xyz/wormhole
+          ref: f76ddae94c2046af63a5d91092f01bb2ca657539
+          path: wormhole-core-source
+          persist-credentials: false
+
+      - name: wormhole-core DAR provenance
+        env:
+          CORE_SOURCE_COMMIT: f76ddae94c2046af63a5d91092f01bb2ca657539
+          VENDORED_CORE_DAR: dars/wormhole-core-0.15.0.dar
+        run: |
+          set -euo pipefail
+          source_dir="$GITHUB_WORKSPACE/wormhole-core-source"
+          test "$(git -C "$source_dir" rev-parse HEAD)" = "$CORE_SOURCE_COMMIT"
+          (cd "$source_dir/canton/core" && dpm build)
+          built="$(dpm damlc inspect-dar --json "$source_dir/canton/core/.daml/dist/wormhole-core-0.15.0.dar" | jq -r .main_package_id)"
+          vendored="$(dpm damlc inspect-dar --json "$VENDORED_CORE_DAR" | jq -r .main_package_id)"
+          echo "built wormhole-core package:    $built"
+          echo "vendored wormhole-core package: $vendored"
+          if [[ ! "$built" =~ ^[0-9a-f]{64}$ || "$built" != "$vendored" ]]; then
+            echo "error: built wormhole-core package $built, vendored $vendored" >&2
             exit 1
           fi
 

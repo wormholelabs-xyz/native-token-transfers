@@ -17,12 +17,18 @@ Developers work on it in `wormholelabs-xyz/wormhole` under `canton/core`. This
 repo does not build it. This repo uses it as a pinned artifact, as it uses the
 Splice interfaces below.
 
-Provenance: built from wormhole branch canton/d2-gg-replay-node-template
-(PR #163), commit `6bebcf485`, version 0.15.0, SDK 3.7.3, LF target 2.3. The
-main package id is
+Provenance: version 0.15.0, SDK 3.7.3, LF target 2.3. The source is
+`canton/core` of `wormholelabs-xyz/wormhole`, branch `integration/canton`, at
+commit `f76ddae94c2046af63a5d91092f01bb2ca657539` (PR #163). The DAR file was
+built from the head of that pull request, commit `6bebcf485`; its branch no
+longer exists. The main package id is
 `1c9e2ffadec1637c8f908688643948a71527a58c00a41964fb0ca650acfb0225`.
 The sha256 of the DAR is
 `284d42c32c40a2d01d4d627fef7cefa1d40fbf4ff4314b1e3d8d742876b6067c`.
+The step `wormhole-core DAR provenance` of `.github/workflows/canton.yml`
+builds `canton/core` at the `integration/canton` commit and compares the main
+package id with this DAR. The DAR file hash is not reproducible across
+builds; the package id is.
 
 Version 0.15.0 has no `upgrades:` baseline. It keeps each `gg` replay trie in
 the template `GuardianGovernanceReplayNode` (signatory `gg`, no `consumer`
