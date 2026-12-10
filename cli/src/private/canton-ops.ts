@@ -204,6 +204,9 @@ async function submit(
     clients.partyId,
     {
       ...(clients.userId !== undefined ? { userId: clients.userId } : {}),
+      // The rebuild of an NTT transaction waits itself, past the flow service cache
+      // (CantonNttOptions.rebuildDelayMs); the signer adds no wait of its own.
+      rebuildDelayMs: 0,
       onTransaction: (tx) => {
         committed = tx;
       },
@@ -274,7 +277,7 @@ export function classifyCantonSubmitFailure(
   return { kind: "result-unknown" };
 }
 
-/** Completions read per request; below the participant's http-list-max-elements-limit (default 1024) */
+/** Completions read per request; below the participant's http-list-max-elements-limit (default 200) */
 const COMPLETIONS_PAGE_LIMIT = 100;
 const COMPLETIONS_PAGES_MAX = 50;
 /** A page ends after this much time without a new completion: the stream reached the ledger end */

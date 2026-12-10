@@ -158,7 +158,11 @@ export interface CantonNttOptions {
   flowSource?: NttFlowSource;
   /** fetch for the default flow source */
   fetch?: FetchFunction;
-  /** Wait before a rebuild reads a flow again (default 5.5 s, past the service cache) */
+  /**
+   * Wait before a rebuild reads a flow again (default 5.5 s, past the service cache). The signer waits before
+   * it calls a rebuild too (CantonLocalSignerOptions.rebuildDelayMs, 1 s and then 2 s by default); set that
+   * option to 0 for this wait alone.
+   */
   rebuildDelayMs?: number;
   /**
    * Parties whose view getMessageId reads when the call names none; default: the readers of the
