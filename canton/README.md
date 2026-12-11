@@ -579,7 +579,8 @@ interface:
   of the reserve owner.
 
 If `gg` owned the reserve, registry code would have the authority of `gg`
-(`REDTEAM.md`, F1). A registry could use it to mint each `gg`-administered
+(`REDTEAM.md`, "quorum custody gives gg authority to registry code"). A
+registry could use it to mint each `gg`-administered
 instrument. It could publish a payload from each NTT transceiver `Emitter`. It
 could change each manager whose admin is `gg`.
 
@@ -615,7 +616,7 @@ things with the authority of `nttCustody`:
 - Make holdings of its own instrument with `nttCustody` as owner.
 
 Thus the quorum-held lock/unlock reserves are one risk pool. The owner
-accepts this risk (`REDTEAM.md`, F1, "Residual risk"). The guardian quorum obeys this
+accepts this risk (`REDTEAM.md`, "Residual risk"). The guardian quorum obeys this
 rule for each transfer registry:
 
 1. Examine the registry before you sign an `AcceptAdminToGovernance` VAA.
@@ -1275,7 +1276,8 @@ first checks that the sender owns its input holdings.
 
 **Repair of an archived tracked holding.** A tracked holding can become
 archived outside the bridge, for example Canton Coin dust that the DSO
-expires (`REDTEAM.md` F4). Then `Release`, `ConsolidateCustody`,
+expires (`REDTEAM.md`, "an idle custody pot of Canton Coin can expire as
+dust"). Then `Release`, `ConsolidateCustody`,
 `TransferAdmin` and each lock fail until a replacement:
 
 - Custodial deployment: the admin runs `ReplaceCustodyHoldings` with its own
@@ -1302,7 +1304,8 @@ custodian. Thus, on a registry that charges the sender a fee, each lock
 succeeds and each `Release` aborts. The locked value then stays in custody with
 no release path. Canton Coin charges zero sender fees in Splice 0.10.2. Release
 0.4.17 removed holding fees from transfers (CIP-78). Release 0.5.16 set all
-`AmuletConfig` fees to zero (CIP-107). `REDTEAM.md` (N4) records the source
+`AmuletConfig` fees to zero (CIP-107). `REDTEAM.md` ("a release from an aged
+Canton Coin pot") records the source
 references and a LocalNet release from an aged pot.
 
 **Instrument binding (burn/mint exclusivity).** Burn/mint deployments are
