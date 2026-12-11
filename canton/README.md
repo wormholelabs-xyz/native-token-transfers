@@ -63,11 +63,11 @@ These paths are out of scope:
 These artifacts are in the audit scope of their source repository. A CI check
 binds each artifact to its source commit.
 
-| Artifact                                                              | Source                                                                                                                                                                                                                                                                                                  | CI check                                                                                                                                                                                 |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `canton/dars/wormhole-core-0.15.0.dar`                                | `wormholelabs-xyz/wormhole`, branch `integration/canton` (commit `f76ddae94c2046af63a5d91092f01bb2ca657539`, PR #163), `canton/core`                                                                                                                                                                    | `.github/workflows/canton.yml`, step `wormhole-core DAR provenance`: builds the source and compares the main package id with the vendored DAR.                                           |
-| `canton/dars/token-cip0056-0.3.0.dar`                                 | `wormholelabs-xyz/CantonExamples`, tag `token-cip0056-v0.3.0` (commit `4a3a8440b968b617faef4a5cb14c356caaf8f935`), `tokens/cip0056`                                                                                                                                                                     | `.github/workflows/canton.yml`, step `token-cip0056 DAR provenance`: builds the source and compares the main package id with the vendored DAR.                                           |
-| `vendor/*.tgz`, `vendor/sdk-base-6.1.6-canton.patch` (the Canton SDK) | `sdk-canton` and `sdk-canton-core`: `wormhole-foundation/wormhole-sdk-ts`, branch `canton/sdk` (commit `dbc2d34c5367ac01da8812ede4d9620f6f1af62a`). The `sdk-base` patch: `wormholelabs-xyz/wormhole-sdk-ts`, branch `upstream-main` (commit `0179789f2c772b16d2eb6df03fc62ba3fa525c1d`), review PR #13 | `.github/workflows/vendor-provenance.yml` builds `sdk-canton` and `sdk-canton-core` from that commit, and `sdk-base` from tag `6.1.6` plus the patch. It compares each tar content hash. |
+| Artifact                                                              | Source                                                                                                                                                                                                                                                                                   | CI check                                                                                                                                                                                 |
+| --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `canton/dars/wormhole-core-0.15.0.dar`                                | `wormholelabs-xyz/wormhole`, branch `integration/canton` (commit `f76ddae94c2046af63a5d91092f01bb2ca657539`), `canton/core`                                                                                                                                                              | `.github/workflows/canton.yml`, step `wormhole-core DAR provenance`: builds the source and compares the main package id with the vendored DAR.                                           |
+| `canton/dars/token-cip0056-0.3.0.dar`                                 | `wormholelabs-xyz/CantonExamples`, tag `token-cip0056-v0.3.0` (commit `4a3a8440b968b617faef4a5cb14c356caaf8f935`), `tokens/cip0056`                                                                                                                                                      | `.github/workflows/canton.yml`, step `token-cip0056 DAR provenance`: builds the source and compares the main package id with the vendored DAR.                                           |
+| `vendor/*.tgz`, `vendor/sdk-base-6.1.6-canton.patch` (the Canton SDK) | `sdk-canton` and `sdk-canton-core`: `wormhole-foundation/wormhole-sdk-ts`, branch `canton/sdk` (commit `dbc2d34c5367ac01da8812ede4d9620f6f1af62a`). The `sdk-base` patch: `wormholelabs-xyz/wormhole-sdk-ts`, branch `upstream-main` (commit `0179789f2c772b16d2eb6df03fc62ba3fa525c1d`) | `.github/workflows/vendor-provenance.yml` builds `sdk-canton` and `sdk-canton-core` from that commit, and `sdk-base` from tag `6.1.6` plus the patch. It compares each tar content hash. |
 
 ## Build & test
 
@@ -122,21 +122,18 @@ One version number identifies one build. Do not use a version number again
 for a different build. Participants use the package name and version to put
 the upgrades of a package in order.
 
-### Version 0.14.0 is not upgrade-compatible
+### Current version
 
-Version 0.14.0 builds against core 0.15.0 (`1c9e2ffa...`) and
+`ntt` version 0.14.0 builds against core 0.15.0 (`1c9e2ffa...`) and
 `token-cip0056` 0.3.0 (`10b16121...`), with SDK 3.7.3. It has the package id
 `f9b0beef9e5ecf9c3e637eac1d6788c9fa201a0c94a22d1f3d9da38533d56a93`.
 `wormhole-genesis` 0.10.0 builds against `ntt` 0.14.0, core 0.15.0 and
 `token-cip0056` 0.3.0. It has the package id
 `e31f617b616b7c9107e17ca4213966f10d1c0abec2c3f5a5282d703137ce049f`.
 
-The NTT Daml source is the same as in the earlier version. Only the
-`token-cip0056` dependency changes. A new dependency gives a new package id,
-thus a new version.
-
-`ntt/daml.yaml` has no `upgrades:` field. Use participants that have no
-earlier `ntt` package.
+`ntt/daml.yaml` has no `upgrades:` field. Thus version 0.14.0 is not
+upgrade-compatible with another `ntt` package. Use participants that have no
+other `ntt` package.
 
 Version 0.14.0 has these properties:
 
@@ -263,8 +260,9 @@ possible:
   second message with an earlier message ID. A new emitter with another
   emitter address loses its peers on the other chains.
 - A `configEpoch` that starts at 0 lets a withheld governance VAA or a stale
-  `AdminTransferProposal` succeed. Nobody submitted that VAA, so the carried
-  trie has no record of it. For example, it can set a replaced peer again.
+  admin handoff proposal (the `pendingAdmin` field) succeed. Nobody submitted
+  that VAA, so the carried trie has no record of it. For example, it can set a
+  replaced peer again.
 - A paused manager that moves with `paused` false starts transfers, releases
   and mints again. Its admin did not exercise `SetPaused` to start them.
 - A lower `LockedLedger` balance stops releases. A higher balance lets one
@@ -315,9 +313,9 @@ For a breaking core version, do the fee withdrawal steps in this order:
 4. Unvet the old core version.
 
 Archive each `FeeWithdrawalAuthorization` of the old core version before the unvet.
-An authorization that stays active at the unvet can give a second transfer for one decision.
+An authorization that stays active at the unvet can give a second transfer for one fee withdrawal approval.
 `gg` can archive it later if each `gg` host vets the old core version again, or if the new core version can use it.
-If the guardians also made a new `TransferFees` VAA for that decision, one decision gives two transfers.
+If the guardians also make a new `TransferFees` VAA for that approval, one approval gives two transfers.
 
 The transfer from `feeCustody` does not use the core package. Thus, if the
 archive committed, the transfer can complete after the unvet. The guardians
@@ -369,7 +367,7 @@ The operator does the deployment work. The guardians sign one transaction.
    DARs to the participant of the operator.
 2. On each participant that hosts `gg`, `feeCustody` or `nttCustody`, vet
    the same DARs. The vetting of `wormhole-genesis` on these hosts is the
-   security decision: its code runs once with the authority of the three
+   security gate: its code runs once with the authority of the three
    parties.
 3. Write the `GenesisParameters`. Set `genesisKind` to `FirstGenesis`. Each
    guardian keeps an agreed copy.
@@ -578,7 +576,8 @@ interface:
   of the reserve owner.
 
 If `gg` owned the reserve, registry code would have the authority of `gg`
-(`REDTEAM.md`, F1). A registry could use it to mint each `gg`-administered
+(`REDTEAM.md`, "quorum custody gives gg authority to registry code"). A
+registry could use it to mint each `gg`-administered
 instrument. It could publish a payload from each NTT transceiver `Emitter`. It
 could change each manager whose admin is `gg`.
 
@@ -586,7 +585,7 @@ could change each manager whose admin is `gg`.
 as `gg`. The guardians control both parties with the same threshold. A
 rotation of the namespace owner keys applies to both parties. Each party has
 its own signing-key update in the same rotation script. A LocalNet rehearsal
-on three participants confirmed this procedure. A rotation is three topology
+on three participants tests this procedure. A rotation is three topology
 changes. Until all apply, a removed key can still sign for a
 party that is not yet updated. Rotate `nttCustody` first, then finish the
 rotation at once.
@@ -614,13 +613,15 @@ things with the authority of `nttCustody`:
 - Make holdings of its own instrument with `nttCustody` as owner.
 
 Thus the quorum-held lock/unlock reserves are one risk pool. The owner
-accepts this risk (`REDTEAM.md`, F1, "Residual risk"). The guardian quorum obeys this
+accepts this risk (`REDTEAM.md`, "Residual risk"). The guardian quorum obeys this
 rule for each transfer registry:
 
 1. Examine the registry before you sign an `AcceptAdminToGovernance` VAA.
 2. Examine each new version of the registry before a guardian participant
    vets it.
-3. Examine the registry again before you sign a `SetFactory` VAA for it.
+3. Examine the registry again before the `gg` owner keys sign a `SetFactory`
+   transaction for it. A lock/unlock deployment has no VAA path for a factory
+   change: `SetFactoryByVaa` accepts only burn/mint deployments.
 4. Do not vet a registry version that you did not examine.
 
 The same registry cannot do these things:
@@ -759,7 +760,7 @@ scale byte, at most 8 decimals. `TestNtt:testNttCodec` covers round-trips.
 The same module also codes the governance packets of NTT:
 `module(32) "Ntt" ‖ action(1) ‖ chain(2) ‖ <action-specific>`. The module id
 `"Ntt"` makes sure that a core governance VAA and an NTT governance VAA never
-replace each other. `NttGovernanceAction` is a sum type over the four actions
+replace each other. `NttGovernanceAction` is a sum type over the six actions
 that guardians can sign:
 
 - Accept an admin handoff (`AcceptAdminToGovernance`,
@@ -770,6 +771,10 @@ that guardians can sign:
   `NttManager.SetFactoryByVaa`).
 - Edit the peer table of a gg-adminned deployment (`SetPeerByGovernance`,
   `NttManager.SetPeerByVaa`).
+- Pause or unpause a gg-adminned deployment (`SetPausedByGovernance`,
+  `NttManager.SetPausedByVaa`).
+- Propose a handoff from gg to a new admin (`ProposeAdminTransferByGovernance`,
+  `NttManager.ProposeAdminTransferByVaa`).
 
 Every call site dispatches on the parsed constructor exhaustively and aborts on
 the wrong one. This holds even where two actions share one byte layout
@@ -1022,7 +1027,7 @@ path computes the hash again from the `recipient` that the caller supplies. It
 checks the hash against the VAA. The binding is inside the guardian-signed VAA.
 Thus no relayer can redirect it.
 
-The tradeoff is deliberate. A Party id is permanent. A VAA is bound to the
+A Party id is permanent. A VAA is bound to the
 recipient party as it existed when the sender hashed it. A recipient who needs
 a different party (lost key, custodial migration) needs a new send.
 
@@ -1080,7 +1085,7 @@ resolves a template by package name across upgrades. Thus
 `requireCanonicalFactory` accepts a `CoinFactory` of each vetted
 `token-cip0056` version. An interface choice runs the code of the vetted
 version that the submitter prefers. Thus, on each participant that hosts `gg`,
-the vetting of a new `token-cip0056` version is a decision about the `gg` mint
+the vetting of a new `token-cip0056` version controls the `gg` mint
 authority. Vet a new version only after a review of its `CoinFactory` and
 `Coin` code.
 
@@ -1268,7 +1273,8 @@ first checks that the sender owns its input holdings.
 
 **Repair of an archived tracked holding.** A tracked holding can become
 archived outside the bridge, for example Canton Coin dust that the DSO
-expires (`REDTEAM.md` F4). Then `Release`, `ConsolidateCustody`,
+expires (`REDTEAM.md`, "an idle custody pot of Canton Coin can expire as
+dust"). Then `Release`, `ConsolidateCustody`,
 `TransferAdmin` and each lock fail until a replacement:
 
 - Custodial deployment: the admin runs `ReplaceCustodyHoldings` with its own
@@ -1293,9 +1299,9 @@ custodian gives up exactly the release amount (`SenderOutflowEqualsAmount`). A
 lock admits a sender fee, because its check reads only the new holdings of the
 custodian. Thus, on a registry that charges the sender a fee, each lock
 succeeds and each `Release` aborts. The locked value then stays in custody with
-no release path. Canton Coin charges zero sender fees in Splice 0.10.2. Release
-0.4.17 removed holding fees from transfers (CIP-78). Release 0.5.16 set all
-`AmuletConfig` fees to zero (CIP-107). `REDTEAM.md` (N4) records the source
+no release path. Canton Coin charges zero sender fees in Splice 0.10.2. A transfer
+charges no holding fee (CIP-78). All `AmuletConfig` fees are zero (CIP-107). `REDTEAM.md` ("a release from an aged
+Canton Coin pot") records the source
 references and a LocalNet release from an aged pot.
 
 **Instrument binding (burn/mint exclusivity).** Burn/mint deployments are
@@ -1386,20 +1392,21 @@ can never lose this race. After `SetPaused`, `Transfer` aborts
 outright. This stops new contention on the emitter before the retry of the peer
 edit.
 
-## Follow-ups
+## Open items
 
-- Never-opted-in recipients: a pending-and-claim fallback would let delivery
-  proceed before opt-in. The fallback mints a pending instruction that the
-  recipient claims later. It is out of scope.
+- Recipients with no opt-in: a `Mint` needs the `DepositPreapproval` of the
+  recipient. A `Release` needs a receiver pre-approval of the registry. No
+  pending-and-claim path exists.
 - Foreign-admin lock/unlock against a real registry: the mock factory of
   `Test.TestNtt` models receiver pre-approval only as a co-signature
   (`preapprovedReceivers`). `Test.TestRedTeam` runs lock, release,
   consolidation and the custody hand-off against an issuer `CoinFactory` with
-  `TransferPreapproval`. A LocalNet run of the `nttCustody` hand-off on Canton
-  Coin is open.
-- Inbound rate limits (EVM NTT parity): a governance-set cap on the inbound
-  release and mint rate. It would bound the damage from a compromised peer
-  beyond the `LockedLedger` cap. Isolation does not need it. It is open.
-- Sharding of the `LockedLedger`, if lock-mode send and release contention
-  matters in practice.
-- The permanent recipient-address binding (see "Recipient binding").
+  `TransferPreapproval`. No LocalNet run of the `nttCustody` hand-off on
+  Canton Coin exists.
+- Inbound rate limits (EVM NTT parity): no governance-set cap on the inbound
+  release and mint rate exists. Only the `LockedLedger` cap bounds the damage
+  from a compromised peer. Isolation between deployments does not need a rate
+  limit.
+- The `LockedLedger` has no shards. Lock-mode sends and releases of one
+  deployment contend on it.
+- The recipient-address binding is permanent (see "Recipient binding").
