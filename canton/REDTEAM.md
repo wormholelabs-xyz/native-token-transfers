@@ -3,6 +3,7 @@
 This document records the attacks in `test/daml/Test/TestRedTeam.daml`.
 Rows O1 and O2 are in `test/daml/Test/TestNttOperatorIndependence.daml`.
 Row N7 is in `test/daml/Test/TestNtt.daml`, and row N7a is in `genesis-test/daml/Test/TestAcceptGenesis.daml`.
+Rows N8 to N14 name their test module in `test/daml/Test/`.
 Each test runs one or more attacks and asserts that each attack fails.
 A failing test is a finding.
 
@@ -17,33 +18,37 @@ The `NttGovernance` root has a separate custody party, `nttCustody`.
 
 ## Results
 
-| ID   | Attack                                                                                                                                                   | Test                                                                 | Result               |
-| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- | -------------------- |
-| A3   | Replay a consumed VAA on `Release` and `Mint`: same manager, other executor, other manager, other replay trie, other mode                                | `testRedTeamReplayRejected`                                          | Held                 |
-| A4   | Commit a non-canonical factory through `SetFactoryByVaa` and `RegisterManagerByVaa`                                                                      | `testRedTeamGovernanceForgeriesRejected`                             | Held                 |
-| A5   | Lock or burn a forged holding, a holding of another owner, a holding of another instrument, one coin two times                                           | `testRedTeamLyingHoldingsRejected`                                   | Held                 |
-| A10  | Release more than the ledger balance, after a drain                                                                                                      | `testRedTeamLedgerOverdrawRejected`                                  | Held                 |
-| A11  | Wrong target chain, zero amount, decimals above 8, maximum amount, wrong emitter, wrong source manager, wrong guardian set, foreign key, wrong recipient | `testRedTeamInboundEdgeCasesRejected`                                | Held                 |
-| A12  | Governance VAAs with a wrong emitter chain, emitter address, guardian set, epoch, manager, chain, or action; replay; stale epoch after a rotation        | `testRedTeamGovernanceForgeriesRejected`                             | Held                 |
-| A13  | A relayer or a stranger moves the admin role, a peer, the ledger, or custody; gg alone sets a peer                                                       | `testRedTeamUnauthorizedMovesRejected`                               | Held                 |
-| N1   | Registry code mints a gg-administered instrument after the quorum accepts custody                                                                        | `testRedTeamQuorumCustodyRegistryCannotMintBridgedInstrument`        | Fixed (F1)           |
-| N1a  | Under quorum custody, registry code forges a transfer from another transceiver or sets a peer on another gg-adminned manager                             | `testRedTeamQuorumCustodyRegistryCannotUseGovernanceAuthority`       | Fixed (F1)           |
-| N1b  | A root, manager, registration, or hand-off makes gg a custodian, `nttCustody` an admin, or `gg` the `nttCustody` of a manager                            | `testRedTeamReserveCustodianIsNeverGuardianGovernance`               | Held                 |
-| N1c  | A hand-off moves a pooled sibling reserve; a registry takes or delivers an incorrect hand-off amount                                                     | `testRedTeamAdminTransferMovesOnlyTheLedgerBalance`                  | Fixed (F1 follow-up) |
-| N2   | A third-party relayer delivers a release on a production registry                                                                                        | `testRedTeamThirdPartyRelayerReleasesOnCoinRegistry`                 | Fixed (F2)           |
-| N2a  | Registry takes an incorrect custodian outflow, misroutes change, or answers Pending                                                                      | `testRedTeamThirdPartyReleaseRejectsInexactCustodianOutflow`         | Held                 |
-| O1   | A former operator creates or archives an NTT root, a manager, or a ledger that names the real `gg`                                                       | `TestNttOperatorIndependence:testFormerOperatorHasNoNttPower`        | Held                 |
-| O2   | Redeem one inbound VAA two times: same deployment, a foreign trie, a sibling deployment, an admin-claimed root                                           | `TestNttOperatorIndependence:testInboundVaaRedeemsOncePerDeployment` | Held                 |
-| N2b  | Registry reports a bad deposit or change: wrong owner or instrument, locked, unsigned, duplicate, or an input                                            | `testRedTeamRegistryMisreportedHoldingsRejected`                     | Held                 |
-| N3   | Outbound wire fields one step outside the range, 63-character or 65-character addresses, and boundary values                                             | `testRedTeamTransferWireFieldBounds`                                 | Fixed (F3)           |
-| N4   | A third-party relayer releases Canton Coin from an aged custody pot                                                                                      | LocalNet run (see N4 below)                                          | Held                 |
-| N5   | The DSO expires an idle custody pot of Canton Coin as dust                                                                                               | Splice 0.10.2 source                                                 | Open (F4)            |
-| N6   | A lock/unlock admin alone publishes on its gg-owned `Emitter`, sets a burn/mint factory, hands the admin role to gg, or registers a burn/mint deployment | `testRedTeamLockUnlockAdminCannotUseGgAuthority`                     | Held                 |
-| N7   | Claim one (`gg`, namespace) pair two times, or claim with a wrong claimed-roots node                                                                     | `testRegistrationClaimsTheDeploymentPairOnce`                        | Held                 |
-| N7a  | Two first geneses of one `gg` make two trees; one registration registers two times                                                                       | `testTwoFirstGenesesInOneTransactionMakeTwoClaimedRootsTrees`        | Open (guardian rule) |
-| F-12 | The new admin accepts a proposal from an earlier tenure after the role comes back                                                                        | `TestConfigEpoch:testStaleProposalRejectedAfterAdminRoundTrip`       | Fixed (config epoch) |
-| F-9  | A relayer submits a peer VAA from before an admin round trip                                                                                             | `TestConfigEpoch:testStalePeerVaaRejectedAfterAdminRoundTrip`        | Fixed (config epoch) |
-| F-6  | A relayer submits a handoff VAA across tenures or after a peer change in one tenure                                                                      | `TestConfigEpoch:testHandoffVaaRejectedAcrossTenures`                | Fixed (config epoch) |
+| ID  | Attack                                                                                                                                                   | Test                                                                 | Result               |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- | -------------------- |
+| A3  | Replay a consumed VAA on `Release` and `Mint`: same manager, other executor, other manager, other replay trie, other mode                                | `testRedTeamReplayRejected`                                          | Held                 |
+| A4  | Commit a non-canonical factory through `SetFactoryByVaa` and `RegisterManagerByVaa`                                                                      | `testRedTeamGovernanceForgeriesRejected`                             | Held                 |
+| A5  | Lock or burn a forged holding, a holding of another owner, a holding of another instrument, one coin two times                                           | `testRedTeamLyingHoldingsRejected`                                   | Held                 |
+| A10 | Release more than the ledger balance, after a drain                                                                                                      | `testRedTeamLedgerOverdrawRejected`                                  | Held                 |
+| A11 | Wrong target chain, zero amount, decimals above 8, maximum amount, wrong emitter, wrong source manager, wrong guardian set, foreign key, wrong recipient | `testRedTeamInboundEdgeCasesRejected`                                | Held                 |
+| A12 | Governance VAAs with a wrong emitter chain, emitter address, guardian set, epoch, manager, chain, or action; replay; stale epoch after a rotation        | `testRedTeamGovernanceForgeriesRejected`                             | Held                 |
+| A13 | A relayer or a stranger moves the admin role, a peer, the ledger, or custody; gg alone sets a peer                                                       | `testRedTeamUnauthorizedMovesRejected`                               | Held                 |
+| N1  | Registry code mints a gg-administered instrument after the quorum accepts custody                                                                        | `testRedTeamQuorumCustodyRegistryCannotMintBridgedInstrument`        | Held                 |
+| N1a | Under quorum custody, registry code forges a transfer from another transceiver or sets a peer on another gg-adminned manager                             | `testRedTeamQuorumCustodyRegistryCannotUseGovernanceAuthority`       | Held                 |
+| N1b | A root, manager, registration, or hand-off makes gg a custodian, `nttCustody` an admin, or `gg` the `nttCustody` of a manager                            | `testRedTeamReserveCustodianIsNeverGuardianGovernance`               | Held                 |
+| N1c | A hand-off moves a pooled sibling reserve; a registry takes or delivers an incorrect hand-off amount                                                     | `testRedTeamAdminTransferMovesOnlyTheLedgerBalance`                  | Held                 |
+| N2  | A third-party relayer delivers a release on a production registry                                                                                        | `testRedTeamThirdPartyRelayerReleasesOnCoinRegistry`                 | Held                 |
+| N2a | Registry takes an incorrect custodian outflow, misroutes change, or answers Pending                                                                      | `testRedTeamThirdPartyReleaseRejectsInexactCustodianOutflow`         | Held                 |
+| O1  | The genesis operator creates or archives an NTT root, a manager, or a ledger that names the real `gg`                                                    | `TestNttOperatorIndependence:testFormerOperatorHasNoNttPower`        | Held                 |
+| O2  | Redeem one inbound VAA two times: same deployment, a foreign trie, a sibling deployment, an admin-claimed root                                           | `TestNttOperatorIndependence:testInboundVaaRedeemsOncePerDeployment` | Held                 |
+| N2b | Registry reports a bad deposit or change: wrong owner or instrument, locked, unsigned, duplicate, or an input                                            | `testRedTeamRegistryMisreportedHoldingsRejected`                     | Held                 |
+| N3  | Outbound wire fields one step outside the range, 63-character or 65-character addresses, and boundary values                                             | `testRedTeamTransferWireFieldBounds`                                 | Held                 |
+| N4  | A third-party relayer releases Canton Coin from an aged custody pot                                                                                      | LocalNet run (see N4 below)                                          | Held                 |
+| N5  | The DSO expires an idle custody pot of Canton Coin as dust                                                                                               | Splice 0.10.2 source                                                 | Open (see F4)        |
+| N6  | A lock/unlock admin alone publishes on its gg-owned `Emitter`, sets a burn/mint factory, hands the admin role to gg, or registers a burn/mint deployment | `testRedTeamLockUnlockAdminCannotUseGgAuthority`                     | Held                 |
+| N7  | Claim one (`gg`, namespace) pair two times, or claim with a wrong claimed-roots node                                                                     | `testRegistrationClaimsTheDeploymentPairOnce`                        | Held                 |
+| N7a | Two first geneses of one `gg` make two trees; one registration registers two times                                                                       | `testTwoFirstGenesesInOneTransactionMakeTwoClaimedRootsTrees`        | Open (guardian rule) |
+| N8  | The new admin accepts a proposal from an earlier tenure after the role comes back                                                                        | `TestConfigEpoch:testStaleProposalRejectedAfterAdminRoundTrip`       | Held                 |
+| N9  | A relayer submits a peer VAA from before an admin round trip                                                                                             | `TestConfigEpoch:testStalePeerVaaRejectedAfterAdminRoundTrip`        | Held                 |
+| N10 | A relayer submits a handoff VAA across tenures or after a peer change in one tenure                                                                      | `TestConfigEpoch:testHandoffVaaRejectedAcrossTenures`                | Held                 |
+| N11 | An inbound wire amount overflows a 64-bit rescale or decode                                                                                              | `TestInboundDecimal`                                                 | Held                 |
+| N12 | A racing registration breaks a presigned handoff to gg                                                                                                   | `TestRegisterGgAdmin:testRegisterByVaaSurvivesARacingRegistration`   | Held                 |
+| N13 | A caller spends or merges the custody holdings of a sibling deployment                                                                                   | `TestTrackedCustody:testSiblingTrackedHoldingsStayUntouched`         | Held                 |
+| N14 | A second burn/mint manager mints the same instrument                                                                                                     | `TestBurnMintInstrumentHasOneManager`                                | Held                 |
 
 A4 note: the harness cannot make a `CoinFactory` from a different package version.
 The test package can depend on one `token-cip0056` DAR only.
@@ -51,63 +56,64 @@ The test package can depend on one `token-cip0056` DAR only.
 A4 note: the canonical-factory pin uses the package name, not the package ID.
 `requireCanonicalFactory` accepts a `CoinFactory` of each vetted `token-cip0056` version.
 An interface choice runs the code of the vetted version that the submitter prefers.
-Thus each new `token-cip0056` version that a gg host vets is a decision about the gg mint authority.
+Thus each new `token-cip0056` version that a gg host vets controls the gg mint authority.
 
 ## F1: quorum custody gives gg authority to registry code
 
 Severity: Critical.
-Status: fixed.
+Result: held (rows N1, N1a, N1c).
 The attack needs the quorum to accept custody of a lock/unlock deployment.
-Before the fix, the registry can mint each burn/mint instrument with no limit.
+If gg owns the reserve, the registry can mint each burn/mint instrument with no limit.
 It can also publish each payload from each NTT transceiver.
 A forged `PublishMessage` on a gg-owned transceiver gives a VAA with no lock or burn behind it.
 The peer chain then mints or releases value that no deposit backs.
 It can also change each manager whose admin is gg.
 
-### Cause
+### Authority path
+
+These facts give the registry code the authority of the reserve owner:
 
 - `TransferFactory_Transfer` has the controller `transfer.sender`.
-- Before the fix, the custodian after `AcceptAdminTransferByVaa` is gg.
-- `ConsolidateCustody`, `Release`, `TransferAdmin`, and the lock merge in `Transfer` send with `sender = admin`, which is gg.
-- Thus the body of the registry choice has the authority of gg.
+- `ConsolidateCustody`, `Release`, `TransferAdmin`, and the lock merge in `Transfer` send with `sender = reserveCustodian`.
+- Thus the body of the registry choice has the authority of the reserve owner.
 - The canonical `CoinFactory` has gg as its only signatory. `BurnMintFactory_BurnMint` needs only gg and the extra actors.
-- `Emitter.PublishMessage` needs the owner and the payer. The owner of each NTT transceiver is gg. The registry admin is the payer.
+- `Emitter.PublishMessage` needs the owner and the payer. The owner of each NTT transceiver is gg. The registry admin can be the payer.
 - `SetPeer` needs the admin and the payer. The admin of each quorum-held manager is gg.
-- `TransferPreapproval_Receive` in `token-cip0056` needs only the instrument admin, which is gg.
-- `validateSettledHolding` accepts a holding that the instrument admin signs alone (`Cip56.daml`). Thus the registry admin can make holdings with `owner = gg` without gg.
-- `ConsolidateCustody` is permissionless. Thus the registry admin can start the merge at any time.
-- The registry reads the contract ids of its targets from `extraArgs`, which the caller of `ConsolidateCustody` supplies.
+- `TransferPreapproval_Receive` in `token-cip0056` needs only the instrument admin.
+- `validateSettledHolding` accepts a holding that the instrument admin signs alone (`Cip56.daml`). Thus the registry admin can make holdings with `owner = reserveCustodian` without that owner.
+- `TopUpCustody` and `ConsolidateCustody` are permissionless. Thus the registry admin can start a custody transfer at any time.
+- The registry reads the contract ids of its targets from `extraArgs`, which the caller supplies.
 
-### Reproduction (before the fix)
+### Attack
+
+`testRedTeamQuorumCustodyRegistryCannotMintBridgedInstrument` does these steps:
 
 1. Register a burn/mint deployment C with the canonical gg `CoinFactory`.
-2. As registry admin R, create `SenderAuthorityRegistryFactory`. This registry mints C's instrument with the authority of the sender.
+2. As registry admin R, create `SenderAuthorityRegistryFactory`. This registry tries to mint 1000000.0 of C's instrument with the authority of the sender.
 3. As R, register a lock/unlock deployment with this factory.
 4. As R, propose the admin role to gg (`ProposeAdminTransfer`).
 5. As a relayer, submit `AcceptAdminTransferByVaa` with a valid `AcceptAdminToGovernance` VAA.
-6. As R, create two `RegistryHolding` contracts with `owner = gg`.
-7. As R, submit `ConsolidateCustody` with these two holdings.
-8. Result: R owns 1000000.0 of C's bridged instrument.
+6. As R, donate a holding with `TopUpCustody`.
+7. Result: the ledger rejects the mint, because the `CoinFactory` needs the authority of gg.
 
 `testRedTeamQuorumCustodyRegistryCannotUseGovernanceAuthority` uses the same steps with `SenderAuthorityGovernanceRegistryFactory`.
-Before the fix, both of its attacks succeed:
+The ledger rejects both of its attacks with a missing-authorizer error:
 
 - The registry publishes a forged `NativeTokenTransfer` of 10000000.0 tokens from the transceiver of a different gg-adminned deployment.
 - The registry sets a peer on that deployment's manager.
 
-### Fix
+### Defense
 
 gg never owns a lock/unlock reserve.
 
 1. The `NttGovernance` root has a second quorum party, `nttCustody`, as a signatory.
 2. Each `NttManager` inherits the `nttCustody` signature from the root.
-3. The new manager field `reserveCustodian` names the reserve owner. It is `admin` while `admin` is not gg. It is `nttCustody` while `admin` is gg.
+3. The manager field `reserveCustodian` names the reserve owner. It is `admin` while `admin` is not gg. It is `nttCustody` while `admin` is gg.
 4. Each custody transfer sends with `sender = reserveCustodian`.
 5. `TransferAdmin` to gg moves the ledger balance to `nttCustody`. A demotion moves the ledger balance from `nttCustody` to the new admin.
 6. The template precondition of `NttManager` rejects gg as `reserveCustodian` and rejects `nttCustody` as `admin`. Registration and `TransferAdmin` assert the same rules.
 
-After the fix, the registry body has the authority of the registry admin and `nttCustody`.
-Each attack above fails with an authorization error that names gg.
+The registry body has the authority of the registry admin and `nttCustody` only.
 
 `settleSyncTransfer` rejects gg as the sender of each transfer.
 This covers the user of `Transfer`.
@@ -123,18 +129,17 @@ Only `RegisterManagerByVaa` consumes into this namespace. Each other NTT `Verify
 The first genesis records the claim pair of the namespace, so no claim creates a second root.
 Tests: `testNttRegistrationStaysRecordedAfterManyDigests`, `testNttRegistrationAppliesInAnyTimestampOrder`, `testFailedNttRegistrationConsumesNothing`, `testRegisterManagerByVaaReplayRejected`, `testRegisterManagerByVaaRequiresTheNttGovernanceTrie`, `testFirstGenesisRecordsTheGovernanceClaimPairs`, `testReGenesisReplacesEarlierRoots`.
 
-### Follow-up: a hand-off moves only the ledger balance
+### A hand-off moves only the ledger balance
 
 Severity: High.
-Status: fixed.
+Result: held (row N1c).
 
 `ConsolidateCustody` is permissionless.
 It can merge the reserves of two deployments with the same custodian into the pot of one deployment.
 All quorum-held deployments have the same custodian, `nttCustody`.
-Before the fix, `TransferAdmin` moved the full pot to the new custodian.
-Thus a demotion of one deployment moved the reserves of the other quorum-held deployments to the new admin.
+If `TransferAdmin` moves the full pot, a demotion of one deployment moves the reserves of the other quorum-held deployments to the new admin.
 
-After the fix, `TransferAdmin` moves exactly the ledger balance.
+`TransferAdmin` moves exactly the ledger balance.
 The rest of the pot stays with the old custodian.
 The hand-off uses `SenderOutflowAndReceiverInflowEqualAmount`.
 The registry must take exactly the balance from the old custodian.
@@ -146,8 +151,6 @@ In each case, the other deployment releases its full balance after the hand-off.
 
 ### Residual risk
 
-Status: accepted.
-
 A registry that the quorum vetted runs with the authority of `nttCustody`.
 It can move each holding of `nttCustody`.
 This includes the reserves of other quorum-held deployments, also in other instruments.
@@ -157,13 +160,13 @@ Rule for the guardian quorum:
 
 1. Examine the transfer registry before you sign an `AcceptAdminToGovernance` VAA.
 2. Examine each new version of that registry before a guardian participant vets it.
-3. Examine the registry again before you sign a `SetFactory` VAA for it.
+3. Examine the registry again before the `gg` owner keys sign a `SetFactory` transaction for it.
+   A lock/unlock deployment has no VAA path for a factory change: `SetFactoryByVaa` accepts only burn/mint deployments.
 4. Do not vet a registry version that you did not examine.
 
 `README.md`, section "Custody party", lists what the registry cannot do.
 
 The fee registry runs with the authority of `feeCustody`, not `gg`.
-Fee custody moved from `gg` to `feeCustody`.
 The fee instrument admin is not `gg` and not `feeCustody`.
 
 ## Replay scope of a deployment
@@ -174,14 +177,14 @@ namespace that the manager stores. These paths are `Release`, `Mint`,
 `SetPausedByVaa` and `ProposeAdminTransferByVaa`. Each calls
 `VerifyAndConsumeGuardianGovernanceVAA`. The caller supplies the replay node, a
 `GuardianGovernanceReplayNode`. The core checks its namespace and its `gg`
-against the manager. From core 0.15.0, an integrator `ReplayNode` has the type
-of another template, so no caller can pass one
+against the manager. An integrator `ReplayNode` is a different template, so no
+caller can pass one
 (`testInboundTransferConsumesOnlyIntoTheManagerTrie`). `RegisterManager` and `RegisterManagerByVaa`
 compute the namespace from the instrument, the registering admin and the
 `nextId` of the root. The caller cannot choose it. `nextId` increases by one
 for each registration, so each deployment of one root has its own namespace.
 
-Core 0.13.0 permits one root for each (consumer, namespace) pair.
+The core permits one root for each (consumer, namespace) pair.
 `ClaimGuardianGovernanceReplayRoot` records the pair digest in the
 claimed-roots tree of `gg`.
 A second claim of the pair fails with "digest already consumed". A second
@@ -217,7 +220,7 @@ contracts, these attacks become possible:
 A `FeeWithdrawalAuthorization` that is active at the unvet stays active. If
 each `gg` host vets the old core version again, or if the new core version can
 use it, `gg` can archive it. Then it and a new `TransferFees` VAA authorize
-two transfers for one decision.
+two transfers for one fee withdrawal approval.
 
 The README lists the records that the `wormhole-genesis` version for a
 breaking core version must carry. It also states the guardian rule: do not
@@ -247,30 +250,32 @@ possible in these cases:
   DALF bytes. The canonical `CoinFactory` package does not depend on
   `wormhole-core`. Each `gg` host vets each new `token-cip0056` version.
 
-## F2: a third-party relayer cannot deliver a release
+## F2: a third-party relayer delivers a release
 
 Severity: Medium.
-Status: fixed.
-Before the fix, value stayed safe, but an inbound unlock needed the recipient to submit.
+Result: held (row N2).
+If this case fails, value stays safe, but only the recipient can submit an inbound unlock.
 
-### Cause
+### Constraint
 
-- `executeSyncTransfer` fetches each receiver holding to check the delivered amount (`Wormhole.Ntt.Cip56`).
+- `executeSyncTransfer` checks the delivered amount (`Wormhole.Ntt.Cip56`).
 - A fetch needs an authorizer that is a stakeholder of the contract.
 - In `Release`, the authorizers are the manager signatories and the executor.
 - A production holding has the issuer and the recipient as stakeholders. Neither is an authorizer.
-- The test mock signs holdings with gg. Thus the existing tests do not show the failure.
+- Thus `Release` cannot fetch the holding of the recipient.
+- The mock factory of `Test.TestNtt` signs holdings with gg. Thus only the issuer `CoinFactory` harness tests this case.
 
-### Reproduction
+### Test
+
+`testRedTeamThirdPartyRelayerReleasesOnCoinRegistry` does these steps:
 
 1. Register a lock/unlock deployment on the issuer `CoinFactory`.
 2. Lock 1.0 from user A.
 3. Sign a transfer VAA for 0.4 to recipient B.
 4. As relayer X, submit `Release` with B's `TransferPreapproval` in `extraArgs`.
-5. Result: the ledger rejects the fetch of B's new holding with an authorization failure.
-6. The same release succeeds when B is the executor.
+5. Result: the release succeeds, and B holds 0.4.
 
-### Fix
+### Defense
 
 `executeSyncTransfer` takes a `SettledAmountCheck`.
 Each call site selects the side whose holdings the transaction can fetch.
@@ -278,7 +283,7 @@ Each call site selects the side whose holdings the transaction can fetch.
 - `Release` uses `SenderOutflowEqualsAmount`.
 - The lock deposit and the lock merge in `Transfer` use `ReceiverHoldingsSumToAmount`.
 - `ConsolidateCustody` and `TransferAdmin` use `ReceiverHoldingsSumToAmount`.
-- In these four transfers, the receiver is the custodian or the new admin. Thus the receiver is an authorizer, and these checks did not change.
+- In these four transfers, the receiver is the custodian or the new admin. Thus the receiver is an authorizer, and the check can fetch its holdings.
 
 `SenderOutflowEqualsAmount` does these steps:
 
@@ -303,8 +308,8 @@ The custodian is a signatory of the manager. Thus the custodian can fetch the in
 - A registry that takes more from the custodian, for example a fee, fails the check. Thus a release cannot erode the reserve below the ledger balance.
 - A registry that takes less from the custodian also fails the check.
 - A registry that pays the change to a different party fails the ownership check.
-- Synchronous settlement does not change. `Pending` and `Failed` results abort, so the bridge cannot debit the ledger when no value moved.
-- The check does not prove that the recipient received the amount. The registry owns the instrument and controls its holdings. The old receiver check also trusted holdings that the registry made.
+- `Pending` and `Failed` results abort, so the bridge cannot debit the ledger when no value moved.
+- The check does not prove that the recipient received the amount. The registry owns the instrument and controls its holdings. A receiver check also trusts holdings that the registry makes.
 
 Residual: the check cannot detect change that existed before the transaction.
 A holding has no marker of the transaction that created it.
@@ -313,33 +318,27 @@ Then the check passes, but the custodian gave up more than the release amount, a
 Only the registry can do this, because the instrument admin must sign the change.
 The registry is the instrument admin, so it can already move each holding of its instrument.
 
-## F3: outbound transfer accepts fields that the guardians cannot deliver
+## F3: outbound transfer fields that the guardians cannot deliver
 
 Severity: Low.
-Status: fixed.
-Before the fix, a wrong client input burned or locked value, and no peer could redeem it.
+Result: held (row N3).
+If a check is missing, a wrong client input burns or locks value, and no peer can redeem it.
 
-### Cause
+### Attack
 
-`Transfer` (`choice Transfer` in `Wormhole.Ntt.Manager`) does not check these fields:
-
-- `consistencyLevel` must be a uint8. `SetPeer` and registration check this; `Transfer` does not.
-- `nonce` must be a uint32.
-- `recipientAddress` must be 32 bytes. The left pad keeps an address that is longer than 32 bytes.
-- `recipientAddress` must not be zero. The reference `transfer` rejects a zero recipient.
-
-### Reproduction
-
-Submit `Transfer` with each value below. Each transfer locks the value and publishes a message.
+Submit `Transfer` with each value below:
 
 - `consistencyLevel = 256` or `-1`
 - `nonce = 4294967296` or `-1`
 - `recipientAddress = "01" <> 32 bytes`
+- `recipientAddress` of 63 or 65 characters
 - `recipientAddress = 32 zero bytes`
 
-### Fix
+The reference `transfer` rejects a zero recipient.
 
-`Transfer` asserts these conditions before it moves value:
+### Defense
+
+`Transfer` (`choice Transfer` in `Wormhole.Ntt.Manager`) asserts these conditions before it moves value:
 
 1. `checkFitsUint8 consistencyLevel`
 2. `checkFitsUint32 nonce`
@@ -349,15 +348,13 @@ Submit `Transfer` with each value below. Each transfer locks the value and publi
 `SetPeer` and registration use the same helpers.
 A failed assertion aborts the transaction. Thus no value moves and the manager publishes no message.
 
-### Follow-up: half bytes
+### Half bytes
 
-The first fix asserted `byteLength recipientAddress == 32`.
 `byteLength` divides the character count by 2 and drops the remainder.
-Thus a 65-character address passed, and `leftPadTo 32` kept it.
-65 zero characters also passed `isZeroAddress`.
-The check asserts exactly 64 characters.
+Thus a `byteLength` check alone accepts a 65-character address, and 65 zero characters pass `isZeroAddress`.
+The well-formedness check asserts exactly 64 characters.
 
-The same follow-up applies these checks to the payload codec:
+The payload codec applies these checks:
 
 - `runGet` rejects a buffer that is not whole bytes of lowercase hex.
 - Each byte field has a constrained type. Its parser rejects a value that is not whole bytes of lowercase hex.
@@ -385,14 +382,14 @@ The source is `canton-network/splice` at tag `0.10.2`, directory `daml/splice-am
 - The change is the input total less the outputs (`AmuletRules.daml:1638`).
 - `validTransferConfig` requires a zero create fee, transfer fee, and lock holder fee (`AmuletConfig.daml:192-196`).
 - The direct path and the `TransferPreapproval_SendV2` path use the same transfer code (`ExternalPartyAmuletRules.daml:447`, `:487`).
-- Release 0.4.17 removed the holding fees from transfers, as CIP-78 specifies.
-- Release 0.5.16 stopped all fees in `AmuletConfig`, as CIP-107 specifies.
+- A transfer charges no holding fee, as CIP-78 specifies.
+- Each fee in `AmuletConfig` is zero, as CIP-107 specifies.
 
 Thus the input view total less the change is equal to the release amount for each pot age.
 
 ### Live result
 
-LocalNet ran Splice 0.10.2 with an earlier ntt build (package `8b9c3ee1`).
+The LocalNet run used Splice 0.10.2 and the `ntt` package `8b9c3ee1`.
 The open round was 21.
 The rate per round of the pot was 0.00380518 CC.
 
@@ -437,38 +434,35 @@ Thus only idle tracked holdings age.
 `ConsolidateCustody` runs at most once per 24 hours of ledger time.
 If a tracked holding expires anyway, the custodial admin runs `ReplaceCustodyHoldings`, or any donor runs `ReplaceCustodyByDonation` with at least the ledger balance.
 
-## Configuration epoch (F-12, F-9, F-6)
+## N8 to N10: configuration epoch
 
-### Cause
+### Attack
 
-`TransferAdmin` changed `admin` and kept each freshness value. A proposal named
-only parties and the manager address. The handoff VAA pinned only the factory
-epoch. After a round trip of the admin role, an old proposal or an old VAA was
-valid again. In one tenure, the admin could change a peer after the quorum
-signed the handoff.
+The admin role goes from A to gg and back to A.
+Then a relayer submits a proposal, a peer VAA or a handoff VAA from the earlier tenure.
+In one tenure, the admin changes a peer after the quorum signs the handoff.
 
-### Fix
+### Defense
 
 The manager has one `configEpoch`. Each `SetPeer`, `SetFactory`,
-`SetFactoryByVaa`, `TransferAdmin`, `SetPaused` and governance-VAA change
-increases it by 1. `ProposeAdminTransfer` sets
+`SetFactoryByVaa`, `TransferAdmin`, `SetPaused`, `SetPausedByVaa` and
+`ProposeAdminTransferByVaa` increases it by 1. `ProposeAdminTransfer` sets
 `pendingAdmin` on the manager, and each increase of `configEpoch` clears it.
-The governance actions pin `configEpoch` at the same wire position as before.
+Each governance action pins `configEpoch`. Tests: `TestConfigEpoch`.
 
 Operator rule: the quorum signs a governance VAA for the current
 `configEpoch` only. A VAA for a future epoch can become valid after an
 unrelated change.
 
-## Inbound amounts in Decimal (F-11)
+## N11: inbound amounts in Decimal
 
-### Cause
+### Attack
 
-`untrimToDecimal` rescaled the wire amount in signed 64-bit `Int` before the
-conversion to `Decimal`. A wire amount of `10^17` at 8 decimals into a
-10-decimal token needs `10^19` and overflowed. The uint64 decode also went
-through `Int`, so a wire amount of `2^63` or more aborted at decode.
+A wire amount of `10^17` at 8 decimals into a 10-decimal token rescales to
+`10^19`. This value overflows a signed 64-bit `Int`. A wire amount of `2^63`
+or more also overflows an `Int` decode.
 
-### Fix
+### Defense
 
 The decoder reads the amount as two 4-byte halves into an integer `Decimal`
 (`high * 2^32 + low`). The rescale stays in `Decimal` up to the payout. The
@@ -479,59 +473,61 @@ The decoder rejects wire decimals above 8. This check is stricter than the
 EVM reference, which accepts any uint8. Each reference manager trims to at
 most 8 decimals, so a conforming peer never sends more.
 
-## Registration with gg as the initial admin (F-8)
+## N12: registration with gg as the initial admin
 
-### Cause
+### Attack
 
-The registration VAA did not cover `nextId`, and the manager address depends
-on `nextId`. The separate handoff VAA named the manager address. A racing
-registration changed the address and broke the presigned handoff. A
-gg-adminned burn/mint deployment also had no relayer for `SetFactoryByVaa`,
-because its controller was `admin`.
+The manager address depends on `nextId`. The registration VAA does not cover
+`nextId`. A racing registration changes `nextId`, and thus the manager
+address. A separate handoff VAA that names the expected manager address then
+fails.
 
-### Fix
+### Defense
 
 The `RegisterBurnMintManager` payload has an `initialAdmin` byte. With 1,
 `RegisterManagerByVaa` creates the manager with `admin = guardianGovernance`.
-The manager address, the namespace and the fees still bind to the registering
-party. `SetFactoryByVaa` has `controller executor`. Lock/unlock
-`RegisterManager` stays `controller admin`. Tests: `TestRegisterGgAdmin`.
+No handoff VAA is necessary. The manager address, the namespace and the fees
+still bind to the registering party. `SetFactoryByVaa` has
+`controller executor`, so any relayer submits it for a gg-adminned
+deployment. Lock/unlock `RegisterManager` has `controller admin`. Tests:
+`TestRegisterGgAdmin`.
 
-## Tracked custody holdings (F-7)
+## N13: tracked custody holdings
 
-### Cause
+### Attack
 
-Holdings carry no deployment tag. The permissionless `ConsolidateCustody` and
-`Release` took caller-chosen custody holdings. A caller could spend or merge
-the pot of a sibling deployment of the same custodian and make its hint stale.
+Holdings carry no deployment tag. A caller gives the custody holdings of a
+sibling deployment of the same custodian to `Release` or
+`ConsolidateCustody`. The call spends or merges the pot of the sibling and
+makes its hint stale.
 
-### Fix
+### Defense
 
 The `LockedLedger` tracks its own custody holdings (at most 8). `Release`,
 `ConsolidateCustody` and `TransferAdmin` spend only this list.
 `ConsolidateCustody` takes no holdings and runs at most once per 24 hours.
 `TopUpCustody` lets any donor transfer its own holdings to the custodian
 inside the choice. `AdoptCustodyHoldings` is `controller admin` and refuses a
-gg-adminned deployment. A lock and a top-up merge with the tracked holdings, and
-every merge rejects sender change. At a balance of 0, the received holdings
-replace the tracked list. A tracked holding that is archived outside
-the bridge (F4) is repaired by `ReplaceCustodyHoldings` (custodial admin) or
-`ReplaceCustodyByDonation` (any donor delivers at least the balance). Each lock
-and donation checks that the sender owns its inputs. No path takes a governance VAA: a choice cannot read a
-contract id as text, so a VAA cannot name a holding. Tests:
-`TestTrackedCustody`.
+gg-adminned deployment. A lock and a top-up merge with the tracked holdings,
+and every merge rejects sender change. At a balance of 0, the received
+holdings replace the tracked list. If a contract outside the bridge archives
+a tracked holding (F4), the custodial admin runs `ReplaceCustodyHoldings`, or any
+donor runs `ReplaceCustodyByDonation` with at least the balance. Each lock
+and donation checks that the sender owns its inputs. No path takes a
+governance VAA: a choice cannot read a contract id as text, so a VAA cannot
+name a holding. Tests: `TestTrackedCustody`.
 
-## One manager for each burn/mint instrument (F-35)
+## N14: one manager for each burn/mint instrument
 
-### Cause
+### Attack
 
-Each manager namespace hashed the `managerId`. Two registration VAAs with the
-same root identity, admin and nonce bind one instrument. Each registration took
-a new `managerId`, so each one claimed a different namespace. Two managers could
-then mint the same instrument. A second guardian quorum signature is necessary,
-so this is a governance error and not an external attack.
+Two registration VAAs with the same root identity, admin and nonce bind one
+instrument. If the namespace holds the `managerId`, each registration claims a
+different namespace. Then two managers mint the same instrument. The attack
+needs a second guardian quorum signature, so it is a governance error and not
+an external attack.
 
-### Fix
+### Defense
 
 A burn/mint namespace is
 `keccak256("wormhole:ntt-burn-mint-namespace:v1" ‖ instrument.admin ‖ instrument.id)`.
@@ -542,9 +538,9 @@ second `NttGovernance` root. A lock/unlock namespace keeps the admin and
 `managerId` and has its own tag. One instrument can have many lock/unlock
 managers, and they mint nothing. Neither tag is a prefix of the other.
 
-Accepted: no choice archives an `NttManager`. If the burn/mint manager of an
-instrument stops working, nothing can replace it for that instrument. Only a
-new tag version in a later package can replace it. Tests:
+Residual risk: no choice archives an `NttManager`. If the burn/mint manager of
+an instrument stops working, nothing can replace it for that instrument. Only
+a new tag version in a later package can replace it. Tests:
 `TestBurnMintInstrumentHasOneManager`, `testNttNamespaceTagsArePrefixFree`,
 `testNttBurnMintNamespaceIsTheInstrumentNamespace`, `testNamespaceVector`,
 `testReGenesisReplacesEarlierRoots`.

@@ -17,9 +17,10 @@ Developers work on it in `wormholelabs-xyz/wormhole` under `canton/core`. This
 repo does not build it. This repo uses it as a pinned artifact, as it uses the
 Splice interfaces below.
 
-Provenance: built from wormhole branch canton/d2-gg-replay-node-template
-(PR #163), commit `6bebcf485`, version 0.15.0, SDK 3.7.3, LF target 2.3. The
-main package id is
+Provenance: version 0.15.0, SDK 3.7.3, LF target 2.3. The source is
+`canton/core` of `wormholelabs-xyz/wormhole`, branch `integration/canton`, at
+commit `f76ddae94c2046af63a5d91092f01bb2ca657539`. The DAR file is the build of
+commit `6bebcf485`, which has the same `canton/core` source. The main package id is
 `1c9e2ffadec1637c8f908688643948a71527a58c00a41964fb0ca650acfb0225`.
 The sha256 of the DAR is
 `284d42c32c40a2d01d4d627fef7cefa1d40fbf4ff4314b1e3d8d742876b6067c`.
@@ -28,7 +29,7 @@ Version 0.15.0 has no `upgrades:` baseline. It keeps each `gg` replay trie in
 the template `GuardianGovernanceReplayNode` (signatory `gg`, no `consumer`
 field): the claimed-roots tree, the core governance trie, each NTT governance
 trie and each NTT manager trie. A `ReplayNode` holds an integrator trie only.
-Version 0.15.0 has these changes for `ntt`:
+Version 0.15.0 has these properties for `ntt`:
 
 - `VerifyAndConsumeGuardianGovernanceVAA` (controller `gg`) consumes a VAA
   digest into an NTT manager trie or an NTT governance trie.
@@ -42,8 +43,8 @@ Version 0.15.0 has these changes for `ntt`:
   `GuardianGovernanceReplayNode` namespace is a core namespace or one of these
   prefixes and 64 lowercase hex digits.
 
-A contract of an earlier core version cannot run under 0.15.0, so 0.15.0
-starts from a fresh genesis. The core API that `ntt` uses also has these
+Version 0.15.0 is not upgrade-compatible with another core version. A
+deployment of 0.15.0 starts from a first genesis. The core API that `ntt` uses also has these
 properties:
 
 - Each byte value has a constrained type with a private constructor
@@ -105,16 +106,16 @@ Interface-only packages. The package-ids must match what participants on the
 Canton Network have vetted. `ntt` drives them all directly: `holding` and
 `metadata` (holdings and choice context), `transfer-instruction` (plain
 transfers), `allocation` + `allocation-instruction` (DvP/atomic settlement),
-and `burn-mint` (NTT's own internal, non-standard bridge mint/burn mechanism —
-deliberately excluded from the Token Standard family). All copies must be the same
+and `burn-mint` (NTT's own internal, non-standard bridge mint/burn mechanism; it is not part
+of the Token Standard family). All copies must be the same
 network-vetted packages: damlc dedupes transitive DALFs by package-id, and
 mixing incompatible copies risks conflicts.
 
 Provenance: `0.6.14_splice-node.tar.gz` from
 https://github.com/digital-asset/decentralized-canton-sync/releases/tag/v0.6.14
 (path `splice-node/dars/` inside the bundle). These interface DARs are
-immutable and distributed identically across releases. A sha256 comparison
-checked them byte-for-byte against the copies in cn-quickstart. Their build target is
+immutable and distributed identically across releases. Their sha256 values
+are equal to the sha256 values of the copies in cn-quickstart. Their build target is
 `--target=2.1`. Our packages target LF 2.3. A package of LF 2.3 can data-depend
 on a lower LF 2.x version.
 The wormhole repository at `0f31a2bf6` vendors the same three core interface
@@ -132,8 +133,8 @@ The pin uses the package name, not the package ID. Canton resolves a template
 by package name across upgrades, so the check accepts a `CoinFactory` of each
 vetted `token-cip0056` version. An interface choice runs the code of the
 vetted version that the submitter prefers. Thus, on each participant that
-hosts gg, the vetting of a new `token-cip0056` version is a decision about
-the gg mint authority.
+hosts gg, the vetting of a new `token-cip0056` version controls the gg mint
+authority.
 
 Developers work on it in `wormholelabs-xyz/CantonExamples` under
 `tokens/cip0056`. This repo uses it as a pinned artifact, as it uses
