@@ -587,16 +587,77 @@ func fetchGuardianAnchored[T guardianAnchored](ctx context.Context, srv *server,
 	return findGuardianAnchor(entries, guardianGovernance, label)
 }
 
-// fetchCoreContract gets the contract id of lookup from the core disclosure service, then reads
-// that contract by id on the participant. It serves the participant's copy after it checks the
-// template, the synchronizer and checkRequestedKey against the core answer.
+// fetchCoreContract tries the core disclosure sources in order and serves the first answer that
+// passes fetchCoreContractFromSource. 404 only when every source answered 404; else 503.
 //
-// SECURITY: the core service is untrusted; the participant read is the source of each served field.
+// SECURITY: each source is untrusted; the participant read is the source of each served field.
 func fetchCoreContract[T any](ctx context.Context, srv *server, lookup coreContractLookup, checkRequestedKey func(T) error) (decodedEntry[T], error) {
 	if srv.coreDisclosure == nil {
 		return decodedEntry[T]{}, newFlowError(http.StatusInternalServerError, "no core disclosure client for %s", lookup.role)
 	}
-	disclosure, err := srv.coreDisclosure.lookupCoreContract(ctx, lookup)
+	if err := checkCoreContractLookupIsWellFormed(lookup); err != nil {
+		return decodedEntry[T]{}, newFlowError(http.StatusBadRequest, "core lookup %s (%s) is malformed: %v", lookup.routePath, lookup.role, err)
+	}
+	sourceBaseURLs := srv.coreDisclosure.sourceBaseURLs
+	if len(sourceBaseURLs) < minCoreDisclosureSources || len(sourceBaseURLs) > maxCoreDisclosureSources {
+		panic(fmt.Sprintf("disclosure-service: %d core disclosure sources, expected %d to %d", len(sourceBaseURLs), minCoreDisclosureSources, maxCoreDisclosureSources))
+	}
+	totalDeadline := srv.coreDisclosure.totalDeadline
+	if totalDeadline <= 0 || totalDeadline > coreDisclosureTotalDeadline {
+		panic(fmt.Sprintf("disclosure-service: core disclosure total deadline %s, expected above 0 and at most %s", totalDeadline, coreDisclosureTotalDeadline))
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, totalDeadline)
+	defer cancel()
+
+	sourceFailures := make([]error, 0, len(sourceBaseURLs))
+	for sourceIndex, sourceBaseURL := range sourceBaseURLs {
+		sourceLabel := fmt.Sprintf("source %d of %d", sourceIndex+1, len(sourceBaseURLs))
+		if lookupCtx.Err() != nil {
+			sourceFailures = append(sourceFailures, fmt.Errorf("%s: not tried: %w", sourceLabel, errors.Join(errCoreDisclosureTimeout, lookupCtx.Err())))
+			continue
+		}
+		fetched, err := fetchCoreContractFromSource(lookupCtx, srv, sourceBaseURL, lookup, checkRequestedKey)
+		if err == nil {
+			return fetched, nil
+		}
+		sourceFailures = append(sourceFailures, fmt.Errorf("%s: %w", sourceLabel, err))
+	}
+	return decodedEntry[T]{}, coreDisclosureSourcesFailedError(lookup, sourceFailures)
+}
+
+// coreDisclosureSourcesFailedError is 404 when every source answered 404, else 503 with each source's cause.
+func coreDisclosureSourcesFailedError(lookup coreContractLookup, sourceFailures []error) error {
+	if len(sourceFailures) < minCoreDisclosureSources || len(sourceFailures) > maxCoreDisclosureSources {
+		panic(fmt.Sprintf("disclosure-service: %d core source failures, expected %d to %d", len(sourceFailures), minCoreDisclosureSources, maxCoreDisclosureSources))
+	}
+	everySourceAnsweredNotFound := true
+	failureTexts := make([]string, 0, len(sourceFailures))
+	for _, sourceFailure := range sourceFailures {
+		if sourceFailure == nil {
+			panic("disclosure-service: nil core source failure")
+		}
+		everySourceAnsweredNotFound = everySourceAnsweredNotFound && errors.Is(sourceFailure, errCoreDisclosureNotFound)
+		failureTexts = append(failureTexts, sourceFailure.Error())
+	}
+	if everySourceAnsweredNotFound {
+		return &flowError{
+			status: http.StatusNotFound,
+			msg:    fmt.Sprintf("disclosure-service: %s not found: each of %d core disclosure source(s) answered 404 on %s", lookup.role, len(sourceFailures), lookup.routePath),
+			cause:  errors.Join(sourceFailures...),
+		}
+	}
+	return &flowError{
+		status: http.StatusServiceUnavailable,
+		msg:    fmt.Sprintf("disclosure-service: core disclosure %s (%s): no source gave a verified answer: %s", lookup.routePath, lookup.role, strings.Join(failureTexts, "; ")),
+		cause:  errors.Join(append([]error{errCoreDisclosureUnavailable}, sourceFailures...)...),
+	}
+}
+
+// fetchCoreContractFromSource gets the contract id of lookup from one source, then reads that
+// contract by id on the participant. It serves the participant's copy after it checks the
+// template, the synchronizer and checkRequestedKey against the source answer.
+func fetchCoreContractFromSource[T any](ctx context.Context, srv *server, sourceBaseURL *url.URL, lookup coreContractLookup, checkRequestedKey func(T) error) (decodedEntry[T], error) {
+	disclosure, err := srv.coreDisclosure.lookupCoreContract(ctx, sourceBaseURL, lookup)
 	if err != nil {
 		return decodedEntry[T]{}, err
 	}

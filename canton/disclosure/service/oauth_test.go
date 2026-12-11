@@ -643,7 +643,7 @@ func TestRunFailsOnStartupTokenError(t *testing.T) {
 			upstream, _, _ := countingJSONAPI(t)
 			opts := &options{
 				listen:                  "127.0.0.1:0",
-				coreDisclosureURL:       testCoreDisclosureURL,
+				coreDisclosureURLs:      []string{testCoreDisclosureURL},
 				upstreamAuth:            upstreamAuthOAuth2{clientConfig: newTestOAuthConfig(t, endpoint.server.URL)},
 				jsonAPIBaseURL:          upstream.URL,
 				readerParties:           testReaderParties(),

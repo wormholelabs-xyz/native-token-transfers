@@ -1,6 +1,6 @@
 // Command disclosure-service is a production-runnable HTTP endpoint. /v1/flows/{flow} assembles
 // one flow's disclosure set from one stakeholder participant's ACS over the JSON Ledger API v2.
-// The core contract ids come from the core disclosure service (--core-disclosure-url).
+// The core contract ids come from 1 to 16 ordered core disclosure sources (--core-disclosure-url).
 // Each set comes from its choice body in canton/ntt/daml/Wormhole/Ntt/Manager.daml (see flows.go).
 //
 // Posture: the flow routes are public and serve each client. An edge proxy in front terminates
@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 )
@@ -66,9 +67,9 @@ type options struct {
 	maxUpstreamConcurrency  int
 	cacheTTL                time.Duration
 	behindEdgeProxy         bool
-	registryInstrumentsPath string // empty when the registry API is off
-	coreDisclosureURL       string
-	participantListLimit    int64 // the participant http-list-max-elements-limit
+	registryInstrumentsPath string   // empty when the registry API is off
+	coreDisclosureURLs      []string // 1 to maxCoreDisclosureSources, in the order tried
+	participantListLimit    int64    // the participant http-list-max-elements-limit
 	verbose                 bool
 }
 
@@ -97,7 +98,8 @@ func parseFlags(args []string) (*options, error) {
 	oauthAudience := fs.String("oauth-audience", "", "OAuth2 audience of the JSON Ledger API")
 	oauthScope := fs.String("oauth-scope", "", "OAuth2 scope (optional)")
 	oauthCAFile := fs.String("oauth-ca-file", "", "PEM CA bundle that verifies the OAuth2 token endpoint certificate; replaces the system roots (https only)")
-	coreDisclosureURL := fs.String("core-disclosure-url", "", "base URL of the core disclosure service (guardiand canton-disclosure-service) (required); https, or http to a loopback IP address only")
+	var coreDisclosureURLs coreDisclosureURLList
+	fs.Var(&coreDisclosureURLs, "core-disclosure-url", fmt.Sprintf("base URL of one core disclosure source (guardiand canton-disclosure-service) (required); repeat for 1 to %d sources, tried in order; https, or http to a loopback IP address only", maxCoreDisclosureSources))
 	registryInstrumentsFile := fs.String("registry-instruments-file", "", "serve the CIP-0056 registry API (v1) for the instruments that --guardian-governance-party administers; JSON object keyed by instrument id, each value {\"name\": ..., \"symbol\": ...}")
 	participantListLimit := fs.Int64("participant-list-limit", 0, fmt.Sprintf("the http-list-max-elements-limit of the participant (required), %d to %d", minParticipantListLimit, maxParticipantListLimit))
 	verbose := fs.Bool("verbose", false, "verbose logging")
@@ -120,10 +122,7 @@ func parseFlags(args []string) (*options, error) {
 	if err != nil {
 		return nil, err
 	}
-	if *coreDisclosureURL == "" {
-		return nil, fmt.Errorf("disclosure-service: --core-disclosure-url is required (base URL of the core disclosure service, e.g. https://core-disclosure.example)")
-	}
-	if err := checkCoreDisclosureURL(*coreDisclosureURL); err != nil {
+	if err := checkCoreDisclosureURLs(coreDisclosureURLs.rawSourceURLs); err != nil {
 		return nil, err
 	}
 	if !flagWasSet(fs, "participant-list-limit") {
@@ -161,7 +160,7 @@ func parseFlags(args []string) (*options, error) {
 		cacheTTL:                *cacheTTL,
 		behindEdgeProxy:         *behindEdgeProxy,
 		registryInstrumentsPath: *registryInstrumentsFile,
-		coreDisclosureURL:       *coreDisclosureURL,
+		coreDisclosureURLs:      slices.Clone(coreDisclosureURLs.rawSourceURLs),
 		participantListLimit:    *participantListLimit,
 		verbose:                 *verbose,
 	}, nil
@@ -250,11 +249,11 @@ func run(ctx context.Context, opts *options, stderr io.Writer) error {
 	if opts.cacheTTL > 0 {
 		acs = newCachingACS(acs, opts.cacheTTL)
 	}
-	//SECURITY: second boundary: check the core disclosure URL before the first request.
-	if err := checkCoreDisclosureURL(opts.coreDisclosureURL); err != nil {
+	//SECURITY: second boundary: check the core disclosure sources before the first request.
+	if err := checkCoreDisclosureURLs(opts.coreDisclosureURLs); err != nil {
 		return err
 	}
-	coreDisclosure := newCoreDisclosureClient(opts.coreDisclosureURL, newDirectHTTPClient(&tls.Config{MinVersion: tls.VersionTLS12}, coreDisclosureRequestTimeout))
+	coreDisclosure := newCoreDisclosureClient(opts.coreDisclosureURLs, newDirectHTTPClient(&tls.Config{MinVersion: tls.VersionTLS12}, coreDisclosureRequestTimeout))
 	srv := newServer(opts, acs, coreDisclosure)
 	srv.registry = registry
 	participantACS.participantListLimitReports = srv.participantListLimit
@@ -272,7 +271,9 @@ func run(ctx context.Context, opts *options, stderr io.Writer) error {
 	fmt.Fprintf(stderr, "disclosure-service: reader parties guardianGovernance=%s nttCustody=%s, %d flow template(s)\n",
 		opts.readerParties.guardianGovernance, opts.readerParties.nttCustody, len(flowTemplateByTail))
 	fmt.Fprintf(stderr, "disclosure-service: upstream auth: %s; upstream TLS: %s\n", describeUpstreamAuth(opts.upstreamAuth), describeUpstreamTLS(opts.upstreamTLS))
-	fmt.Fprintf(stderr, "disclosure-service: core disclosure service %s\n", opts.coreDisclosureURL)
+	for sourceIndex, sourceURL := range opts.coreDisclosureURLs {
+		fmt.Fprintf(stderr, "disclosure-service: core disclosure source %d of %d: %s\n", sourceIndex+1, len(opts.coreDisclosureURLs), sourceURL)
+	}
 	fmt.Fprintf(stderr, "disclosure-service: participant list limit %d (declared), scan bound %d\n", opts.participantListLimit, maxScannedContractsPerQuery)
 	if registry != nil {
 		fmt.Fprintf(stderr, "disclosure-service: CIP-0056 registry API on for admin %s, %d configured instrument(s)\n", registry.adminParty, len(registry.displayByInstrumentID))

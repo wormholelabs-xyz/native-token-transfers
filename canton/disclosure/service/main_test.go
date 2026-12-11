@@ -440,7 +440,7 @@ func TestRun_BannerHealthzAndGracefulShutdown(t *testing.T) {
 
 	opts := &options{
 		listen:                  "127.0.0.1:0",
-		coreDisclosureURL:       testCoreDisclosureURL,
+		coreDisclosureURLs:      []string{testCoreDisclosureURL},
 		upstreamAuth:            upstreamAuthNone{},
 		jsonAPIBaseURL:          upstream.URL,
 		readerParties:           testReaderParties(),
@@ -1259,7 +1259,7 @@ func TestHandleFlows_Release_WrongMode_409(t *testing.T) {
 	assert.Contains(t, rr.Body.String(), "BurnMint")
 }
 
-func TestHandleFlows_CoveringNode_ZeroMatches_502(t *testing.T) {
+func TestHandleFlows_CoveringNode_ZeroMatches_404(t *testing.T) {
 	b := newBaseFixtures(tokenConfigLockUnlock)
 	fixtures := flowFixtures{
 		tailNttManager:   jsonArray(b.managerJSON()),
@@ -1268,12 +1268,12 @@ func TestHandleFlows_CoveringNode_ZeroMatches_502(t *testing.T) {
 		tailCoinFactory:  jsonArray(b.factoryJSON()),
 	}
 	srv := newFlowTestServer(t, fixtures)
-	logged := captureServerLog(srv)
 	rr := requestFlow(t, srv, "release", "manager="+b.managerAddr+"&digest="+b.digest)
-	requireCorePublicErrorWithLoggedDetail(t, rr, logged, http.StatusBadGateway, publicMessageCoreDisclosureError, roleCoveringGuardianGovernanceReplayNode)
+	assert.Equal(t, http.StatusNotFound, rr.Code, rr.Body.String())
+	assert.Contains(t, rr.Body.String(), roleCoveringGuardianGovernanceReplayNode+" not found")
 }
 
-func TestHandleFlows_CoveringNode_TwoMatches_502(t *testing.T) {
+func TestHandleFlows_CoveringNode_TwoMatches_503(t *testing.T) {
 	b := newBaseFixtures(tokenConfigLockUnlock)
 	fixtures := flowFixtures{
 		tailNttManager: jsonArray(b.managerJSON()),
@@ -1287,7 +1287,7 @@ func TestHandleFlows_CoveringNode_TwoMatches_502(t *testing.T) {
 	}
 	srv := newFlowTestServer(t, fixtures)
 	rr := requestFlow(t, srv, "release", "manager="+b.managerAddr+"&digest="+b.digest)
-	assert.Equal(t, http.StatusBadGateway, rr.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, rr.Code)
 }
 
 // ---------------------------------------------------------------------------
@@ -1748,13 +1748,13 @@ func TestHandleFlows_Register_ClaimedRootsNode(t *testing.T) {
 				claimedRootsNodeJSON("first-tree", gg, claimedRootsNamespace, ""),
 				claimedRootsNodeJSON("second-tree", gg, claimedRootsNamespace, ""),
 			),
-			wantStatus: http.StatusBadGateway,
+			wantStatus: http.StatusServiceUnavailable,
 		},
 		{
 			name:       "no tree",
 			query:      testLockUnlockRegisterQuery(),
 			fixtures:   registerFlowFixtures(gg, testRegisterNextID),
-			wantStatus: http.StatusBadGateway,
+			wantStatus: http.StatusNotFound,
 		},
 		{
 			name:       "negative nextId",
@@ -1891,7 +1891,7 @@ func TestHandleFlows_Register_AnchorSelection(t *testing.T) {
 	}{
 		{"two NttGovernance and no gg param", twoNttGovernances, http.StatusConflict, roleNttGovernance},
 		{"core service sees two CoreState", twoCoreStates, http.StatusServiceUnavailable, publicMessageCoreDisclosureUnavailable},
-		{"NttGovernance of another gg than the core singletons", otherAnchor, http.StatusBadGateway, publicMessageCoreDisclosureError},
+		{"NttGovernance of another gg than the core singletons", otherAnchor, http.StatusServiceUnavailable, publicMessageCoreDisclosureUnavailable},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
