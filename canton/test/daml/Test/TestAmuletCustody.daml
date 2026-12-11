@@ -1,0 +1,347 @@
+-- | Lock/unlock against the Splice Amulet registry that the Splice 0.10.2
+-- LocalNet runs (splice-amulet 0.1.25, see canton/dars/README.md). The Amulet
+-- config mirrors the LocalNet AmuletRules; NTT drives the registry only
+-- through the CIP-56 'TransferFactory' of 'ExternalPartyAmuletRules'.
+module Test.TestAmuletCustody where
+
+import Daml.Script hiding (AnyContractId)
+import DA.Assert ((===))
+import DA.Foldable (forA_)
+import DA.List (sortOn)
+import DA.Set qualified as Set
+import DA.TextMap qualified as TextMap
+import DA.Time (addRelTime, days, microseconds, minutes)
+
+import Splice.Api.Token.HoldingV1 (Holding)
+import Splice.Api.Token.MetadataV1 (AnyValue (..), ChoiceContext (..), ExtraArgs (..), emptyMetadata)
+import Splice.Api.Token.TransferInstructionV1 (TransferFactory)
+import Splice.Amulet (Amulet (..))
+import Splice.Amulet.TokenApiUtils (amuletInstrumentId, externalPartyConfigStateContextKey, transferPreapprovalContextKey)
+import Splice.AmuletConfig (AmuletConfig (..), PackageConfig (..), RewardConfig (..), RewardVersion (..), TransferConfig (..), USD)
+import Splice.AmuletRules (AmuletRules (..), AmuletRules_Bootstrap_Rounds (..), AmuletRules_DevNet_Tap (..), TransferPreapproval (..))
+import Splice.DecentralizedSynchronizer (AmuletDecentralizedSynchronizerConfig (..), BaseRateTrafficLimits (..), SynchronizerFeesConfig (..))
+import Splice.ExternalPartyAmuletRules (ExternalPartyAmuletRules (..))
+import Splice.ExternalPartyConfigState (ExternalPartyConfigState (..))
+import Splice.Fees (FixedFee (..), RatePerRound (..), SteppedRate (..))
+import Splice.Issuance (IssuanceConfig (..))
+import Splice.Round (OpenMiningRound (..))
+import Splice.Schedule (Schedule (..))
+
+import Wormhole.Ntt.Manager
+import Test.TestNtt (bytes32FromTail, resolveEmitter)
+import Test.TestRedTeam
+  ( AttackCase (..), RedTeamEnv (..), checkAttacksRejected, expectAccepted, inboundCallBy, inboundTransferTo
+  , ledgerOf, managerOf, peerChainId, redTeamSetupWithPartyHintPrefix, registerManagerAttemptWithDecimals
+  , rejectionText, replayNodeFor, setTestPeer, signInboundTransfer, testPeerManagerAddress, withReads )
+
+----------------------------------------------------------------------
+-- Amulet registry as on the Splice 0.10.2 LocalNet
+----------------------------------------------------------------------
+
+-- | Values of the LocalNet AmuletRules (scan /api/scan/v0/amulet-rules).
+localNetAmuletConfig : AmuletConfig USD
+localNetAmuletConfig = AmuletConfig with
+  transferConfig = TransferConfig with
+    createFee = FixedFee 0.0
+    holdingFee = RatePerRound 0.0000190259
+    transferFee = SteppedRate with initialRate = 0.0, steps = []
+    lockHolderFee = FixedFee 0.0
+    extraFeaturedAppRewardAmount = 1.0
+    maxNumInputs = 100
+    maxNumOutputs = 100
+    maxNumLockHolders = 50
+    tokenStandardMaxTTL = None
+  issuanceCurve = Schedule with
+    initialValue = issuanceOf 40.0e9 0.05 0.15
+    futureValues =
+      [ (microseconds 15768000000000, issuanceOf 20.0e9 0.12 0.4)
+      , (microseconds 47304000000000, issuanceOf 10.0e9 0.18 0.62)
+      , (microseconds 157680000000000, issuanceOf 5.0e9 0.21 0.69)
+      , (microseconds 315360000000000, issuanceOf 2.5e9 0.2 0.75)
+      ]
+  decentralizedSynchronizer = AmuletDecentralizedSynchronizerConfig with
+    requiredSynchronizers = Set.fromList [localNetSynchronizerId]
+    activeSynchronizer = localNetSynchronizerId
+    fees = SynchronizerFeesConfig with
+      baseRateTrafficLimits = BaseRateTrafficLimits with
+        burstAmount = 400000
+        burstWindow = microseconds 1200000000
+      extraTrafficPrice = 16.67
+      readVsWriteScalingFactor = 4
+      minTopupAmount = 200000
+  tickDuration = minutes 10
+  packageConfig = PackageConfig with
+    amulet = "0.1.25"
+    amuletNameService = "0.1.26"
+    dsoGovernance = "0.1.31"
+    validatorLifecycle = "0.1.10"
+    wallet = "0.1.26"
+    walletPayments = "0.1.25"
+  transferPreapprovalFee = None
+  featuredAppActivityMarkerAmount = Some 1.0
+  optDevelopmentFundManager = None
+  externalPartyConfigStateTickDuration = None
+  rewardConfig = Some RewardConfig with
+    mintingVersion = RewardVersion_FeaturedAppMarkers
+    dryRunVersion = Some RewardVersion_TrafficBasedAppRewards
+    batchSize = 100
+    rewardCouponTimeToLive = microseconds 129600000000
+    appRewardCouponThreshold = 0.5
+    extraFeaturedAssetActivityWeight = None
+    maxExtraFeaturedAssetActivityWeightPerAsset = None
+    dsoAppActivityWeight = None
+  transferPreapprovalBaseDuration = None
+  developmentFundManagerBlacklist = None
+  minDevelopmentFundMintingDelay = None
+  amuletSwitchOverTimes = None
+  governanceLockConfig = None
+
+-- | A LocalNet issuance-curve step; caps are the same for every step.
+issuanceOf : Decimal -> Decimal -> Decimal -> IssuanceConfig
+issuanceOf amuletToIssuePerYear validatorRewardPercentage appRewardPercentage = IssuanceConfig with
+  amuletToIssuePerYear, validatorRewardPercentage, appRewardPercentage
+  validatorRewardCap = 0.2
+  featuredAppRewardCap = 100.0
+  unfeaturedAppRewardCap = 0.6
+  optValidatorFaucetCap = Some 2.85
+  optDevelopmentFundPercentage = None
+
+localNetSynchronizerId : Text
+localNetSynchronizerId = "global-domain::localnet"
+
+localNetAmuletPrice : Decimal
+localNetAmuletPrice = 0.005
+
+-- | Amulet amounts carry 10 decimals.
+amuletDecimals : Int
+amuletDecimals = 10
+
+data AmuletRegistry = AmuletRegistry with
+    dso                : Party
+    preapprovalProvider : Party  -- validator that provides each TransferPreapproval
+    transferFactoryCid : ContractId TransferFactory
+
+amuletRegistrySetup : Script AmuletRegistry
+amuletRegistrySetup = do
+  dso <- allocateParty "AmDso"
+  preapprovalProvider <- allocateParty "AmValidator"
+  rulesCid <- submit dso do
+    createCmd AmuletRules with
+      dso
+      configSchedule = Schedule with initialValue = localNetAmuletConfig, futureValues = []
+      isDevNet = True
+      contractStateSchemaVersion = None
+  externalRulesCid <- submit dso do createCmd ExternalPartyAmuletRules with dso
+  _ <- submit dso do
+    exerciseCmd rulesCid AmuletRules_Bootstrap_Rounds with
+      amuletPrice = localNetAmuletPrice
+      round0Duration = minutes 10
+      initialRound = None
+  pure AmuletRegistry with
+    dso, preapprovalProvider
+    transferFactoryCid = toInterfaceContractId externalRulesCid
+
+-- | DevNet faucet tap of @amount@ Amulet to @owner@.
+tapAmulet : AmuletRegistry -> Party -> Decimal -> Script (ContractId Holding)
+tapAmulet registry owner amount = do
+  [(rulesCid, _)] <- query @AmuletRules registry.dso
+  now <- getTime
+  rounds <- query @OpenMiningRound registry.dso
+  openRoundCid <- case reverse (sortOn (\(_, openRound) -> openRound.round.number) [ entry | entry@(_, openRound) <- rounds, openRound.opensAt <= now ]) of
+    (cid, _) :: _ -> pure cid
+    [] -> abort "no open mining round"
+  result <- submit (actAs owner <> readAs registry.dso) do
+    exerciseCmd rulesCid AmuletRules_DevNet_Tap with receiver = owner, amount, openRound = openRoundCid
+  pure (toInterfaceContractId result.amuletSum.amulet)
+
+createAmuletPreapproval : AmuletRegistry -> Party -> Script (ContractId TransferPreapproval)
+createAmuletPreapproval registry receiver = do
+  now <- getTime
+  submit (actAs receiver <> actAs registry.preapprovalProvider <> actAs registry.dso) do
+    createCmd TransferPreapproval with
+      dso = registry.dso
+      receiver
+      provider = registry.preapprovalProvider
+      validFrom = now
+      lastRenewedAt = now
+      expiresAt = now `addRelTime` days 90
+
+-- | Choice context of the Amulet transfer factory: the newest
+-- 'ExternalPartyConfigState', plus the receiver's preapproval when given.
+amuletTransferExtraArgs : AmuletRegistry -> Optional (ContractId TransferPreapproval) -> Script ExtraArgs
+amuletTransferExtraArgs registry receiverPreapprovalCid = do
+  configStates <- query @ExternalPartyConfigState registry.dso
+  configStateCid <- case reverse (sortOn (\(_, configState) -> configState.targetArchiveAfter) configStates) of
+    (cid, _) :: _ -> pure cid
+    [] -> abort "no ExternalPartyConfigState"
+  let preapprovalEntries =
+        [ (transferPreapprovalContextKey, AV_ContractId (coerceContractId cid)) | Some cid <- [receiverPreapprovalCid] ]
+  pure ExtraArgs with
+    context = ChoiceContext with
+      values = TextMap.fromList
+        ((externalPartyConfigStateContextKey, AV_ContractId (coerceContractId configStateCid)) :: preapprovalEntries)
+    meta = emptyMetadata
+
+amuletBalanceOf : AmuletRegistry -> Party -> Script Decimal
+amuletBalanceOf registry owner = do
+  amulets <- query @Amulet registry.dso
+  pure (sum [ amulet.amount.initialAmount | (_, amulet) <- amulets, amulet.owner == owner ])
+
+trackedCustodyAmountsOf : RedTeamEnv -> AmuletRegistry -> ContractId NttManager -> Script [Decimal]
+trackedCustodyAmountsOf env registry managerCid = do
+  mgr <- managerOf env managerCid
+  (_, ledger) <- ledgerOf env mgr.managerAddress
+  forA ledger.custodyHoldingCids \holdingCid -> do
+    Some holdingView <- queryInterfaceContractId @Holding registry.dso holdingCid
+    holdingView.owner === mgr.reserveCustodian
+    pure holdingView.amount
+
+----------------------------------------------------------------------
+-- NTT calls
+----------------------------------------------------------------------
+
+deployAmuletLockUnlock : RedTeamEnv -> AmuletRegistry -> Party -> Script (ContractId NttManager)
+deployAmuletLockUnlock env registry admin = do
+  registered <- registerManagerAttemptWithDecimals env admin [] (amuletInstrumentId registry.dso) LockUnlock
+    (TransferFactoryCid registry.transferFactoryCid) amuletDecimals
+  managerCid <- either (\err -> abort ("registration failed: " <> rejectionText err)) pure registered
+  setTestPeer env managerCid
+
+-- | Raw amount at 'amuletDecimals' for @amount@ Amulet.
+amuletRawAmountOf : Decimal -> Decimal
+amuletRawAmountOf amount = amount * 10000000000.0
+
+amuletLockAttempt
+  : RedTeamEnv -> AmuletRegistry -> Party -> ContractId NttManager -> Decimal -> [ContractId Holding] -> ExtraArgs
+  -> Script (Either SubmitError ())
+amuletLockAttempt env registry user managerCid amount inputHoldingCids extraArgs = do
+  mgr <- managerOf env managerCid
+  transceiverEmitterCid <- resolveEmitter env.gg mgr.transceiverEmitterId
+  (ledgerCid, _) <- ledgerOf env mgr.managerAddress
+  fmap (const ()) <$> trySubmit (withReads env [user] [mgr.admin, registry.dso]) do
+    exerciseCmd managerCid Transfer with
+      user
+      transceiverEmitterCid
+      coreStateCid = env.coreStateCid
+      ledgerCid = Some ledgerCid
+      recipientChain = peerChainId
+      recipientAddress = bytes32FromTail "ee"
+      rawAmount = amuletRawAmountOf amount
+      nonce = 0
+      consistencyLevel = 0
+      inputHoldingCids
+      feeAllocation = None
+      extraArgs
+      expectedManagerAddress = mgr.managerAddress
+      expectedRecipientManagerAddress = testPeerManagerAddress
+
+-- | @recipient@ relays a VAA releasing @wireAmount@ (8 wire decimals) to itself.
+amuletReleaseAttempt
+  : RedTeamEnv -> AmuletRegistry -> ContractId NttManager -> Party -> Int -> Int -> ExtraArgs
+  -> Script (Either SubmitError ())
+amuletReleaseAttempt env registry managerCid recipient sequence wireAmount extraArgs = do
+  mgr <- managerOf env managerCid
+  (ledgerCid, _) <- ledgerOf env mgr.managerAddress
+  vaaBytes <- signInboundTransfer env.guardianKey (inboundTransferTo mgr.managerAddress recipient sequence wireAmount)
+  replayNodeCid <- replayNodeFor env mgr (inboundCallBy env recipient recipient) vaaBytes
+  fmap (const ()) <$> trySubmit (withReads env [recipient] [mgr.admin, registry.dso]) do
+    exerciseCmd managerCid Release with
+      executor = recipient
+      coreStateCid = env.coreStateCid
+      replayNodeCid
+      vaaBytes
+      recipient
+      ledgerCid
+      extraArgs
+
+----------------------------------------------------------------------
+-- Tests
+----------------------------------------------------------------------
+
+data CustodyStep = CustodyStep with
+    label                         : Text
+    run                           : Script ()
+    expectedLedgerBalance         : Decimal
+    expectedTrackedCustodyAmounts : [Decimal]
+
+-- | Lock 1.0, lock 2.0 (merges the tracked holding and the deposit into one
+-- custodian holding of 3.0), release 0.5: every Amulet transfer settles
+-- synchronously and moves the exact amount.
+testAmuletLockMergeAndReleaseMoveExactAmounts : Script ()
+testAmuletLockMergeAndReleaseMoveExactAmounts = do
+  env <- redTeamSetupWithPartyHintPrefix "Am"
+  registry <- amuletRegistrySetup
+  admin <- allocateParty "AmAdmin"
+  alice <- allocateParty "AmAlice"
+  bob <- allocateParty "AmBob"
+  managerCid <- deployAmuletLockUnlock env registry admin
+  custodianPreapprovalCid <- createAmuletPreapproval registry admin
+  bobPreapprovalCid <- createAmuletPreapproval registry bob
+  _ <- tapAmulet registry alice 5.0
+  let lockFromAlice amount = do
+        aliceHoldings <- queryFilter @Amulet alice (\amulet -> amulet.owner == alice)
+        extraArgs <- amuletTransferExtraArgs registry (Some custodianPreapprovalCid)
+        amuletLockAttempt env registry alice managerCid amount
+          [ toInterfaceContractId cid | (cid, _) <- aliceHoldings ] extraArgs
+          >>= expectAccepted ("lock " <> show amount)
+      releaseToBob sequence wireAmount = do
+        extraArgs <- amuletTransferExtraArgs registry (Some bobPreapprovalCid)
+        amuletReleaseAttempt env registry managerCid bob sequence wireAmount extraArgs
+          >>= expectAccepted "release"
+  let steps =
+        [ CustodyStep with
+            label = "first lock"
+            run = lockFromAlice 1.0
+            expectedLedgerBalance = 1.0
+            expectedTrackedCustodyAmounts = [1.0]
+        , CustodyStep with
+            label = "second lock merges custody"
+            run = lockFromAlice 2.0
+            expectedLedgerBalance = 3.0
+            expectedTrackedCustodyAmounts = [3.0]
+        , CustodyStep with
+            label = "release"
+            run = releaseToBob 1 50000000
+            expectedLedgerBalance = 2.5
+            expectedTrackedCustodyAmounts = [2.5]
+        ]
+  mgr <- managerOf env managerCid
+  forA_ steps \step -> do
+    step.run
+    (_, ledger) <- ledgerOf env mgr.managerAddress
+    assertMsg (step.label <> ": ledger balance " <> show ledger.balance)
+      (ledger.balance == step.expectedLedgerBalance)
+    trackedAmounts <- trackedCustodyAmountsOf env registry managerCid
+    assertMsg (step.label <> ": tracked custody " <> show trackedAmounts)
+      (trackedAmounts == step.expectedTrackedCustodyAmounts)
+  amuletBalanceOf registry alice >>= (=== 2.0)
+  amuletBalanceOf registry admin >>= (=== 2.5)
+  amuletBalanceOf registry bob >>= (=== 0.5)
+
+-- | Without the receiver's 'TransferPreapproval' in the context, Amulet
+-- returns a pending two-step transfer, which NTT rejects.
+testAmuletTransferWithoutReceiverPreapprovalRejected : Script ()
+testAmuletTransferWithoutReceiverPreapprovalRejected = do
+  env <- redTeamSetupWithPartyHintPrefix "Am"
+  registry <- amuletRegistrySetup
+  admin <- allocateParty "AmAdmin"
+  alice <- allocateParty "AmAlice"
+  bob <- allocateParty "AmBob"
+  managerCid <- deployAmuletLockUnlock env registry admin
+  custodianPreapprovalCid <- createAmuletPreapproval registry admin
+  aliceHoldingCid <- tapAmulet registry alice 1.0
+  lockArgs <- amuletTransferExtraArgs registry (Some custodianPreapprovalCid)
+  amuletLockAttempt env registry alice managerCid 1.0 [aliceHoldingCid] lockArgs
+    >>= expectAccepted "lock"
+  secondAliceHoldingCid <- tapAmulet registry alice 1.0
+  argsWithoutPreapproval <- amuletTransferExtraArgs registry None
+  checkAttacksRejected
+    [ AttackCase with
+        label = "lock without the custodian's preapproval"
+        expectedRejection = "ntt: transfer did not settle synchronously"
+        attempt = amuletLockAttempt env registry alice managerCid 1.0 [secondAliceHoldingCid] argsWithoutPreapproval
+    , AttackCase with
+        label = "release without the recipient's preapproval"
+        expectedRejection = "ntt: transfer did not settle synchronously"
+        attempt = amuletReleaseAttempt env registry managerCid bob 1 50000000 argsWithoutPreapproval
+    ]

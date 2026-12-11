@@ -1,0 +1,102 @@
+diff --git a/core/base/src/constants/chains.ts b/core/base/src/constants/chains.ts
+index 96ddada9..e53f0ed7 100644
+--- a/core/base/src/constants/chains.ts
++++ b/core/base/src/constants/chains.ts
+@@ -56,6 +56,7 @@ const chainIdAndChainEntries = [
+   [   72, "Robinhood"      ],
+   [   73, "Hydration"      ],
+   [   74, "Elysium"        ],
++  [   75, "Canton"         ],
+   [ 3104, "Wormchain"      ],
+   [ 4000, "Cosmoshub"      ],
+   [ 4001, "Evmos"          ],
+diff --git a/core/base/src/constants/contracts/core.ts b/core/base/src/constants/contracts/core.ts
+index f1d39c92..ac2a87b5 100644
+--- a/core/base/src/constants/contracts/core.ts
++++ b/core/base/src/constants/contracts/core.ts
+@@ -47,6 +47,7 @@ export const coreBridgeContracts = [[
+     ["Robinhood",   "0x141fBa8AD5D61bdaB45A047cF60b5Ad9784987FB"],
+     ["Hydration",   "0x3792a6d63c31941B2805181771795D9176fA82A1"],
+     ["Elysium",     "0xC8aD24fC6063c41cB5C12a8e3851AafC3b3CF027"]
++    // ["Canton", ...]: the guardianGovernance party id, once the network is deployed
+   ]], [
+   "Testnet", [
+     ["Solana",          "3u8hJUVTA4jH1wYAyUur7FFZVQ8H635K3tSHHF4ssjQ5"],
+diff --git a/core/base/src/constants/decimals.ts b/core/base/src/constants/decimals.ts
+index 4b7401ec..9565e62b 100644
+--- a/core/base/src/constants/decimals.ts
++++ b/core/base/src/constants/decimals.ts
+@@ -15,6 +15,7 @@ const nativeDecimalEntries = [
+   ["Near",        12],
+   ["Stacks",       6],
+   ["Xrpl",         6],
++  ["Canton",      10],
+ ] as const satisfies MapLevel<Platform, number>;
+ 
+ /** Number of decimals for the native token on a given platform */
+diff --git a/core/base/src/constants/finality.ts b/core/base/src/constants/finality.ts
+index c2869a35..3e4f70a4 100644
+--- a/core/base/src/constants/finality.ts
++++ b/core/base/src/constants/finality.ts
+@@ -81,6 +81,7 @@ const finalityThresholds = [
+   ["Robinhood",  4096], // ~100ms blocks; matches other sub-second L2s (Converge, MegaETH)
+   ["Hydration",  5], // Inferred from Polkadot
+   ["Elysium",    4096], // Arbitrum Orbit (AnyTrust) settling to HyperEVM; matches other Orbit chains (Robinhood, Converge, Plume)
++  ["Canton",     0],
+   // Testnets
+   ["Sepolia", 72],
+   ["ArbitrumSepolia", 4096],
+@@ -162,6 +163,7 @@ const blockTimeMilliseconds = [
+   ["Robinhood",           100],
+   ["Hydration",        30_000],
+   ["Elysium",             200], // docs: 100-200ms blocks
++  ["Canton",            1_000],
+ ] as const satisfies MapLevel<Chain, number>;
+ 
+ /** The amount of time between block production, in milliseconds  */
+diff --git a/core/base/src/constants/nativeChainIds.ts b/core/base/src/constants/nativeChainIds.ts
+index 86f4f2ab..3fb4793b 100644
+--- a/core/base/src/constants/nativeChainIds.ts
++++ b/core/base/src/constants/nativeChainIds.ts
+@@ -65,6 +65,7 @@ const chainNetworkNativeChainIdEntries = [
+       ["Robinhood",   4663n],
+       ["Hydration",   222222n],
+       ["Elysium",     99901n],
++      // ["Canton", ...]: the global synchronizer id, once the network is deployed
+       ["Btc",         "bitcoin-mainnet"]
+     ],
+   ],
+diff --git a/core/base/src/constants/platforms.ts b/core/base/src/constants/platforms.ts
+index ba79b032..d73eb36c 100644
+--- a/core/base/src/constants/platforms.ts
++++ b/core/base/src/constants/platforms.ts
+@@ -89,6 +89,9 @@ const platformAndChainsEntries = [[
+   ]], [
+     "Xrpl", [
+       "Xrpl"
++  ]], [
++    "Canton", [
++      "Canton"
+   ]]
+ ] as const satisfies MapLevel<string, RoArray<Chain>>;
+ 
+@@ -116,6 +119,7 @@ const platformAddressFormatEntries = [
+   ["Near",      "sha256"],
+   ["Stacks",    "keccak256"],
+   ["Xrpl",      "base58"],
++  ["Canton",    "hex"],
+ ] as const;
+ 
+ export const platformToAddressFormat = constMap(platformAddressFormatEntries);
+diff --git a/core/base/src/constants/rpc.ts b/core/base/src/constants/rpc.ts
+index 2180e1a6..4b7ff6c7 100644
+--- a/core/base/src/constants/rpc.ts
++++ b/core/base/src/constants/rpc.ts
+@@ -58,6 +58,7 @@ const rpcConfig = [[
+     ["Arc",         "https://rpc.arc.network"],
+     ["Robinhood",   "https://rpc.mainnet.chain.robinhood.com"],
+     ["Hydration",   "https://hydration-rpc.n.dwellir.com"],
++    // ["Canton", ...]: no default; the rpc is the JSON Ledger API of the user's own participant
+   ]], [
+   "Testnet", [
+     ["Bsc",             "https://data-seed-prebsc-1-s3.binance.org:8545"],

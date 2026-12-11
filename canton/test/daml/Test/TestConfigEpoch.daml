@@ -1,0 +1,471 @@
+-- | One configuration epoch binds every standing authorization: the pending admin
+-- transfer and the governance VAAs. Every 'SetPeer', 'SetFactory',
+-- 'SetFactoryByVaa', 'TransferAdmin', 'SetPaused' and governance-VAA change bumps
+-- it and clears the pending admin, so an authorization from an earlier tenure or
+-- configuration stays invalid.
+module Test.TestConfigEpoch where
+
+import Daml.Script
+import DA.Assert ((===))
+
+import Splice.Api.Token.HoldingV1 (InstrumentId (..))
+import Splice.Api.Token.BurnMintV1 (BurnMintFactory)
+import Splice.Api.Token.TransferInstructionV1 (TransferFactory)
+import Token.CIP0056.CoinFactory (CoinFactory (..))
+import Wormhole.Core.Bytes
+import Wormhole.Core.Fees (emptyExtraArgs)
+import Wormhole.Ntt.Bytes (NttManagerAddress)
+import Wormhole.Ntt.Manager
+import Wormhole.Ntt.Payload
+import Test.TestNtt (bytes32FromTail, cantonChainId, resolveEmitter)
+import Test.TestRedTeam
+
+----------------------------------------------------------------------
+-- Helpers
+----------------------------------------------------------------------
+
+-- | The live manager cid of the deployment at @managerAddress@.
+managerCidAt : RedTeamEnv -> NttManagerAddress -> Script (ContractId NttManager)
+managerCidAt env managerAddress = do
+  managers <- query @NttManager env.gg
+  case [ cid | (cid, mgr) <- managers, mgr.managerAddress == managerAddress ] of
+    [cid] -> pure cid
+    found -> abort ("expected one manager, got " <> show (length found))
+
+-- | The current admin proposes @newAdmin@; returns the successor manager.
+proposeAdminTransfer : RedTeamEnv -> ContractId NttManager -> Party -> Script (ContractId NttManager)
+proposeAdminTransfer env managerCid newAdmin = do
+  mgr <- managerOf env managerCid
+  submit (withReads env [mgr.admin] []) do
+    exerciseCmd managerCid ProposeAdminTransfer with newAdmin
+
+retractAdminTransfer : RedTeamEnv -> ContractId NttManager -> Script (ContractId NttManager)
+retractAdminTransfer env managerCid = do
+  mgr <- managerOf env managerCid
+  submit (withReads env [mgr.admin] []) do
+    exerciseCmd managerCid RetractAdminTransfer
+
+-- | 'TransferAdmin' signed by the current and the new admin. Lock/unlock moves
+-- the ledger balance to the new custodian.
+handOffAdminAttempt : RedTeamEnv -> ContractId NttManager -> Party -> Script (Either SubmitError (ContractId NttManager))
+handOffAdminAttempt env managerCid newAdmin = do
+  mgr <- managerOf env managerCid
+  ledgerCid <- case mgr.tokenConfig of
+    LockUnlock -> Some . fst <$> ledgerOf env mgr.managerAddress
+    BurnMint -> pure None
+  let newCustodian = reserveCustodianFor ReserveCustodyParties with
+        guardianGovernance = env.gg, nttCustody = env.nttCustody, admin = newAdmin
+  newCustodianPreapprovalCid <- transferPreapprovalOf env newCustodian
+  fmap fst <$> trySubmit (withReads env [mgr.admin, newAdmin] []) do
+    exerciseCmd managerCid TransferAdmin with
+      newAdmin
+      ledgerCid
+      vettedFactory = mgr.factory
+      extraArgs = receiverPreapprovalArgs newCustodianPreapprovalCid
+
+handOffAdmin : RedTeamEnv -> ContractId NttManager -> Party -> Script (ContractId NttManager)
+handOffAdmin env managerCid newAdmin =
+  handOffAdminAttempt env managerCid newAdmin
+    >>= either (\err -> abort ("admin transfer failed: " <> rejectionText err)) pure
+
+acceptProposalAttempt : RedTeamEnv -> ContractId NttManager -> Party -> Script (Either SubmitError ())
+acceptProposalAttempt env managerCid newAdmin = do
+  mgr <- managerOf env managerCid
+  ledgerCid <- case mgr.tokenConfig of
+    LockUnlock -> Some . fst <$> ledgerOf env mgr.managerAddress
+    BurnMint -> pure None
+  newAdminPreapprovalCid <- transferPreapprovalOf env newAdmin
+  fmap (const ()) <$> trySubmit (withReads env [newAdmin] [mgr.admin]) do
+    exerciseCmd managerCid AcceptAdminTransfer with
+      newAdmin
+      ledgerCid
+      vettedFactory = mgr.factory
+      extraArgs = receiverPreapprovalArgs newAdminPreapprovalCid
+
+acceptAdminVaa : RedTeamEnv -> Int -> NttManager -> Script EncodedVaa
+acceptAdminVaa env sequence mgr = governanceVaa env sequence AcceptAdminToGovernance with
+  chain = cantonChainId, managerAddress = mgr.managerAddress, configEpoch = mgr.configEpoch
+
+acceptAdminByVaaAttempt : RedTeamEnv -> Party -> ContractId NttManager -> EncodedVaa -> Script (Either SubmitError ())
+acceptAdminByVaaAttempt env relayer managerCid vaaBytes = do
+  mgr <- managerOf env managerCid
+  replayNodeCid <- replayNodeFor env mgr (inboundCallBy env relayer relayer) vaaBytes
+  ledgerCid <- case mgr.tokenConfig of
+    LockUnlock -> Some . fst <$> ledgerOf env mgr.managerAddress
+    BurnMint -> pure None
+  custodyPreapprovalCid <- transferPreapprovalOf env env.nttCustody
+  fmap (const ()) <$> trySubmit (withReads env [relayer] [mgr.admin]) do
+    exerciseCmd managerCid AcceptAdminTransferByVaa with
+      executor = relayer
+      coreStateCid = env.coreStateCid
+      replayNodeCid
+      vaaBytes
+      ledgerCid
+      extraArgs = receiverPreapprovalArgs custodyPreapprovalCid
+
+-- | Hand a burn/mint deployment to gg through a relayed accept-admin VAA.
+handToGuardianGovernance : RedTeamEnv -> Party -> ContractId NttManager -> Int -> Script (ContractId NttManager)
+handToGuardianGovernance env relayer managerCid sequence = do
+  managerCid <- proposeAdminTransfer env managerCid env.gg
+  mgr <- managerOf env managerCid
+  vaaBytes <- acceptAdminVaa env sequence mgr
+  acceptAdminByVaaAttempt env relayer managerCid vaaBytes >>= expectAccepted "handoff to gg"
+  managerCidAt env mgr.managerAddress
+
+setPeerVaa : RedTeamEnv -> Int -> NttManager -> Int -> Script EncodedVaa
+setPeerVaa env sequence mgr peerChain = governanceVaa env sequence SetPeerByGovernance with
+  chain = cantonChainId
+  managerAddress = mgr.managerAddress
+  configEpoch = mgr.configEpoch
+  peerChain
+  peerManagerAddress = bytes32FromTail "e1"
+  peerTransceiverAddress = bytes32FromTail "e2"
+  peerDecimals = 8
+
+setPeerByVaaAttempt : RedTeamEnv -> Party -> ContractId NttManager -> EncodedVaa -> Script (Either SubmitError ())
+setPeerByVaaAttempt env relayer managerCid vaaBytes = do
+  mgr <- managerOf env managerCid
+  replayNodeCid <- replayNodeFor env mgr (inboundCallBy env relayer relayer) vaaBytes
+  transceiverEmitterCid <- resolveEmitter env.gg mgr.transceiverEmitterId
+  fmap (const ()) <$> trySubmit (withReads env [relayer] []) do
+    exerciseCmd managerCid SetPeerByVaa with
+      executor = relayer
+      coreStateCid = env.coreStateCid
+      replayNodeCid
+      vaaBytes
+      transceiverEmitterCid
+      consistencyLevel = 0
+      feeAllocation = None
+
+rotateVaa : RedTeamEnv -> Int -> NttManager -> Script EncodedVaa
+rotateVaa env sequence mgr = governanceVaa env sequence RotateToCanonicalFactory with
+  chain = cantonChainId, managerAddress = mgr.managerAddress, configEpoch = mgr.configEpoch
+
+setFactoryByVaaAttempt : RedTeamEnv -> ContractId NttManager -> NttFactory -> EncodedVaa -> Script (Either SubmitError ())
+setFactoryByVaaAttempt env managerCid newFactory vaaBytes = do
+  mgr <- managerOf env managerCid
+  setFactoryByVaaRelayedBy env mgr.admin managerCid newFactory vaaBytes
+
+-- | 'SetFactoryByVaa' relayed by @relayer@.
+setFactoryByVaaRelayedBy : RedTeamEnv -> Party -> ContractId NttManager -> NttFactory -> EncodedVaa -> Script (Either SubmitError ())
+setFactoryByVaaRelayedBy env relayer managerCid newFactory vaaBytes = do
+  mgr <- managerOf env managerCid
+  replayNodeCid <- replayNodeFor env mgr (inboundCallBy env relayer relayer) vaaBytes
+  fmap (const ()) <$> trySubmit (withReads env [relayer] []) do
+    exerciseCmd managerCid SetFactoryByVaa with
+      executor = relayer
+      newFactory
+      coreStateCid = env.coreStateCid
+      replayNodeCid
+      vaaBytes
+      extraArgs = emptyExtraArgs
+
+canonicalCoinFactory : RedTeamEnv -> Script NttFactory
+canonicalCoinFactory env = do
+  coinFactoryCid <- submit env.gg do createCmd CoinFactory with admin = env.gg
+  pure (BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory coinFactoryCid))
+
+----------------------------------------------------------------------
+-- A pending admin transfer belongs to one epoch
+----------------------------------------------------------------------
+
+-- | A proposes B; the role goes A to C to A; B's pending transfer is gone. A
+-- fresh proposal of the current tenure succeeds.
+testStaleProposalRejectedAfterAdminRoundTrip : Script ()
+testStaleProposalRejectedAfterAdminRoundTrip = do
+  env <- redTeamSetup
+  adminA <- allocateParty "EpochAdminA"
+  adminB <- allocateParty "EpochAdminB"
+  adminC <- allocateParty "EpochAdminC"
+  managerCid <- deployBurnMint env adminA
+  managerAddress <- (.managerAddress) <$> managerOf env managerCid
+  managerCid <- proposeAdminTransfer env managerCid adminB
+  managerCid <- handOffAdmin env managerCid adminC
+  managerCid <- handOffAdmin env managerCid adminA
+  (.pendingAdmin) <$> managerOf env managerCid >>= (=== None)
+  checkAttacksRejected
+    [ AttackCase "B accepts A's transfer from the earlier tenure" "no pending admin transfer to the accepting party" $
+        acceptProposalAttempt env managerCid adminB ]
+  managerCid <- proposeAdminTransfer env managerCid adminB
+  acceptProposalAttempt env managerCid adminB >>= expectAccepted "fresh proposal"
+  handedOver <- managerCidAt env managerAddress >>= managerOf env
+  handedOver.admin === adminB
+
+-- | Only the admin proposes; the proposal records the pending admin and keeps the epoch.
+testOnlyTheAdminProposesAnAdminTransfer : Script ()
+testOnlyTheAdminProposesAnAdminTransfer = do
+  env <- redTeamSetup
+  adminA <- allocateParty "EpochCreateAdminA"
+  adminB <- allocateParty "EpochCreateAdminB"
+  managerCid <- deployBurnMint env adminA
+  mgr <- managerOf env managerCid
+  checkAttacksRejected
+    [ AttackCase "a stranger proposes on the manager" "requires authorizers" $
+        fmap (const ()) <$> trySubmit (withReads env [adminB] []) do
+          exerciseCmd managerCid ProposeAdminTransfer with newAdmin = adminB
+    , AttackCase "gg proposes on a party-adminned manager" "requires authorizers" $
+        fmap (const ()) <$> trySubmit (withReads env [env.gg] []) do
+          exerciseCmd managerCid ProposeAdminTransfer with newAdmin = env.gg
+    ]
+  managerCid <- proposeAdminTransfer env managerCid adminB
+  proposed <- managerOf env managerCid
+  proposed.pendingAdmin === Some adminB
+  proposed.configEpoch === mgr.configEpoch
+
+----------------------------------------------------------------------
+-- A peer VAA pins the epoch
+----------------------------------------------------------------------
+
+-- | gg holds the role; the quorum signs a peer VAA; the role goes gg to X to gg.
+-- The old VAA stays dead.
+testStalePeerVaaRejectedAfterAdminRoundTrip : Script ()
+testStalePeerVaaRejectedAfterAdminRoundTrip = do
+  env <- redTeamSetup
+  adminA <- allocateParty "EpochPeerAdminA"
+  adminX <- allocateParty "EpochPeerAdminX"
+  relayer <- allocateParty "EpochPeerRelayer"
+  managerCid <- deployBurnMint env adminA
+  managerCid <- handToGuardianGovernance env relayer managerCid 1
+  ggManager <- managerOf env managerCid
+  staleVaa <- setPeerVaa env 2 ggManager 9
+  managerCid <- handOffAdmin env managerCid adminX
+  managerCid <- handOffAdmin env managerCid env.gg
+  checkAttacksRejected
+    [ AttackCase "peer VAA from before a gg-X-gg round trip" "wrong config epoch" $
+        setPeerByVaaAttempt env relayer managerCid staleVaa ]
+  current <- managerOf env managerCid
+  freshVaa <- setPeerVaa env 3 current 9
+  setPeerByVaaAttempt env relayer managerCid freshVaa >>= expectAccepted "fresh peer VAA"
+
+----------------------------------------------------------------------
+-- A handoff VAA pins the epoch
+----------------------------------------------------------------------
+
+-- | The quorum signs A's handoff; A hands the role to D, who proposes to gg.
+-- Relaying A's VAA with D's proposal fails.
+testHandoffVaaRejectedAcrossTenures : Script ()
+testHandoffVaaRejectedAcrossTenures = do
+  env <- redTeamSetup
+  adminA <- allocateParty "EpochHandoffAdminA"
+  adminD <- allocateParty "EpochHandoffAdminD"
+  relayer <- allocateParty "EpochHandoffRelayer"
+  managerCid <- deployBurnMint env adminA
+  managerCid <- proposeAdminTransfer env managerCid env.gg
+  vettedVaa <- managerOf env managerCid >>= acceptAdminVaa env 1
+  managerCid <- handOffAdmin env managerCid adminD
+  managerCid <- proposeAdminTransfer env managerCid env.gg
+  checkAttacksRejected
+    [ AttackCase "A's handoff VAA relayed with D's proposal" "wrong config epoch" $
+        acceptAdminByVaaAttempt env relayer managerCid vettedVaa ]
+
+-- | The quorum signs A's handoff; in the same tenure A retracts, edits a peer
+-- and proposes again. Relaying the VAA fails on the epoch.
+testHandoffVaaRejectedAfterPeerChangeInTenure : Script ()
+testHandoffVaaRejectedAfterPeerChangeInTenure = do
+  env <- redTeamSetup
+  adminA <- allocateParty "EpochTenureAdminA"
+  relayer <- allocateParty "EpochTenureRelayer"
+  managerCid <- deployBurnMint env adminA
+  managerCid <- proposeAdminTransfer env managerCid env.gg
+  vettedVaa <- managerOf env managerCid >>= acceptAdminVaa env 1
+  managerCid <- retractAdminTransfer env managerCid
+  managerCid <- setTestPeer env managerCid
+  managerCid <- proposeAdminTransfer env managerCid env.gg
+  checkAttacksRejected
+    [ AttackCase "vetted VAA relayed after a peer change" "wrong config epoch" $
+        acceptAdminByVaaAttempt env relayer managerCid vettedVaa ]
+
+-- | A to D to A: neither the old pending transfer nor the old VAA comes back,
+-- alone or together.
+testOldProposalAndHandoffRejectedAfterRoundTrip : Script ()
+testOldProposalAndHandoffRejectedAfterRoundTrip = do
+  env <- redTeamSetup
+  adminA <- allocateParty "EpochBothAdminA"
+  adminD <- allocateParty "EpochBothAdminD"
+  relayer <- allocateParty "EpochBothRelayer"
+  managerCid <- deployBurnMint env adminA
+  managerCid <- proposeAdminTransfer env managerCid env.gg
+  oldVaa <- managerOf env managerCid >>= acceptAdminVaa env 1
+  managerCid <- handOffAdmin env managerCid adminD
+  managerCid <- handOffAdmin env managerCid adminA
+  checkAttacksRejected
+    [ AttackCase "old VAA with no pending transfer" "the pending admin transfer is not to guardianGovernance" $
+        acceptAdminByVaaAttempt env relayer managerCid oldVaa
+    , AttackCase "old transfer accepted directly by gg" "no pending admin transfer to the accepting party" $
+        acceptProposalAttempt env managerCid env.gg
+    ]
+  managerCid <- proposeAdminTransfer env managerCid env.gg
+  checkAttacksRejected
+    [ AttackCase "fresh proposal and old VAA" "wrong config epoch" $
+        acceptAdminByVaaAttempt env relayer managerCid oldVaa ]
+
+-- | A rotate VAA signed before an admin transfer fails after it.
+testRotateVaaRejectedAfterAdminTransfer : Script ()
+testRotateVaaRejectedAfterAdminTransfer = do
+  env <- redTeamSetup
+  adminA <- allocateParty "EpochRotateAdminA"
+  adminC <- allocateParty "EpochRotateAdminC"
+  managerCid <- deployBurnMint env adminA
+  vettedVaa <- managerOf env managerCid >>= rotateVaa env 1
+  newFactory <- canonicalCoinFactory env
+  managerCid <- handOffAdmin env managerCid adminC
+  checkAttacksRejected
+    [ AttackCase "rotate VAA from the previous tenure" "wrong config epoch" $
+        setFactoryByVaaAttempt env managerCid newFactory vettedVaa ]
+
+----------------------------------------------------------------------
+-- Lock/unlock round trip
+----------------------------------------------------------------------
+
+-- | The reserve follows the admin A to C to A, and each old authorization fails.
+testLockUnlockRoundTripMovesReserveAndStalesAuthorizations : Script ()
+testLockUnlockRoundTripMovesReserveAndStalesAuthorizations = do
+  env <- redTeamSetup
+  adminA <- allocateParty "EpochLockAdminA"
+  adminB <- allocateParty "EpochLockAdminB"
+  adminC <- allocateParty "EpochLockAdminC"
+  alice <- allocateParty "EpochLockAlice"
+  relayer <- allocateParty "EpochLockRelayer"
+  managerCid <- deployLockUnlock env adminA
+  lockFrom env alice managerCid 100000000
+  coinBalance env.issuer adminA (issuerInstrument env) >>= (=== 1.0)
+  managerCid <- proposeAdminTransfer env managerCid adminB
+  handoffVaa <- managerOf env managerCid >>= acceptAdminVaa env 1
+
+  managerCid <- handOffAdmin env managerCid adminC
+  coinBalance env.issuer adminA (issuerInstrument env) >>= (=== 0.0)
+  coinBalance env.issuer adminC (issuerInstrument env) >>= (=== 1.0)
+  managerCid <- handOffAdmin env managerCid adminA
+  coinBalance env.issuer adminC (issuerInstrument env) >>= (=== 0.0)
+  coinBalance env.issuer adminA (issuerInstrument env) >>= (=== 1.0)
+
+  checkAttacksRejected
+    [ AttackCase "B accepts the pre-round-trip transfer" "no pending admin transfer to the accepting party" $
+        acceptProposalAttempt env managerCid adminB ]
+  managerCid <- proposeAdminTransfer env managerCid env.gg
+  checkAttacksRejected
+    [ AttackCase "relayer completes the pre-round-trip handoff" "wrong config epoch" $
+        acceptAdminByVaaAttempt env relayer managerCid handoffVaa ]
+  mgr <- managerOf env managerCid
+  (_, ledger) <- ledgerOf env mgr.managerAddress
+  ledger.balance === 1.0
+  mgr.admin === adminA
+
+----------------------------------------------------------------------
+-- Positive: each change bumps the epoch by exactly 1
+----------------------------------------------------------------------
+
+-- | @change@ raises @configEpoch@ of a fresh deployment by exactly 1.
+checkChangeBumpsEpochByOne
+  : Text -> (RedTeamEnv -> Party -> Script (ContractId NttManager))
+  -> (RedTeamEnv -> Party -> ContractId NttManager -> Script ())
+  -> Script ()
+checkChangeBumpsEpochByOne label deployAs change = do
+  env <- redTeamSetup
+  admin <- allocateParty "EpochBumpAdmin"
+  managerCid <- deployAs env admin
+  before <- managerOf env managerCid
+  change env admin managerCid
+  after <- managerCidAt env before.managerAddress >>= managerOf env
+  assertMsg (label <> " did not raise configEpoch by exactly 1")
+    (after.configEpoch == before.configEpoch + 1)
+
+testSetPeerBumpsEpochByOne : Script ()
+testSetPeerBumpsEpochByOne =
+  checkChangeBumpsEpochByOne "SetPeer" deployLockUnlock \env _ managerCid ->
+    () <$ setTestPeer env managerCid
+
+testSetFactoryBumpsEpochByOne : Script ()
+testSetFactoryBumpsEpochByOne =
+  checkChangeBumpsEpochByOne "SetFactory" deployLockUnlock \env admin managerCid -> do
+    otherFactoryCid <- submit env.issuer do createCmd CoinFactory with admin = env.issuer
+    () <$ submit (withReads env [admin] []) do
+      exerciseCmd managerCid SetFactory with
+        newFactory = TransferFactoryCid (toInterfaceContractId @TransferFactory otherFactoryCid)
+
+testSetFactoryByVaaBumpsEpochByOne : Script ()
+testSetFactoryByVaaBumpsEpochByOne =
+  checkChangeBumpsEpochByOne "SetFactoryByVaa" deployBurnMint \env _ managerCid -> do
+    newFactory <- canonicalCoinFactory env
+    vaaBytes <- managerOf env managerCid >>= rotateVaa env 1
+    setFactoryByVaaAttempt env managerCid newFactory vaaBytes >>= expectAccepted "SetFactoryByVaa"
+
+testTransferAdminBumpsEpochByOne : Script ()
+testTransferAdminBumpsEpochByOne =
+  checkChangeBumpsEpochByOne "TransferAdmin" deployLockUnlock \env _ managerCid -> do
+    successor <- allocateParty "EpochBumpSuccessor"
+    () <$ handOffAdmin env managerCid successor
+
+testSetPausedBumpsEpochByOne : Script ()
+testSetPausedBumpsEpochByOne =
+  checkChangeBumpsEpochByOne "SetPaused" deployLockUnlock \env admin managerCid ->
+    () <$ submit (withReads env [admin] []) do
+      exerciseCmd managerCid SetPaused with newPaused = True
+
+-- | An epoch bump clears the pending admin transfer.
+testEpochBumpClearsThePendingAdmin : Script ()
+testEpochBumpClearsThePendingAdmin = do
+  env <- redTeamSetup
+  admin <- allocateParty "EpochClearAdmin"
+  successor <- allocateParty "EpochClearSuccessor"
+  managerCid <- deployLockUnlock env admin
+  managerCid <- proposeAdminTransfer env managerCid successor
+  managerCid <- setTestPeer env managerCid
+  (.pendingAdmin) <$> managerOf env managerCid >>= (=== None)
+  checkAttacksRejected
+    [ AttackCase "successor accepts after a peer change" "no pending admin transfer to the accepting party" $
+        acceptProposalAttempt env managerCid successor ]
+
+-- | Registration starts at 0; 'ProposeAdminTransfer' and 'RetractAdminTransfer'
+-- leave the epoch alone.
+testRegistrationStartsAtEpochZero : Script ()
+testRegistrationStartsAtEpochZero = do
+  env <- redTeamSetup
+  admin <- allocateParty "EpochZeroAdmin"
+  successor <- allocateParty "EpochZeroSuccessor"
+  managerCid <- registerManagerAs env admin [] (issuerInstrument env) LockUnlock
+    (TransferFactoryCid (toInterfaceContractId @TransferFactory env.issuerFactoryCid))
+  before <- managerOf env managerCid
+  before.configEpoch === 0
+  managerCid <- proposeAdminTransfer env managerCid successor
+  proposed <- managerOf env managerCid
+  proposed.configEpoch === 0
+  managerCid <- retractAdminTransfer env managerCid
+  retracted <- managerOf env managerCid
+  retracted.configEpoch === 0
+
+----------------------------------------------------------------------
+-- Permissionless deployment
+----------------------------------------------------------------------
+
+-- | A stranger registers a lock/unlock deployment on its own registry, edits a
+-- peer, rotates the factory and hands the role over. Only the stranger and its
+-- successor submit.
+testStrangerDeploymentChangesConfigWithoutGuardianGovernance : Script ()
+testStrangerDeploymentChangesConfigWithoutGuardianGovernance = do
+  env <- redTeamSetup
+  stranger <- allocateParty "EpochStranger"
+  successor <- allocateParty "EpochStrangerSuccessor"
+  strangerFactoryCid <- submit stranger do createCmd CoinFactory with admin = stranger
+  let strangerInstrument = InstrumentId with admin = stranger, id = "STRANGER"
+  managerCid <- registerManagerAs env stranger [] strangerInstrument LockUnlock
+    (TransferFactoryCid (toInterfaceContractId @TransferFactory strangerFactoryCid))
+  managerCid <- setTestPeer env managerCid
+  rotatedFactoryCid <- submit stranger do createCmd CoinFactory with admin = stranger
+  managerCid <- submit (withReads env [stranger] []) do
+    exerciseCmd managerCid SetFactory with
+      newFactory = TransferFactoryCid (toInterfaceContractId @TransferFactory rotatedFactoryCid)
+  managerCid <- proposeAdminTransfer env managerCid successor
+  mgr <- managerOf env managerCid
+  mgr.configEpoch === 2
+  (ledgerCid, _) <- ledgerOf env mgr.managerAddress
+  _ <- submit (withReads env [successor] [stranger]) do
+    exerciseCmd managerCid AcceptAdminTransfer with
+      newAdmin = successor
+      ledgerCid = Some ledgerCid
+      vettedFactory = mgr.factory
+      extraArgs = emptyExtraArgs
+  handedOver <- managerCidAt env mgr.managerAddress >>= managerOf env
+  handedOver.admin === successor
+  handedOver.configEpoch === 3
+  handedOver.reserveCustodian === successor

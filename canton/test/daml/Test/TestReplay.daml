@@ -1,0 +1,72 @@
+-- | Replay-trie helpers ('Wormhole.Core.Replay'). 'coveringNode' simulates the disclosure
+-- service: the unique active node whose prefix covers a digest, asserting the partition invariant.
+module Test.TestReplay where
+
+import Daml.Script
+import DA.Optional (fromSome)
+import DA.Text qualified as T
+import Wormhole.Core.Bytes
+import Wormhole.Core.Replay
+
+-- | Right-pad a hex fragment with zeros to a full 64-nibble digest.
+pad64 : Text -> VaaDigest
+pad64 hexFragment = parseHexTextOrAbort (hexFragment <> mconcat (replicate (64 - T.length hexFragment) "0"))
+
+nibblePrefix : Text -> DigestNibblePrefix
+nibblePrefix = parseHexTextOrAbort
+
+nibbleSuffix : Text -> DigestNibbleSuffix
+nibbleSuffix = parseHexTextOrAbort
+
+rootPrefix : DigestNibblePrefix
+rootPrefix = nibblePrefix ""
+
+-- | The suffix of @digest@ under a node at @prefixNibbles@ depth.
+digestSuffixAtDepth : Int -> VaaDigest -> DigestNibbleSuffix
+digestSuffixAtDepth prefixNibbles digest = nibbleSuffix (T.drop prefixNibbles (hexTextOf digest))
+
+-- | The unique active node of @consumer@'s @namespace@ trie covering @digest@. Matches the full
+-- (consumer, namespace) scope because guardianGovernance co-signs every trie. Aborts unless exactly
+-- one node covers: partition check, and how a forked trie (parallel roots) is detected.
+coveringNode : Party -> Text -> VaaDigest -> Script (ContractId ReplayNode, ReplayNode)
+coveringNode consumer namespace digest = do
+  nodes <- query @ReplayNode consumer
+  let digestHex = hexTextOf digest
+  case filter (\(_, n) -> n.consumer == consumer && n.namespace == namespace && hexTextOf n.prefix `T.isPrefixOf` digestHex) nodes of
+    [one] -> pure one
+    covering -> abort ("partition invariant violated: " <> show (length covering) <> " covering nodes")
+
+-- | The unique active node of @guardianGovernance@'s @namespace@ trie covering @digest@: a claimed-roots,
+-- governance or NTT manager trie. Aborts unless exactly one node covers.
+guardianGovernanceTrieNodeCovering
+  : Party -> Text -> VaaDigest -> Script (ContractId GuardianGovernanceReplayNode, GuardianGovernanceReplayNode)
+guardianGovernanceTrieNodeCovering guardianGovernance namespace digest = do
+  nodes <- query @GuardianGovernanceReplayNode guardianGovernance
+  let digestHex = hexTextOf digest
+  case filter (\(_, n) -> n.guardianGovernance == guardianGovernance && n.namespace == namespace && hexTextOf n.prefix `T.isPrefixOf` digestHex) nodes of
+    [one] -> pure one
+    covering -> abort ("partition invariant violated: " <> show (length covering) <> " covering " <> namespace <> " nodes")
+
+-- | 'guardianGovernanceTrieNodeCovering' plus the disclosure a non-stakeholder submitter attaches; @reader@ sees the node.
+guardianGovernanceTrieNodeDisclosure
+  : Party -> Party -> Text -> VaaDigest -> Script (ContractId GuardianGovernanceReplayNode, Disclosure)
+guardianGovernanceTrieNodeDisclosure reader guardianGovernance namespace digest = do
+  (coveringNodeCid, _) <- guardianGovernanceTrieNodeCovering guardianGovernance namespace digest
+  disc <- fromSome <$> queryDisclosure reader coveringNodeCid
+  pure (coveringNodeCid, disc)
+
+-- | @digestCount@ distinct digests under @prefixHex@. The nibble after the prefix cycles through 0..f.
+spreadDigestsUnder : Text -> Int -> [VaaDigest]
+spreadDigestsUnder prefixHex digestCount =
+  [ pad64 (prefixHex <> T.substring (position % 16) 1 "0123456789abcdef" <> hexTextOf (intToBytesN (position / 16) 2))
+  | position <- [0 .. digestCount - 1] ]
+
+-- | Consume @digest@ into @consumer@'s @namespace@ trie via 'coveringNode'. Test-only shortcut: the
+-- script supplies the node's guardianGovernance authority, as 'VerifyAndConsumeVAA' and 'ClaimReplayRoot' do.
+-- Positive control of canton/ci/check_dars_never_exercise_consume_digest_test.sh: keep it.
+consume : Party -> Text -> VaaDigest -> Script (ContractId ReplayNode)
+consume consumer namespace digest = do
+  (coveringNodeCid, coveringNodeValue) <- coveringNode consumer namespace digest
+  submit (actAs consumer <> actAs coveringNodeValue.guardianGovernance) do
+    exerciseCmd coveringNodeCid ConsumeDigest with digest
+

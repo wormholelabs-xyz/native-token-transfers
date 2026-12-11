@@ -1,0 +1,252 @@
+-- | A VAA-registered burn/mint deployment can start gg-adminned
+-- ('GuardianGovernanceIsInitialAdmin'): the one registration VAA hands the role
+-- to gg, whatever @nextId@ is at relay. 'SetFactoryByVaa' takes any relayer, so
+-- a gg-adminned deployment can rotate its factory.
+module Test.TestRegisterGgAdmin where
+
+import Daml.Script
+import DA.Assert ((===))
+import DA.Text qualified as T
+
+import Splice.Api.Token.HoldingV1 (InstrumentId (..))
+import Splice.Api.Token.BurnMintV1 (BurnMintFactory)
+import Splice.Api.Token.TransferInstructionV1 (TransferFactory)
+import Token.CIP0056.CoinFactory (CoinFactory (..))
+import Wormhole.Core.Bytes
+import Wormhole.Core.Fees (emptyExtraArgs)
+import Wormhole.Core.Setup (defaultGovernanceContract, solanaGovernanceChainId)
+import Wormhole.Core.VAA (parseVAA)
+import Wormhole.Ntt.Get (runGet)
+import Wormhole.Ntt.Governance
+import Wormhole.Ntt.Manager
+import Wormhole.Ntt.Payload
+import Test.TestCore (registrationFeeAllocationsOf)
+import Test.TestNtt
+  ( MockBurnMintFactory (..), burnMintInstrumentOf, cantonChainId, claimedRootsNodeForRegistration, coreRegistries
+  , nttGovernanceNodeCovering, testNttGovernanceRootIdentity )
+import Test.TestRedTeam
+
+registerVaa : RedTeamEnv -> Int -> Party -> RegistrationInitialAdmin -> Script EncodedVaa
+registerVaa env sequence admin initialAdmin = governanceVaa env sequence RegisterBurnMintManager with
+  chain = cantonChainId
+  registrationBinding = nttRegistrationBindingFor testNttGovernanceRootIdentity env.gg admin 0
+  tokenDecimals = 8
+  initialAdmin
+
+-- | 'RegisterManagerByVaa' relayed by the registering @admin@ with nonce 0.
+registerByVaaAttempt : RedTeamEnv -> Party -> EncodedVaa -> Script (Either SubmitError (ContractId NttManager))
+registerByVaaAttempt env admin vaaBytes = do
+  [(govCid, _)] <- query @NttGovernance env.gg
+  (emitterRegistryCid, _, replayRootRegistryCid, _) <- coreRegistries env.gg
+  (claimedRootsNodeCid, _) <- claimedRootsNodeForRegistration env.gg govCid BurnMint (burnMintInstrumentOf env.gg admin 0) admin
+  (governanceReplayNodeCid, _) <- nttGovernanceNodeCovering env.gg testNttGovernanceRootIdentity (parseVAA vaaBytes).hash
+  coinFactoryCid <- submit env.gg do createCmd CoinFactory with admin = env.gg
+  registrationFees <- registrationFeeAllocationsOf env.gg env.coreStateCid admin
+  fmap (\(_, managerCid, _, _, _) -> managerCid) <$> trySubmit (withReads env [admin] []) do
+    exerciseCmd govCid RegisterManagerByVaa with
+      admin
+      emitterRegistryCid
+      replayRootRegistryCid
+      claimedRootsNodeCid
+      instrumentNonce = 0
+      factory = BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory coinFactoryCid)
+      coreStateCid = env.coreStateCid
+      consistencyLevel = 0
+      emitterFeeAllocation = registrationFees.emitterFeeAllocation
+      claimFeeAllocation = registrationFees.claimFeeAllocation
+      feeAllocation = None
+      vaaBytes
+      governanceReplayNodeCid
+      extraArgs = emptyExtraArgs
+
+registerByVaa : RedTeamEnv -> Party -> EncodedVaa -> Script (ContractId NttManager)
+registerByVaa env admin vaaBytes =
+  registerByVaaAttempt env admin vaaBytes
+    >>= either (\err -> abort ("registration failed: " <> rejectionText err)) pure
+
+rotateVaaFor : RedTeamEnv -> Int -> NttManager -> Int -> Script EncodedVaa
+rotateVaaFor env sequence mgr configEpoch = governanceVaa env sequence RotateToCanonicalFactory with
+  chain = cantonChainId, managerAddress = mgr.managerAddress, configEpoch
+
+setFactoryByVaaAsAttempt
+  : RedTeamEnv -> Party -> ContractId NttManager -> NttFactory -> EncodedVaa
+  -> Script (Either SubmitError (ContractId NttManager))
+setFactoryByVaaAsAttempt env executor managerCid newFactory vaaBytes = do
+  mgr <- managerOf env managerCid
+  replayNodeCid <- replayNodeFor env mgr (inboundCallBy env executor executor) vaaBytes
+  trySubmit (withReads env [executor] []) do
+    exerciseCmd managerCid SetFactoryByVaa with
+      executor
+      newFactory
+      coreStateCid = env.coreStateCid
+      replayNodeCid
+      vaaBytes
+      extraArgs = emptyExtraArgs
+
+----------------------------------------------------------------------
+-- initialAdmin
+----------------------------------------------------------------------
+
+-- | initialAdmin 1: gg holds the role from creation; the address, namespace and
+-- instrument still bind to the registering admin.
+testRegisterByVaaWithGuardianGovernanceAsInitialAdmin : Script ()
+testRegisterByVaaWithGuardianGovernanceAsInitialAdmin = do
+  env <- redTeamSetup
+  registrant <- allocateParty "GgAdminRegistrant"
+  [(_, root)] <- query @NttGovernance env.gg
+  vaaBytes <- registerVaa env 1 registrant GuardianGovernanceIsInitialAdmin
+  managerCid <- registerByVaa env registrant vaaBytes
+  mgr <- managerOf env managerCid
+  mgr.admin === env.gg
+  mgr.reserveCustodian === env.nttCustody
+  mgr.managerAddress === nttManagerAddressFor env.gg registrant root.nextId
+  mgr.instrumentId === burnMintInstrumentOf env.gg registrant 0
+  mgr.namespace === nttBurnMintNamespaceFor mgr.instrumentId
+  mgr.configEpoch === 0
+
+-- | initialAdmin 0 keeps the registering admin.
+testRegisterByVaaWithRegisteringAdminAsInitialAdmin : Script ()
+testRegisterByVaaWithRegisteringAdminAsInitialAdmin = do
+  env <- redTeamSetup
+  registrant <- allocateParty "SelfAdminRegistrant"
+  vaaBytes <- registerVaa env 1 registrant RegisteringAdminIsInitialAdmin
+  managerCid <- registerByVaa env registrant vaaBytes
+  mgr <- managerOf env managerCid
+  mgr.admin === registrant
+  mgr.reserveCustodian === registrant
+
+-- | The quorum signs; a stranger registers in between and moves @nextId@; the
+-- gg-adminned registration still succeeds, at the address of the new @nextId@.
+testRegisterByVaaSurvivesARacingRegistration : Script ()
+testRegisterByVaaSurvivesARacingRegistration = do
+  env <- redTeamSetup
+  registrant <- allocateParty "RaceRegistrant"
+  racer <- allocateParty "RaceStranger"
+  vaaBytes <- registerVaa env 1 registrant GuardianGovernanceIsInitialAdmin
+  [(_, rootAtSigning)] <- query @NttGovernance env.gg
+  _ <- deployLockUnlock env racer
+  [(_, rootAtRelay)] <- query @NttGovernance env.gg
+  rootAtRelay.nextId === rootAtSigning.nextId + 1
+  managerCid <- registerByVaa env registrant vaaBytes
+  mgr <- managerOf env managerCid
+  mgr.admin === env.gg
+  mgr.managerAddress === nttManagerAddressFor env.gg registrant rootAtRelay.nextId
+
+-- | An initialAdmin byte other than 0 or 1 aborts the parse.
+testRegisterPayloadRejectsUnknownInitialAdmin : Script ()
+testRegisterPayloadRejectsUnknownInitialAdmin = do
+  let validPayload = hexBytesOf (encodeNttGovernance RegisterBurnMintManager with
+        chain = cantonChainId
+        registrationBinding = parseHexTextOrAbort (T.implode (replicate 64 "a"))
+        tokenDecimals = 8
+        initialAdmin = RegisteringAdminIsInitialAdmin)
+      withInitialAdminByte byte = sliceBytes 0 (byteLength validPayload - 1) validPayload <> intToHexByte byte
+  case runGet getNttGovernance (withInitialAdminByte 1) of
+    Right (RegisterBurnMintManager {initialAdmin}) -> initialAdmin === GuardianGovernanceIsInitialAdmin
+    other -> abort ("initialAdmin 1 did not parse: " <> show other)
+  case runGet getNttGovernance (withInitialAdminByte 2) of
+    Left err -> assertMsg err ("unsupported initial admin 2" `T.isInfixOf` err)
+    Right parsed -> abort ("initialAdmin 2 parsed: " <> show parsed)
+  case runGet getNttGovernance (withInitialAdminByte 255) of
+    Left err -> assertMsg err ("unsupported initial admin 255" `T.isInfixOf` err)
+    Right parsed -> abort ("initialAdmin 255 parsed: " <> show parsed)
+
+-- | A signed VAA with initialAdmin 2 aborts at relay.
+testRegisterByVaaRejectsUnknownInitialAdmin : Script ()
+testRegisterByVaaRejectsUnknownInitialAdmin = do
+  env <- redTeamSetup
+  registrant <- allocateParty "UnknownAdminRegistrant"
+  let validPayload = hexBytesOf (encodeNttGovernance RegisterBurnMintManager with
+        chain = cantonChainId
+        registrationBinding = nttRegistrationBindingFor testNttGovernanceRootIdentity env.gg registrant 0
+        tokenDecimals = 8
+        initialAdmin = RegisteringAdminIsInitialAdmin)
+  vaaBytes <- signVaa env.guardianKey VaaSpec with
+    guardianSetIndex = 0
+    emitterChain = solanaGovernanceChainId
+    emitterAddress = defaultGovernanceContract
+    sequence = 1
+    payload = parseHexBytesAsOrAbort (sliceBytes 0 (byteLength validPayload - 1) validPayload <> intToHexByte 2)
+  checkAttacksRejected
+    [ AttackCase "register with initialAdmin 2" "unsupported initial admin 2" $
+        fmap (const ()) <$> registerByVaaAttempt env registrant vaaBytes ]
+
+----------------------------------------------------------------------
+-- SetFactoryByVaa relayed by anyone
+----------------------------------------------------------------------
+
+-- | A stranger relays a rotation on a gg-adminned deployment; a wrong epoch fails.
+testSetFactoryByVaaRelayedByStrangerOnGgAdminnedDeployment : Script ()
+testSetFactoryByVaaRelayedByStrangerOnGgAdminnedDeployment = do
+  env <- redTeamSetup
+  registrant <- allocateParty "RotateRegistrant"
+  stranger <- allocateParty "RotateStranger"
+  managerCid <- registerVaa env 1 registrant GuardianGovernanceIsInitialAdmin >>= registerByVaa env registrant
+  mgr <- managerOf env managerCid
+  newFactoryCid <- submit env.gg do createCmd CoinFactory with admin = env.gg
+  let newFactory = BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory newFactoryCid)
+  checkAttacksRejected
+    [ AttackCase "rotation at a wrong epoch" "wrong config epoch" $ do
+        vaaBytes <- rotateVaaFor env 2 mgr (mgr.configEpoch + 1)
+        fmap (const ()) <$> setFactoryByVaaAsAttempt env stranger managerCid newFactory vaaBytes
+    ]
+  vaaBytes <- rotateVaaFor env 3 mgr mgr.configEpoch
+  rotatedCid <- setFactoryByVaaAsAttempt env stranger managerCid newFactory vaaBytes
+    >>= either (\err -> abort ("rotation failed: " <> rejectionText err)) pure
+  rotated <- managerOf env rotatedCid
+  rotated.factory === newFactory
+  rotated.admin === env.gg
+  rotated.configEpoch === mgr.configEpoch + 1
+
+-- | A stranger relays a correctly signed rotation naming a non-canonical factory:
+-- a look-alike burn/mint factory under gg, and a 'CoinFactory' under the
+-- stranger. Both abort, and the committed factory and epoch stay.
+testSetFactoryByVaaRelayedByStrangerRejectsNonCanonicalFactory : Script ()
+testSetFactoryByVaaRelayedByStrangerRejectsNonCanonicalFactory = do
+  env <- redTeamSetup
+  registrant <- allocateParty "NonCanonicalRegistrant"
+  stranger <- allocateParty "NonCanonicalStranger"
+  managerCid <- registerVaa env 1 registrant GuardianGovernanceIsInitialAdmin >>= registerByVaa env registrant
+  mgr <- managerOf env managerCid
+  lookAlikeCid <- submit env.gg do
+    createCmd MockBurnMintFactory with admin = env.gg, instrument = mgr.instrumentId
+  strangerFactoryCid <- submit stranger do createCmd CoinFactory with admin = stranger
+  checkAttacksRejected
+    [ AttackCase "stranger relays a rotation to a look-alike factory" "factory is not the canonical CoinFactory" $ do
+        vaaBytes <- rotateVaaFor env 2 mgr mgr.configEpoch
+        fmap (const ()) <$> setFactoryByVaaAsAttempt env stranger managerCid
+          (BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory lookAlikeCid)) vaaBytes
+    , AttackCase "stranger relays a rotation to its own CoinFactory" "factory's admin does not match this deployment's guardianGovernance" $ do
+        vaaBytes <- rotateVaaFor env 3 mgr mgr.configEpoch
+        fmap (const ()) <$> setFactoryByVaaAsAttempt env stranger managerCid
+          (BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory strangerFactoryCid)) vaaBytes
+    ]
+  unchanged <- managerOf env managerCid
+  unchanged.factory === mgr.factory
+  unchanged.configEpoch === mgr.configEpoch
+
+----------------------------------------------------------------------
+-- Permissionless deployment
+----------------------------------------------------------------------
+
+-- | A stranger registers a lock/unlock deployment on its own registry with
+-- 'RegisterManager' alone; it starts with the stranger as admin and custodian,
+-- and 'SetFactoryByVaa' refuses it.
+testStrangerLockUnlockRegistrationKeepsItsAdmin : Script ()
+testStrangerLockUnlockRegistrationKeepsItsAdmin = do
+  env <- redTeamSetup
+  stranger <- allocateParty "RegisterStranger"
+  strangerFactoryCid <- submit stranger do createCmd CoinFactory with admin = stranger
+  let strangerInstrument = InstrumentId with admin = stranger, id = "STRANGER"
+  managerCid <- registerManagerAs env stranger [] strangerInstrument LockUnlock
+    (TransferFactoryCid (toInterfaceContractId @TransferFactory strangerFactoryCid))
+  mgr <- managerOf env managerCid
+  mgr.admin === stranger
+  mgr.reserveCustodian === stranger
+  canonicalFactoryCid <- submit env.gg do createCmd CoinFactory with admin = env.gg
+  checkAttacksRejected
+    [ AttackCase "rotate-by-VAA on a lock/unlock deployment" "only for gg-minted burn/mint deployments" $ do
+        vaaBytes <- rotateVaaFor env 1 mgr mgr.configEpoch
+        fmap (const ()) <$> setFactoryByVaaAsAttempt env stranger managerCid
+          (BurnMintFactoryCid (toInterfaceContractId @BurnMintFactory canonicalFactoryCid)) vaaBytes
+    ]

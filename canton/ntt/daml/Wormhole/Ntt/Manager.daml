@@ -1,0 +1,1284 @@
+-- | NTT manager: one contract per deployment, carrying its configuration and the
+-- three value-moving choices 'Transfer' (outbound), 'Release' (inbound unlock) and
+-- 'Mint' (inbound mint). Drives the CIP-56 interfaces ('Holding',
+-- 'TIV1.TransferFactory', 'BurnMintFactory') directly; no per-token wrapper.
+--
+-- Three parties sign every manager:
+--
+--   * @admin@: operational role (peer table, committed factory). Transferable via
+--     'TransferAdmin'; transfer to gg is the quorum's custody opt-in.
+--   * @guardianGovernance@ (gg), the guardians' k-of-n party: mint authority for
+--     gg-administered burn/mint instruments, owner of the transceiver 'Emitter',
+--     replay-scope consumer, and quorum end-state of 'TransferAdmin' (a gg-adminned
+--     deployment's admin operations are governance actions).
+--   * @nttCustody@, a second quorum party: owns the lock/unlock reserve of each
+--     gg-adminned deployment. gg never owns a reserve: the owner is the CIP-56
+--     transfer sender, and the sender's authority runs in registry code (REDTEAM.md F1).
+--
+-- @reserveCustodian@ owns the reserve: @admin@ while @admin@ is not gg, @nttCustody@
+-- while it is ('reserveCustodianFor').
+--
+-- gg is the only minter. Burn/mint bridges a gg-administered instrument through the
+-- canonical 'Token.CIP0056.CoinFactory.CoinFactory' ('requireCanonicalFactory');
+-- NTT cannot verify that a foreign factory's burn happened.
+--
+-- The deployment identity is a derived @namespace : Text@ ('nttDeploymentNamespaceFor'):
+-- from the instrument alone for burn/mint, so one instrument has one burn/mint
+-- manager; from the instrument, registering admin and manager id for lock/unlock. It names the manager's
+-- guardianGovernance replay trie ('VerifyAndConsumeGuardianGovernanceVAA' runs with
+-- @namespace = manager.namespace@) and is fixed. gg is a lifetime signatory of every manager, so
+-- the derived text rides on gg's inherited authority. Manager and transceiver
+-- addresses bind to the registering admin at creation and are stored, so they
+-- survive 'TransferAdmin' ('nttManagerAddressFor').
+--
+-- gg and @nttCustody@ sign actively only at the ceremony that creates the
+-- 'Wormhole.Ntt.Governance.NttGovernance' root; every manager, and the transceiver
+-- 'Emitter' minted in 'Wormhole.Ntt.Governance.RegisterManager', inherits both
+-- signatures from it. Value moves only inside the fixed choice bodies, and both
+-- inbound choices verify and consume a VAA first, so no signatory can move bridged
+-- value alone. Relaying is permissionless; only the VAA-bound transfer can happen.
+--
+-- Lock/unlock custody belongs to @reserveCustodian@. A deployment registers
+-- explicitly custodial (the admin owns the reserve, as in a custodial bridge). The
+-- quorum can opt in via 'TransferAdmin' to gg, moving the reserve to @nttCustody@;
+-- inbound movement is then gated only by VAA verification. Reserves of distinct
+-- custodians cannot mix; the @nttCustody@ pool is shared only among quorum-accepted
+-- deployments. The partition is by owner, not holding topology, so it survives
+-- registry-side reorganization. Each lock/unlock deployment keeps a 'LockedLedger'
+-- and cannot release more than it locked. Burn/mint deployments are isolated by
+-- instrument: the id is hash-bound to the deployment namespace ('nttInstrumentIdFor'),
+-- so no second deployment can register against an already-bridged instrument.
+--
+-- The ledger cap is wire-level accounting; the reserve can fall below it. Lock
+-- merges and consolidations pay registry sender fees from the reserve, and 'Release'
+-- aborts on them ('SenderOutflowEqualsAmount'). Amulet's DSO can archive a holding
+-- once its holding fee reaches its amount. Any party refreshes the tracked holdings
+-- with 'ConsolidateCustody', tops them up with 'TopUpCustody', or replaces a list
+-- that names an archived holding with 'ReplaceCustodyByDonation'; a custodial admin
+-- can also adopt or substitute its own holdings ('AdoptCustodyHoldings',
+-- 'ReplaceCustodyHoldings'). 'TransferAdmin' rejects a reserve that no longer covers
+-- the balance.
+--
+-- Every choice body carries all of the manager's signatures, so custody paths must
+-- not rely on ambient authority: 'sumCustodyHoldings' checks that each spent custody
+-- holding is owned by the deployment's own @reserveCustodian@, so one deployment
+-- cannot spend another custodian's holdings even when that authority is in scope.
+--
+-- The registry factory is deployment config, not per-call input. Its cid is stable
+-- (nonconsuming choices), so the manager commits it at registration and uses it for
+-- every operation; a caller cannot route a lock, burn, unlock or mint through a
+-- look-alike factory. The commitment is typed by mode ('NttFactory') and matched
+-- against 'NttTokenConfig' at registration and rotation. @admin@ refreshes it with
+-- 'SetFactory' on a registry upgrade; for burn/mint gg co-signs the rotation and the
+-- new factory must be the canonical 'CoinFactory' for the deployment's whole life.
+module Wormhole.Ntt.Manager where
+
+import DA.Map (Map)
+import DA.List (unique)
+import DA.Map qualified as Map
+import DA.Optional (fromSomeNote, isSome, optionalToList)
+import DA.Date (Month (Jan), date)
+import DA.Text qualified as T
+import DA.Time (addRelTime, convertRelTimeToMicroseconds, subTime, time)
+
+import Splice.Api.Token.AllocationV1 (Allocation)
+import Splice.Api.Token.HoldingV1 (Holding, InstrumentId (..))
+import Splice.Api.Token.MetadataV1 (ExtraArgs (..))
+import Splice.Api.Token.BurnMintV1
+  (BurnMintFactory, BurnMintFactory_BurnMint (..), BurnMintOutput (..))
+import Splice.Api.Token.TransferInstructionV1 qualified as TIV1
+import Token.CIP0056.CoinFactory (CoinFactory)
+import Wormhole.Core.Bytes
+import Wormhole.Core.Replay (GuardianGovernanceReplayNode, nttManagerReplayNamespacePrefix)
+import Wormhole.Core.State
+  ( Emitter, CoreState, WormholeMessage
+  , GetGuardianGovernance (..), VerifyAndConsumeGuardianGovernanceVAA (..), PublishMessage (..) )
+import Wormhole.Core.VAA (VAA)
+import Wormhole.Ntt.Amount
+import Wormhole.Ntt.Bytes
+import Wormhole.Ntt.Cip56
+import Wormhole.Ntt.Deposit
+import Wormhole.Ntt.Get (checkDecimalIsWholeNumber)
+import Wormhole.Ntt.Ledger
+import Wormhole.Ntt.Payload
+
+-- | How the deployment holds bridged value: lock on send and unlock on receive, or
+-- burn on send and mint on receive. Fixed at registration.
+data NttTokenConfig
+  = LockUnlock
+  | BurnMint
+  deriving (Eq, Show)
+
+-- | Committed registry factory, typed by mode: no unchecked contract-id coercion,
+-- and a deployment cannot hold the other mode's factory cid.
+data NttFactory
+  = TransferFactoryCid (ContractId TIV1.TransferFactory)
+  | BurnMintFactoryCid (ContractId BurnMintFactory)
+  deriving (Eq, Show)
+
+-- | Factory type matches the deployment mode; checked at registration and rotation
+-- so a mismatch aborts at config time.
+factoryMatchesConfig : NttTokenConfig -> NttFactory -> Bool
+factoryMatchesConfig config factory = case (config, factory) of
+  (LockUnlock, TransferFactoryCid _) -> True
+  (BurnMint, BurnMintFactoryCid _) -> True
+  _ -> False
+
+-- | The committed transfer factory; aborts on a burn/mint factory (unreachable
+-- after the registration mode check).
+requireTransferFactory : NttFactory -> Update (ContractId TIV1.TransferFactory)
+requireTransferFactory = \case
+  TransferFactoryCid cid -> pure cid
+  BurnMintFactoryCid _ -> abort "ntt: deployment's committed factory is not a transfer factory"
+
+-- | The committed burn/mint factory; aborts on a transfer factory (unreachable
+-- after the registration mode check).
+requireBurnMintFactory : NttFactory -> Update (ContractId BurnMintFactory)
+requireBurnMintFactory = \case
+  BurnMintFactoryCid cid -> pure cid
+  TransferFactoryCid _ -> abort "ntt: deployment's committed factory is not a burn/mint factory"
+
+-- | Pin a caller-supplied 'NttFactory' to the canonical gg-administered
+-- 'Token.CIP0056.CoinFactory.CoinFactory', the only burn/mint factory any path may
+-- commit (NTT cannot verify another factory's burn; a VAA cannot name a contract
+-- id). Checks the cid is backed by the 'CoinFactory' template, not merely an
+-- interface implementer, and that its @admin@ is this deployment's guardianGovernance.
+requireCanonicalFactory : Party -> NttFactory -> Update ()
+requireCanonicalFactory guardianGovernance factory = do
+  burnMintFactoryCid <- requireBurnMintFactory factory
+  coinFactoryView <- fetchFromInterface @CoinFactory burnMintFactoryCid
+  case coinFactoryView of
+    None -> abort "ntt governance: factory is not the canonical CoinFactory"
+    -- admin is the factory's sole signatory: equality proves gg authorized its creation.
+    Some (_, coinFactory) -> assertMsg "ntt governance: factory's admin does not match this deployment's guardianGovernance"
+      (coinFactory.admin == guardianGovernance)
+
+-- | Pin a caller-supplied 'CoreState' to the committed trust anchor through
+-- 'GetGuardianGovernance'; @reader@ controls that read. gg is a CoreState
+-- signatory: equality proves gg authorized its creation.
+pinCommittedCoreState : Party -> Party -> ContractId CoreState -> Update ()
+pinCommittedCoreState reader guardianGovernance coreStateCid = do
+  committedGuardianGovernance <- exercise coreStateCid GetGuardianGovernance with reader
+  assertMsg "ntt: core state is not the committed guardian trust anchor"
+    (committedGuardianGovernance == guardianGovernance)
+
+-- | 'pinCommittedCoreState' with gg as reader, then fetch. Pin first: a 'CoreState'
+-- of another gg fails the pin, not the fetch authorization.
+requireCommittedCoreState : Party -> ContractId CoreState -> Update CoreState
+requireCommittedCoreState guardianGovernance coreStateCid = do
+  pinCommittedCoreState guardianGovernance guardianGovernance coreStateCid
+  fetchedCoreState <- fetch coreStateCid
+  assertMsg "ntt: fetched core state is not the committed guardian trust anchor"
+    (fetchedCoreState.guardianGovernance == guardianGovernance)
+  pure fetchedCoreState
+
+-- | Peer NTT deployment on another chain: manager address (@recipientManager@ /
+-- @sourceManager@ in the transceiver message), transceiver address (emitter of
+-- inbound VAAs) and the peer token's decimals, which let an outbound transfer trim
+-- to the peer's precision (as the reference @setPeer@ stores).
+data Peer = Peer with
+    managerAddress     : NttManagerAddress
+    transceiverAddress : EmitterAddress
+    decimals           : Int
+  deriving (Eq, Show)
+
+checkPeerAddressesAreWellFormed : Peer -> Bool
+checkPeerAddressesAreWellFormed peer =
+  checkHexValueIsWellFormed peer.managerAddress && checkHexValueIsWellFormed peer.transceiverAddress
+
+-- | Choice-entry re-check of a VAA argument from the Ledger API.
+checkVaaArgumentIsWellFormed : EncodedVaa -> Update ()
+checkVaaArgumentIsWellFormed vaaBytes =
+  assertMsg "ntt: vaaBytes is not a well-formed EncodedVaa" (checkHexValueIsWellFormed vaaBytes)
+
+-- | Core governance VAA origin rule: signed by the current guardian set, emitted by
+-- the core's governance emitter.
+checkVaaIsCurrentSetGovernance : CoreState -> VAA -> Update ()
+checkVaaIsCurrentSetGovernance coreState vaa = do
+  assertMsg "ntt governance: not signed by current guardian set"
+    (vaa.guardianSetIndex == coreState.guardianSetIndex)
+  assertMsg "ntt governance: wrong emitter chain"
+    (vaa.emitterChain == coreState.governanceChainId)
+  assertMsg "ntt governance: wrong emitter address"
+    (vaa.emitterAddress == coreState.governanceContract)
+
+-- | Pin the committed 'CoreState', then verify @vaaBytes@ and consume its digest
+-- in the manager's own replay namespace under gg; the VAA must be current-set
+-- core governance. Shared by every manager choice that relays a governance VAA.
+verifyAndConsumeManagerGovernanceVaa
+  : NttManager -> ContractId CoreState -> ContractId GuardianGovernanceReplayNode -> EncodedVaa -> Update VAA
+verifyAndConsumeManagerGovernanceVaa manager coreStateCid replayNodeCid vaaBytes = do
+  committedCoreState <- requireCommittedCoreState manager.guardianGovernance coreStateCid
+  (vaa, _node) <- exercise coreStateCid VerifyAndConsumeGuardianGovernanceVAA with
+    encodedVAA = vaaBytes
+    namespace = manager.namespace
+    replayNodeCid
+  checkVaaIsCurrentSetGovernance committedCoreState vaa
+  pure vaa
+
+-- | A governance action's target chain, manager address and config epoch match
+-- @manager@'s current configuration.
+checkGovernanceActionTargetsThisConfiguration : NttManager -> Int -> NttManagerAddress -> Int -> Update ()
+checkGovernanceActionTargetsThisConfiguration manager chain actionManagerAddress actionConfigEpoch = do
+  assertMsg "ntt governance: wrong target chain" (chain == manager.chainId)
+  assertMsg "ntt governance: wrong manager address" (actionManagerAddress == manager.managerAddress)
+  assertMsg "ntt governance: wrong config epoch" (actionConfigEpoch == manager.configEpoch)
+
+-- | @manager@ with @configEpoch@ bumped by one and no pending admin transfer.
+-- Every configuration change creates its successor through this.
+nextConfigurationOf : NttManager -> NttManager
+nextConfigurationOf manager = manager with configEpoch = manager.configEpoch + 1, pendingAdmin = None
+
+checkFitsUint8 : Int -> Bool
+checkFitsUint8 wireField = wireField >= 0 && wireField <= 255
+
+checkFitsUint32 : Int -> Bool
+checkFitsUint32 wireField = wireField >= 0 && wireField <= 4294967295
+
+-- | Domain-separation tag for NTT manager addresses.
+nttManagerAddressTag : Text
+nttManagerAddressTag = "wormhole:ntt-manager:v1"
+
+-- | 32-byte address of the 'NttManager' at @managerId@ for @(guardianGovernance,
+-- admin)@, where @admin@ is the REGISTERING admin. Computed once and stored, so it
+-- survives 'TransferAdmin'.
+nttManagerAddressFor : Party -> Party -> Int -> NttManagerAddress
+nttManagerAddressFor guardianGovernance admin managerId =
+  parseHexBytesAsOrAbort (derivedAddress (DomainTag nttManagerAddressTag) guardianGovernance admin (RegistryId managerId))
+
+-- | Domain-separation tag for a Canton party's 32-byte address, for both recipient and sender.
+partyAddressTag : Text
+partyAddressTag = "wormhole:v1"
+
+-- | @keccak256(tag ‖ lp(utf8(partyText)))@. Split from 'partyAddressFor' for test vectors.
+partyAddressFromText : Text -> UniversalAddress
+partyAddressFromText partyText =
+  parseHexBytesAsOrAbort (keccak256Bytes (utf8Bytes partyAddressTag
+    <> unLenPrefixed (lenPrefixed (utf8Bytes partyText))))
+
+-- | 32-byte wire address of a Canton party. As recipient: the outbound
+-- @recipientAddress@ that reaches @party@; the inbound path recomputes it from the
+-- caller-supplied recipient and checks it against the VAA. As sender: the @sender@
+-- of the 'NttManagerMessage' that 'Transfer' publishes.
+partyAddressFor : Party -> UniversalAddress
+partyAddressFor party = partyAddressFromText (partyToText party)
+
+-- | Domain-separation tag for burn/mint instrument-id bindings.
+nttInstrumentIdTag : Text
+nttInstrumentIdTag = "wormhole:ntt-instrument:v1"
+
+-- | Text form of 'nttInstrumentIdFor', split out for test vectors.
+nttInstrumentIdFromText : Text -> Int -> Text
+nttInstrumentIdFromText adminText nonce =
+  "wormhole-ntt:" <> hexTextOf (keccak256Bytes (utf8Bytes nttInstrumentIdTag
+    <> unLenPrefixed (lenPrefixed (utf8Bytes adminText))
+    <> intToBytesN nonce 8))
+
+-- | Instrument id a burn/mint deployment's instrument must carry: hash-committed to
+-- the REGISTERING admin (a controller and co-signer at registration), with @nonce@
+-- distinguishing deployments by the same admin.
+--
+-- Makes a burn/mint instrument exclusive to one deployment. Registration is
+-- permissionless and gg administers every burn/mint instrument, so without it
+-- anyone could register a second manager for an already-bridged instrument and mint
+-- against VAAs from a peer they control. The id is fixed at instrument creation and
+-- checked at registration ('RegisterManager'), so only the registering admin can
+-- bind a manager to the instrument. Plays the role of EVM NTT's @setMinter@ pointer,
+-- on the immutable instrument identity.
+nttInstrumentIdFor : Party -> Int -> Text
+nttInstrumentIdFor admin nonce = nttInstrumentIdFromText (partyToText admin) nonce
+
+-- | Domain-separation tag for NTT governance root identities.
+nttGovernanceRootIdentityTag : Text
+nttGovernanceRootIdentityTag = "wormhole:ntt-governance-root:v1"
+
+microsecondsSinceUnixEpoch : Time -> Int
+microsecondsSinceUnixEpoch genesisTime =
+  convertRelTimeToMicroseconds (subTime genesisTime (time (date 1970 Jan 1) 0 0 0))
+
+-- | Identity of the root a first genesis creates: @keccak256(tag ‖ lp(utf8(gg)) ‖
+-- uint64(genesis ledger time in microseconds))@. Two first geneses under one gg at
+-- the same ledger time get the same identity; one root per gg is a guardian rule.
+nttGovernanceRootIdentityFor : Party -> Time -> NttGovernanceRootIdentity
+nttGovernanceRootIdentityFor guardianGovernance genesisTime =
+  parseHexBytesAsOrAbort (keccak256Bytes (utf8Bytes nttGovernanceRootIdentityTag
+    <> unLenPrefixed (lenPrefixed (utf8Bytes (partyToText guardianGovernance)))
+    <> intToBytesN (microsecondsSinceUnixEpoch genesisTime) 8))
+
+-- | Domain-separation tag for NTT registration-VAA bindings.
+nttRegistrationBindingTag : Text
+nttRegistrationBindingTag = "wormhole:ntt-registration:v2"
+
+-- | Text form of 'nttRegistrationBindingFor', split out for test vectors.
+nttRegistrationBindingFromText : NttGovernanceRootIdentity -> Text -> Text -> Int -> NttRegistrationBinding
+nttRegistrationBindingFromText rootIdentity guardianGovernanceText adminText nonce =
+  parseHexBytesAsOrAbort (keccak256Bytes (utf8Bytes nttRegistrationBindingTag
+    <> hexBytesOf rootIdentity
+    <> unLenPrefixed (lenPrefixed (utf8Bytes guardianGovernanceText))
+    <> unLenPrefixed (lenPrefixed (utf8Bytes adminText))
+    <> intToBytesN nonce 8))
+
+-- | 32-byte @registrationBinding@ of a signed
+-- 'Wormhole.Ntt.Payload.RegisterBurnMintManager' VAA: hash of (root identity,
+-- guardianGovernance, admin, nonce). @nextId@ is excluded: an off-chain-signed VAA
+-- cannot predict which @NttGovernance.nextId@ is current when relayed, and binding
+-- to it would let a stranger grief a registration by racing a junk one. The root
+-- identity binds the VAA to one 'Wormhole.Ntt.Governance.NttGovernance' lineage; a
+-- second root of the same gg rejects it.
+nttRegistrationBindingFor : NttGovernanceRootIdentity -> Party -> Party -> Int -> NttRegistrationBinding
+nttRegistrationBindingFor rootIdentity guardianGovernance admin nonce =
+  nttRegistrationBindingFromText rootIdentity (partyToText guardianGovernance) (partyToText admin) nonce
+
+-- | Domain-separation tag of a lock/unlock deployment namespace.
+nttLockUnlockNamespaceTag : Text
+nttLockUnlockNamespaceTag = "wormhole:ntt-namespace:v1"
+
+-- | Domain-separation tag of a burn/mint deployment namespace. The tags are not
+-- length-prefixed, so neither tag may be a prefix of the other.
+nttBurnMintNamespaceTag : Text
+nttBurnMintNamespaceTag = "wormhole:ntt-burn-mint-namespace:v1"
+
+-- | Text form of 'nttLockUnlockNamespaceFor', split out for test vectors.
+nttLockUnlockNamespaceFromText : Text -> Text -> Text -> Int -> Text
+nttLockUnlockNamespaceFromText instrumentAdminText instrumentIdText adminText managerId =
+  nttManagerReplayNamespacePrefix <> hexTextOf (keccak256Bytes (utf8Bytes nttLockUnlockNamespaceTag
+    <> unLenPrefixed (lenPrefixed (utf8Bytes instrumentAdminText))
+    <> unLenPrefixed (lenPrefixed (utf8Bytes instrumentIdText))
+    <> unLenPrefixed (lenPrefixed (utf8Bytes adminText))
+    <> intToBytesN managerId 8))
+
+-- | Text form of 'nttBurnMintNamespaceFor', split out for test vectors.
+nttBurnMintNamespaceFromText : Text -> Text -> Text
+nttBurnMintNamespaceFromText instrumentAdminText instrumentIdText =
+  nttManagerReplayNamespacePrefix <> hexTextOf (keccak256Bytes (utf8Bytes nttBurnMintNamespaceTag
+    <> unLenPrefixed (lenPrefixed (utf8Bytes instrumentAdminText))
+    <> unLenPrefixed (lenPrefixed (utf8Bytes instrumentIdText))))
+
+-- | Lock/unlock replay-trie namespace: @'nttManagerReplayNamespacePrefix' <>
+-- keccak256(tag ‖ instrument.admin ‖ instrument.id ‖ registering-admin ‖ managerId)@
+-- (68 chars, under the core's 128-char bound). The registering admin binds identity
+-- to the creator ('TransferAdmin' never recomputes it); @managerId@ gives each
+-- lock/unlock deployment of one instrument its own namespace.
+nttLockUnlockNamespaceFor : InstrumentId -> Party -> Int -> Text
+nttLockUnlockNamespaceFor instrumentId admin managerId =
+  nttLockUnlockNamespaceFromText (partyToText instrumentId.admin) instrumentId.id (partyToText admin) managerId
+
+-- | Burn/mint replay-trie namespace: @'nttManagerReplayNamespacePrefix' <>
+-- keccak256(tag ‖ instrument.admin ‖ instrument.id)@ (68 chars). One namespace per
+-- instrument: the core records each (gg, namespace) claim once, so a second
+-- burn/mint registration of the instrument fails at 'ClaimGuardianGovernanceReplayRoot'.
+-- SECURITY: an 'NttManager' is permanent, so the first burn/mint manager of an
+-- instrument is its only one. A new tag version in a later package is the only replacement.
+nttBurnMintNamespaceFor : InstrumentId -> Text
+nttBurnMintNamespaceFor instrumentId =
+  nttBurnMintNamespaceFromText (partyToText instrumentId.admin) instrumentId.id
+
+-- | Replay-trie namespace committed at registration, by token configuration.
+nttDeploymentNamespaceFor : NttTokenConfig -> InstrumentId -> Party -> Int -> Text
+nttDeploymentNamespaceFor tokenConfig instrumentId admin managerId = case tokenConfig of
+  BurnMint -> nttBurnMintNamespaceFor instrumentId
+  LockUnlock -> nttLockUnlockNamespaceFor instrumentId admin managerId
+
+-- | Parties that decide a reserve's owner; named fields prevent swaps.
+data ReserveCustodyParties = ReserveCustodyParties with
+    guardianGovernance : Party
+    nttCustody         : Party
+    admin              : Party
+  deriving (Eq, Show)
+
+-- | Owner of a lock/unlock reserve: @nttCustody@ when the quorum holds the admin
+-- role, else @admin@. Never gg: the owner is the CIP-56 transfer sender and registry
+-- code runs with its authority.
+reserveCustodianFor : ReserveCustodyParties -> Party
+reserveCustodianFor parties =
+  if parties.admin == parties.guardianGovernance then parties.nttCustody else parties.admin
+
+-- | Namespace fingerprint of party id @hint::fingerprint@; None unless both parts
+-- are non-empty and there is exactly one @::@.
+partyNamespaceFromText : Text -> Optional Text
+partyNamespaceFromText partyText = case T.splitOn "::" partyText of
+  [hint, fingerprint] | hint /= "" && fingerprint /= "" -> Some fingerprint
+  _ -> None
+
+-- | Both parties have the same namespace. The root ceremony requires it of
+-- @nttCustody@ and gg. Not in an @ensure@: IDE ledger party ids have no namespace.
+partiesShareNamespace : Party -> Party -> Bool
+partiesShareNamespace firstParty secondParty =
+  case (partyNamespaceFromText (partyToText firstParty), partyNamespaceFromText (partyToText secondParty)) of
+    (Some firstNamespace, Some secondNamespace) -> firstNamespace == secondNamespace
+    _ -> False
+
+-- | Check a caller-supplied 'LockedLedger' is this deployment's own; return it.
+-- Only 'Wormhole.Ntt.Governance.RegisterManager' can create a ledger (it needs the
+-- root's signatures), one per lock/unlock deployment, so
+-- (guardianGovernance, managerAddress) identifies it. The observer-sync check is a
+-- bug-catcher, not identity: 'TransferAdmin' updates both contracts atomically.
+resolveLedger : NttManager -> ContractId LockedLedger -> Update LockedLedger
+resolveLedger manager ledgerCid = do
+  ledger <- fetch ledgerCid
+  assertMsg "ntt: locked ledger does not belong to this deployment"
+    (ledger.guardianGovernance == manager.guardianGovernance
+      && ledger.managerAddress == manager.managerAddress)
+  assertMsg "ntt: ledger admin observer out of sync" (ledger.admin == manager.admin)
+  pure ledger
+
+-- | Fetch and sum custody holdings, each validated as @reserveCustodian@'s own, of
+-- this instrument, unlocked and admin-signed ('validateSettledHolding'). Run over
+-- every custody holding the manager spends or points at: choice bodies carry all
+-- three signatures, so without it a caller could steer a choice into spending
+-- another signatory's holdings on ambient authority.
+sumCustodyHoldings : NttManager -> [ContractId Holding] -> Update Decimal
+sumCustodyHoldings manager = sumSettledHoldings CustodyHolding manager.reserveCustodian manager.instrumentId
+
+-- | Bound the tracked list after a registry operation returned @holdingCids@.
+requireTrackableCustodyHoldings : [ContractId Holding] -> Update [ContractId Holding]
+requireTrackableCustodyHoldings holdingCids = do
+  assertMsg ("ntt: more than " <> show maxTrackedCustodyHoldings <> " custody holdings to track")
+    (length holdingCids <= maxTrackedCustodyHoldings)
+  assertMsg "ntt: duplicate tracked custody holding" (unique holdingCids)
+  pure holdingCids
+
+-- | Merge the custodian's tracked holdings and freshly received ones into new
+-- holdings with one self-transfer: no received or idle holding outlives the
+-- transaction (REDTEAM.md F4). At a zero ledger balance, or with nothing tracked,
+-- the received holdings replace the list; holdings tracked before stay with the
+-- custodian, untracked. The self-transfer must leave no sender change.
+trackReceivedCustodyHoldings
+  :  NttManager
+  -> ContractId TIV1.TransferFactory
+  -> LockedLedger          -- the ledger before this operation
+  -> [ContractId Holding]  -- holdings the custodian just received, validated
+  -> ExtraArgs
+  -> Update [ContractId Holding]
+trackReceivedCustodyHoldings manager transferFactoryCid ledger receivedCids extraArgs =
+  if ledger.balance == 0.0 || null ledger.custodyHoldingCids
+    then requireTrackableCustodyHoldings receivedCids
+    else mergeCustodyHoldings manager transferFactoryCid (ledger.custodyHoldingCids <> receivedCids) extraArgs
+
+-- | One custodian self-transfer of the whole of @holdingCids@; returns the merged
+-- holdings. Aborts on sender change, which would leave value untracked.
+mergeCustodyHoldings
+  :  NttManager
+  -> ContractId TIV1.TransferFactory
+  -> [ContractId Holding]
+  -> ExtraArgs
+  -> Update [ContractId Holding]
+mergeCustodyHoldings manager transferFactoryCid holdingCids extraArgs = do
+  total <- sumCustodyHoldings manager holdingCids
+  (mergedCids, senderChangeCids) <- executeSyncTransfer transferFactoryCid
+    SyncTransfer with
+      sender = manager.reserveCustodian
+      receiver = manager.reserveCustodian
+      amount = total
+      instrumentId = manager.instrumentId
+      guardianGovernance = manager.guardianGovernance
+    ReceiverHoldingsSumToAmount
+    holdingCids
+    extraArgs
+  assertMsg "ntt: custody merge left sender change" (null senderChangeCids)
+  requireTrackableCustodyHoldings mergedCids
+
+-- | Fetch and validate @holdingCids@ as @owner@'s own unlocked holdings of this
+-- instrument before a transfer moves them into custody. The choice body carries
+-- every manager signature, so the registry's own sender check is not enough.
+requireOwnSenderHoldings : NttManager -> Party -> [ContractId Holding] -> Update ()
+requireOwnSenderHoldings manager owner holdingCids = do
+  assertMsg "ntt: no sender holdings" (not (null holdingCids))
+  assertMsg "ntt: duplicate input holding" (unique holdingCids)
+  _ <- sumSettledHoldings SenderHolding owner manager.instrumentId holdingCids
+  pure ()
+
+-- | @donor@ transfers @amount@ of its own holdings to the reserve custodian;
+-- returns the custodian's received holdings.
+receiveDonation
+  : NttManager -> Party -> Decimal -> [ContractId Holding] -> ExtraArgs -> Update [ContractId Holding]
+receiveDonation manager donor amount donorHoldingCids extraArgs = do
+  requireOwnSenderHoldings manager donor donorHoldingCids
+  transferFactoryCid <- requireTransferFactory manager.factory
+  (receivedCids, _) <- executeSyncTransfer transferFactoryCid
+    SyncTransfer with
+      sender = donor
+      receiver = manager.reserveCustodian
+      amount
+      instrumentId = manager.instrumentId
+      guardianGovernance = manager.guardianGovernance
+    ReceiverHoldingsSumToAmount
+    donorHoldingCids
+    extraArgs
+  pure receivedCids
+
+-- | Inbound VAA verification shared by 'Release' and 'Mint'. SECURITY CRITICAL:
+-- runs against the manager's own committed configuration. In order:
+--
+--   1. Pin the disclosed 'CoreState' to the committed @guardianGovernance@, whose
+--      signature a forged 'CoreState' under a throwaway gg lacks.
+--   2. Verify guardian signatures and consume the digest in gg's replay trie under
+--      the derived @namespace@, atomically (unaffected by 'TransferAdmin').
+--   3. Check the emitter is the configured peer transceiver for its chain and the
+--      source and recipient managers match the peer and this deployment.
+--   4. Bind @recipient@ to the VAA's @recipientAddress@ so a relayer cannot steer
+--      the payout.
+--
+-- Returns the decoded transfer.
+verifyInboundTransfer
+  :  NttManager
+  -> Party                    -- ^ executor (relayer, no authority)
+  -> ContractId CoreState
+  -> ContractId GuardianGovernanceReplayNode
+  -> EncodedVaa
+  -> Party                    -- ^ recipient, bound against the VAA
+  -> Update NativeTokenTransfer
+verifyInboundTransfer manager executor coreStateCid replayNodeCid vaaBytes recipient = do
+  checkVaaArgumentIsWellFormed vaaBytes
+  pinCommittedCoreState executor manager.guardianGovernance coreStateCid
+  (vaa, _node) <- exercise coreStateCid VerifyAndConsumeGuardianGovernanceVAA with
+    encodedVAA = vaaBytes
+    namespace = manager.namespace
+    replayNodeCid
+  let peer = fromSomeNote ("ntt: no peer for source chain " <> show vaa.emitterChain)
+               (Map.lookup vaa.emitterChain manager.peers)
+  assertMsg "ntt: VAA emitter is not the configured peer transceiver"
+    (vaa.emitterAddress == peer.transceiverAddress)
+  let transceiverMessage = decodeWormholeTransceiverMessage vaa.payload
+  assertMsg "ntt: wrong recipient manager" (transceiverMessage.recipientManager == manager.managerAddress)
+  assertMsg "ntt: source manager is not the peer manager"
+    (transceiverMessage.sourceManager == peer.managerAddress)
+  let managerMessage = decodeNttManagerMessage transceiverMessage.managerPayload
+      nativeTransfer = decodeNativeTokenTransfer managerMessage.payload
+  assertMsg "ntt: transfer is not destined for this chain"
+    (nativeTransfer.recipientChain == manager.chainId)
+  assertMsg "ntt: recipient does not match VAA recipientAddress"
+    (partyAddressFor recipient == nativeTransfer.recipientAddress)
+  pure nativeTransfer
+
+template NttManager
+  with
+    namespace            : Text            -- derived replay-trie sub-scope under gg; nttDeploymentNamespaceFor at registration
+    admin                : Party           -- operational role; transferable
+    guardianGovernance   : Party           -- gg: mint authority, transceiver owner, replay consumer, trust anchor
+    nttCustody           : Party           -- owns the reserve while gg is admin
+    reserveCustodian     : Party           -- owns the lock/unlock reserve; reserveCustodianFor of (guardianGovernance, nttCustody, admin)
+    chainId              : Int             -- this deployment's own Wormhole chain id (uint16)
+    managerId            : Int             -- allocated by NttGovernance; in the address preimage
+    managerAddress       : NttManagerAddress  -- nttManagerAddressFor guardianGovernance <registering admin> managerId
+    transceiverEmitterId : Int             -- the deployment's transceiver Emitter (owner = guardianGovernance)
+    instrumentId         : InstrumentId    -- the bridged CIP-56 instrument
+    tokenConfig          : NttTokenConfig
+    tokenDecimals        : Int             -- the local token's decimals (0..10)
+    tokenAddress         : UniversalAddress  -- nttTokenAddressFor instrumentId; stored at registration so it survives TransferAdmin
+    peers                : Map Int Peer    -- chain id -> peer deployment
+    factory              : NttFactory      -- the registry's committed factory, typed by mode
+    paused               : Bool            -- emergency halt: blocks Transfer/Release/Mint
+    configEpoch          : Int             -- bumped by every configuration change ('nextConfigurationOf'); every standing authorization pins it
+    pendingAdmin         : Optional Party  -- the one proposed admin; set by ProposeAdminTransfer(ByVaa), cleared by accept, retract and every epoch bump
+  where
+    -- Signature roles: see the module header. All three are inherited from the
+    -- NttGovernance root at registration (admin from the registering caller).
+    -- @reserveCustodian@ is always @admin@ or @nttCustody@, so already a signatory.
+    signatory admin, guardianGovernance, nttCustody
+    observer optionalToList pendingAdmin
+    ensure
+      reserveCustodian == reserveCustodianFor ReserveCustodyParties with guardianGovernance, nttCustody, admin
+        && reserveCustodian /= guardianGovernance
+        && admin /= nttCustody
+        && nttCustody /= guardianGovernance
+        && pendingAdmin /= Some admin
+        && pendingAdmin /= Some nttCustody
+        && checkHexValueIsWellFormed managerAddress
+        && checkHexValueIsWellFormed tokenAddress
+        && all checkPeerAddressesAreWellFormed (Map.values peers)
+        && configEpoch >= 0
+
+    -- | Register or replace a peer and broadcast the registration through the
+    -- transceiver. Consuming. @payer@ funds the broadcast: @admin@ self-pays on the
+    -- direct path; 'SetPeerByVaa' passes @executor@ so gg stays fee-free. @payer@
+    -- must co-control: a choice's controllers' authority does not pass a nested
+    -- exercise on the same contract, so without it the nested 'PublishMessage'
+    -- (@controller owner, payer@) would lose @executor@'s authority.
+    choice SetPeer : (ContractId NttManager, WormholeMessage)
+      with
+        chainId               : Int
+        peer                  : Peer
+        transceiverEmitterCid : ContractId Emitter
+        coreStateCid          : ContractId CoreState
+        consistencyLevel      : Int
+        payer                 : Party
+        feeAllocation         : Optional (ContractId Allocation, ExtraArgs)
+      controller admin, payer
+      do
+        assertMsg "ntt: peer chain id must be a positive uint16"
+          (chainId > 0 && chainId <= 65535)
+        assertMsg "ntt: peer chain id must not be this deployment's own chain"
+          (chainId /= this.chainId)
+        assertMsg "ntt: peer decimals must be a positive uint8"
+          (peer.decimals > 0 && peer.decimals <= 255)
+        assertMsg "ntt: peer manager address is not a well-formed NttManagerAddress"
+          (checkHexValueIsWellFormed peer.managerAddress)
+        assertMsg "ntt: peer transceiver address is not a well-formed EmitterAddress"
+          (checkHexValueIsWellFormed peer.transceiverAddress)
+        assertMsg "ntt: peer manager address must be non-zero"
+          (not (isZeroAddress peer.managerAddress))
+        assertMsg "ntt: peer transceiver address must be non-zero"
+          (not (isZeroAddress peer.transceiverAddress))
+        -- Uint8 on the wire; the watcher drops out-of-range messages.
+        assertMsg "ntt: consistency level must be a uint8" (checkFitsUint8 consistencyLevel)
+        successorManagerCid <- create (nextConfigurationOf this) with peers = Map.insert chainId peer peers
+        transceiver <- fetch transceiverEmitterCid
+        assertMsg "ntt: transceiver emitter is not this deployment's"
+          (transceiver.owner == guardianGovernance
+            && transceiver.guardianGovernance == guardianGovernance
+            && transceiver.emitterId == transceiverEmitterId)
+        -- Registration is write-once at the accountant; replacements are local-only.
+        (_, registrationMessage) <- exercise transceiverEmitterCid PublishMessage with
+          payload = encodeTransceiverRegistration TransceiverRegistration with
+            peerChain = chainId
+            peerAddress = peer.transceiverAddress
+          nonce = 0
+          consistencyLevel
+          coreStateCid
+          payer
+          feeAllocation
+        pure (successorManagerCid, registrationMessage)
+
+    -- | Emergency halt: while @paused@, 'Transfer', 'Release' and 'Mint' abort;
+    -- config choices keep working, as in the reference. A gg-adminned deployment
+    -- pauses with 'SetPausedByVaa'. Bumps @configEpoch@, so a standby pause or
+    -- unpause VAA signed before it goes stale.
+    choice SetPaused : ContractId NttManager
+      with
+        newPaused : Bool
+      controller admin
+      do create (nextConfigurationOf this) with paused = newPaused
+
+    -- | Governance-VAA-gated pause of a gg-adminned deployment: any @executor@
+    -- relays a 'Wormhole.Ntt.Payload.SetPausedByGovernance' VAA. Bumps
+    -- @configEpoch@ like 'SetPaused'.
+    --
+    -- SECURITY: only for @admin == guardianGovernance@; otherwise the quorum could
+    -- pause a deployment it does not administer.
+    choice SetPausedByVaa : ContractId NttManager
+      with
+        executor      : Party
+        coreStateCid  : ContractId CoreState
+        replayNodeCid : ContractId GuardianGovernanceReplayNode
+        vaaBytes      : EncodedVaa
+      controller executor
+      do
+        checkVaaArgumentIsWellFormed vaaBytes
+        assertMsg "ntt: manager is not governance-adminned" (admin == guardianGovernance)
+        vaa <- verifyAndConsumeManagerGovernanceVaa this coreStateCid replayNodeCid vaaBytes
+        case parseNttGovernance vaa.payload of
+          SetPausedByGovernance
+            { chain, managerAddress = actionManagerAddress, configEpoch = actionConfigEpoch, newPaused } -> do
+            checkGovernanceActionTargetsThisConfiguration this chain actionManagerAddress actionConfigEpoch
+            create (nextConfigurationOf this) with paused = newPaused
+          _ -> abort "ntt governance: not a set-paused action"
+
+    -- | Repoint the committed registry factory after a registry upgrade re-creates
+    -- it under a new cid.
+    --
+    -- Burn/mint: gg, whose mint authority the factory wields, co-signs (as in
+    -- 'Wormhole.Ntt.Governance.RegisterManager') and the new factory must be the
+    -- canonical 'CoinFactory'; otherwise a mutable @admin@ could swap in a look-alike
+    -- that captures gg's authority. Lock/unlock: the transfer factory receives
+    -- @reserveCustodian@'s authority as sender, so @admin@ alone controls; on a
+    -- gg-adminned deployment the custodian is @nttCustody@ and the rotation is a
+    -- governance action (REDTEAM.md F1).
+    --
+    -- Bumps @configEpoch@, invalidating every authorization signed against the
+    -- superseded factory.
+    choice SetFactory : ContractId NttManager
+      with
+        newFactory : NttFactory
+      controller admin :: (if tokenConfig == BurnMint then [guardianGovernance] else [])
+      do
+        assertMsg "ntt: factory type does not match the token config"
+          (factoryMatchesConfig tokenConfig newFactory)
+        case tokenConfig of
+          BurnMint -> requireCanonicalFactory guardianGovernance newFactory
+          LockUnlock -> pure ()
+        create (nextConfigurationOf this) with factory = newFactory
+
+    -- | Hand the operational role to @newAdmin@ and, for lock/unlock, the reserve to
+    -- the 'reserveCustodianFor' @newAdmin@. Both admins authorize; the new admin
+    -- names the committed factory it vetted (@vettedFactory@ must match). Normally
+    -- run as propose-accept ('ProposeAdminTransfer' records the old admin's consent
+    -- in @pendingAdmin@; 'AcceptAdminTransfer' nests this choice).
+    --
+    -- Exactly the ledger balance moves from the tracked holdings to the new
+    -- custodian; the rest stays with the old one. The registry must take exactly the
+    -- balance from the old custodian and deliver exactly the balance to the new one;
+    -- the received holdings become the tracked list. The tracked holdings must cover
+    -- the balance; on a shortfall run 'TopUpCustody' (or, custodial,
+    -- 'AdoptCustodyHoldings') first.
+    --
+    -- Manager and transceiver addresses, the derived @namespace@, the transceiver
+    -- owner (gg) and the ledger do not depend on the current @admin@, so nothing
+    -- changes on the wire and no replay window opens; the ledger is recreated only to
+    -- hand its observership to @newAdmin@ ('SetAdmin').
+    --
+    -- Bumps @configEpoch@ and clears @pendingAdmin@: a pending transfer or
+    -- governance VAA from an earlier tenure stays invalid after the role comes back.
+    --
+    -- Transfer to @guardianGovernance@ is the quorum's custody opt-in: the balance
+    -- moves to @nttCustody@ and every admin operation becomes a governance action.
+    -- The same choice serves ordinary succession and gg handing the role back, which
+    -- moves the balance from @nttCustody@ to the new admin.
+    choice TransferAdmin : (ContractId NttManager, Optional (ContractId LockedLedger))
+      with
+        newAdmin      : Party
+        ledgerCid     : Optional (ContractId LockedLedger)  -- required for lock/unlock
+        vettedFactory : NttFactory
+        extraArgs     : ExtraArgs
+      controller admin, newAdmin
+      do
+        assertMsg "ntt: admin transfer to the current admin" (newAdmin /= admin)
+        assertMsg "ntt: the custody party cannot hold the admin role" (newAdmin /= nttCustody)
+        assertMsg "ntt: committed factory is not the one the new admin vetted"
+          (factory == vettedFactory)
+        let newReserveCustodian = reserveCustodianFor ReserveCustodyParties with
+              guardianGovernance, nttCustody, admin = newAdmin
+        assertMsg "ntt: guardianGovernance cannot own a lock/unlock reserve"
+          (newReserveCustodian /= guardianGovernance)
+        successorLedgerCid <- case tokenConfig of
+          BurnMint -> pure None
+          LockUnlock -> do
+            let lockedLedgerCid = fromSomeNote
+                  "ntt: ledger cid required for a lock/unlock admin transfer" ledgerCid
+            ledger <- resolveLedger this lockedLedgerCid
+            newCustodyHoldingCids <- if ledger.balance == 0.0
+              then pure []
+              else do
+                total <- sumCustodyHoldings this ledger.custodyHoldingCids
+                assertMsg "ntt: tracked custody holdings do not cover the locked balance; run TopUpCustody first"
+                  (total >= ledger.balance)
+                transferFactoryCid <- requireTransferFactory factory
+                (receivedCids, _keptByOldCustodianCids) <- executeSyncTransfer transferFactoryCid
+                  SyncTransfer with
+                    sender = reserveCustodian
+                    receiver = newReserveCustodian
+                    amount = ledger.balance
+                    instrumentId
+                    guardianGovernance
+                  SenderOutflowAndReceiverInflowEqualAmount
+                  ledger.custodyHoldingCids
+                  extraArgs
+                requireTrackableCustodyHoldings receivedCids
+            hintedLedgerCid <- exercise lockedLedgerCid SetCustodyHoldings with newCustodyHoldingCids
+            -- Hand the ledger observership to the incoming admin atomically.
+            Some <$> exercise hintedLedgerCid SetAdmin with newAdmin
+        successorManagerCid <- create (nextConfigurationOf this) with
+          admin = newAdmin
+          reserveCustodian = newReserveCustodian
+        pure (successorManagerCid, successorLedgerCid)
+
+    -- | The current admin's consent to hand the role to @newAdmin@: records
+    -- @pendingAdmin@. One transfer is pending at a time; retract it first to name
+    -- another party. Keeps @configEpoch@; any later epoch bump clears it.
+    choice ProposeAdminTransfer : ContractId NttManager
+      with
+        newAdmin : Party
+      controller admin
+      do
+        assertMsg "ntt: an admin transfer is already pending; retract it first" (pendingAdmin == None)
+        assertMsg "ntt: admin transfer to the current admin" (newAdmin /= admin)
+        assertMsg "ntt: the custody party cannot hold the admin role" (newAdmin /= nttCustody)
+        create this with pendingAdmin = Some newAdmin
+
+    -- | The admin withdraws the pending transfer. Keeps @configEpoch@.
+    choice RetractAdminTransfer : ContractId NttManager
+      controller admin
+      do
+        assertMsg "ntt: no pending admin transfer to retract" (isSome pendingAdmin)
+        create this with pendingAdmin = None
+
+    -- | The pending admin accepts: nests 'TransferAdmin' with the old admin's
+    -- authority from this manager's signatures and the new admin's from the
+    -- controller. The acceptor names the committed factory it vetted.
+    nonconsuming choice AcceptAdminTransfer : (ContractId NttManager, Optional (ContractId LockedLedger))
+      with
+        newAdmin      : Party
+        ledgerCid     : Optional (ContractId LockedLedger)  -- required for lock/unlock
+        vettedFactory : NttFactory
+        extraArgs     : ExtraArgs
+      controller newAdmin
+      do
+        assertMsg "ntt: no pending admin transfer to the accepting party" (pendingAdmin == Some newAdmin)
+        exercise self TransferAdmin with newAdmin, ledgerCid, vettedFactory, extraArgs
+
+    -- | Governance-VAA-gated admin acceptance: any @executor@ relays a signed
+    -- 'Wormhole.Ntt.Payload.AcceptAdminToGovernance' VAA while gg is the pending
+    -- admin, with no live gg signature: gg's side is inherited from this
+    -- manager's signatories, the old admin's consent from @pendingAdmin@.
+    --
+    -- @configEpoch@ in the action pins the configuration the quorum vetted: a
+    -- factory, peer or admin change between vetting and relay invalidates the VAA.
+    nonconsuming choice AcceptAdminTransferByVaa : (ContractId NttManager, Optional (ContractId LockedLedger))
+      with
+        executor      : Party
+        coreStateCid  : ContractId CoreState
+        replayNodeCid : ContractId GuardianGovernanceReplayNode
+        vaaBytes      : EncodedVaa
+        ledgerCid     : Optional (ContractId LockedLedger)  -- required for lock/unlock
+        extraArgs     : ExtraArgs
+      controller executor
+      do
+        checkVaaArgumentIsWellFormed vaaBytes
+        assertMsg "ntt: accept-admin-by-vaa: the pending admin transfer is not to guardianGovernance"
+          (pendingAdmin == Some guardianGovernance)
+        vaa <- verifyAndConsumeManagerGovernanceVaa this coreStateCid replayNodeCid vaaBytes
+
+        -- Register, rotate and set-peer VAAs must abort here, although
+        -- 'RotateToCanonicalFactory' shares this action's byte layout.
+        case parseNttGovernance vaa.payload of
+          AcceptAdminToGovernance chain targetManagerAddress actionConfigEpoch ->
+            checkGovernanceActionTargetsThisConfiguration this chain targetManagerAddress actionConfigEpoch
+          SetPeerByGovernance {} -> abort "ntt governance: wrong action for AcceptAdminTransferByVaa"
+          _ -> abort "ntt governance: not an accept-admin action"
+
+        exercise self TransferAdmin with
+          newAdmin = guardianGovernance
+          ledgerCid
+          vettedFactory = factory
+          extraArgs
+
+    -- | Governance-VAA-gated handoff of a gg-adminned deployment to a party: any
+    -- @executor@ relays a 'Wormhole.Ntt.Payload.ProposeAdminTransferByGovernance'
+    -- VAA, which records @pendingAdmin@. The named party completes with
+    -- 'AcceptAdminTransfer'; for lock/unlock the reserve moves from @nttCustody@ to
+    -- it there. Bumps @configEpoch@.
+    --
+    -- SECURITY: only for @admin == guardianGovernance@; the quorum never names the
+    -- admin of a deployment it does not administer.
+    choice ProposeAdminTransferByVaa : ContractId NttManager
+      with
+        executor      : Party
+        coreStateCid  : ContractId CoreState
+        replayNodeCid : ContractId GuardianGovernanceReplayNode
+        vaaBytes      : EncodedVaa
+      controller executor
+      do
+        checkVaaArgumentIsWellFormed vaaBytes
+        assertMsg "ntt: manager is not governance-adminned" (admin == guardianGovernance)
+        vaa <- verifyAndConsumeManagerGovernanceVaa this coreStateCid replayNodeCid vaaBytes
+        case parseNttGovernance vaa.payload of
+          ProposeAdminTransferByGovernance
+            { chain, managerAddress = actionManagerAddress, configEpoch = actionConfigEpoch, newAdmin } -> do
+            checkGovernanceActionTargetsThisConfiguration this chain actionManagerAddress actionConfigEpoch
+            assertMsg "ntt governance: the new admin is guardianGovernance" (newAdmin /= guardianGovernance)
+            assertMsg "ntt: the custody party cannot hold the admin role" (newAdmin /= nttCustody)
+            assertMsg "ntt: an admin transfer is already pending; retract it first" (pendingAdmin == None)
+            create (nextConfigurationOf this) with pendingAdmin = Some newAdmin
+          _ -> abort "ntt governance: not a propose-admin-transfer action"
+
+    -- | Quorum-driven peer edit for gg-adminned deployments; nests SetPeer, so it broadcasts.
+    nonconsuming choice SetPeerByVaa : (ContractId NttManager, WormholeMessage)
+      with
+        executor              : Party
+        coreStateCid          : ContractId CoreState
+        replayNodeCid         : ContractId GuardianGovernanceReplayNode
+        vaaBytes              : EncodedVaa
+        transceiverEmitterCid : ContractId Emitter
+        consistencyLevel      : Int
+        feeAllocation         : Optional (ContractId Allocation, ExtraArgs)
+      controller executor
+      do
+        checkVaaArgumentIsWellFormed vaaBytes
+        vaa <- verifyAndConsumeManagerGovernanceVaa this coreStateCid replayNodeCid vaaBytes
+        case parseNttGovernance vaa.payload of
+          SetPeerByGovernance
+            { chain, managerAddress = actionManagerAddress, configEpoch = actionConfigEpoch
+            , peerChain, peerManagerAddress, peerTransceiverAddress, peerDecimals
+            } -> do
+            checkGovernanceActionTargetsThisConfiguration this chain actionManagerAddress actionConfigEpoch
+            assertMsg "ntt: manager is not governance-adminned" (admin == guardianGovernance)
+            exercise self SetPeer with
+              chainId = peerChain
+              peer = Peer with
+                managerAddress = peerManagerAddress
+                transceiverAddress = peerTransceiverAddress
+                decimals = peerDecimals
+              transceiverEmitterCid
+              coreStateCid
+              consistencyLevel
+              payer = executor
+              feeAllocation
+          AcceptAdminToGovernance {} -> abort "ntt governance: wrong action for SetPeerByVaa"
+          RegisterBurnMintManager {} -> abort "ntt governance: wrong action for SetPeerByVaa"
+          RotateToCanonicalFactory {} -> abort "ntt governance: wrong action for SetPeerByVaa"
+          SetPausedByGovernance {} -> abort "ntt governance: wrong action for SetPeerByVaa"
+          ProposeAdminTransferByGovernance {} -> abort "ntt governance: wrong action for SetPeerByVaa"
+
+    -- | Governance-VAA-gated factory rotation for burn/mint deployments: the quorum
+    -- vets a (chain, managerAddress, configEpoch) rotation off-chain and any
+    -- @executor@ relays it with no live gg signature, as in 'SetPeerByVaa'. A
+    -- gg-adminned deployment has no other relayer. Lock/unlock uses 'SetFactory'.
+    choice SetFactoryByVaa : ContractId NttManager
+      with
+        executor      : Party
+        newFactory    : NttFactory
+        coreStateCid  : ContractId CoreState
+        replayNodeCid : ContractId GuardianGovernanceReplayNode
+        vaaBytes      : EncodedVaa
+        extraArgs     : ExtraArgs
+      controller executor
+      do
+        checkVaaArgumentIsWellFormed vaaBytes
+        assertMsg "ntt: SetFactoryByVaa is only for gg-minted burn/mint deployments"
+          (tokenConfig == BurnMint)
+        vaa <- verifyAndConsumeManagerGovernanceVaa this coreStateCid replayNodeCid vaaBytes
+        case parseNttGovernance vaa.payload of
+          RotateToCanonicalFactory chain targetManagerAddress actionConfigEpoch ->
+            checkGovernanceActionTargetsThisConfiguration this chain targetManagerAddress actionConfigEpoch
+          _ -> abort "ntt governance: not a rotate-to-canonical-factory action"
+
+        requireCanonicalFactory guardianGovernance newFactory
+        create (nextConfigurationOf this) with factory = newFactory
+
+    -- | Outbound transfer: trims the amount to wire form, moves @user@'s tokens (lock
+    -- into the custodian's reserve and credit the 'LockedLedger', or burn with
+    -- change), and publishes the NTT message through the transceiver 'Emitter'.
+    --
+    -- @user@ is the sole controller and self-pays the message fee (as @payer@ it
+    -- co-controls the nested 'PublishMessage'). The 'Emitter' owner's authority (gg) is
+    -- inherited from the manager's signatories, so 'TransferAdmin' never breaks it.
+    -- The rest of the body runs on the manager's inherited authority; the CIP-56
+    -- factory checks that the input holdings belong to @user@.
+    --
+    -- Message id is the transceiver's next sequence number, read from the 'Emitter'
+    -- fetched in the publishing transaction, so it equals the VAA sequence and is
+    -- unique per transceiver.
+    --
+    -- @expectedManagerAddress@ pins the intended deployment, as 'RegisterEmitter'
+    -- pins its registry with @expectedGuardianGovernance@. The user's participant
+    -- typically cannot read this contract (an off-ledger service discloses the cid),
+    -- and registration is permissionless with gg signing every manager, so a
+    -- look-alike deployment under another admin custodian is equally genuine. The
+    -- choice aborts before any token moves unless the manager has the user's trusted
+    -- address.
+    --
+    -- @expectedRecipientManagerAddress@ pins the destination deployment the caller
+    -- selected: the peer manager for @recipientChain@ must equal it, so a stale or
+    -- wrong peer aborts before any token moves.
+    nonconsuming choice Transfer : WormholeMessage
+      with
+        user                  : Party
+        transceiverEmitterCid : ContractId Emitter
+        coreStateCid          : ContractId CoreState
+        ledgerCid             : Optional (ContractId LockedLedger)  -- required for lock/unlock
+        recipientChain        : Int
+        recipientAddress      : UniversalAddress
+        rawAmount             : Decimal  -- whole units at tokenDecimals
+        nonce                 : Int
+        consistencyLevel      : Int
+        inputHoldingCids      : [ContractId Holding]
+        feeAllocation         : Optional (ContractId Allocation, ExtraArgs)  -- message fee; None at fee 0
+        extraArgs             : ExtraArgs
+        expectedManagerAddress : NttManagerAddress
+        expectedRecipientManagerAddress : NttManagerAddress
+      controller user
+      do
+        assertMsg "ntt: deployment is paused" (not paused)
+        assertMsg "ntt: manager address does not match the caller's expected manager"
+          (expectedManagerAddress == managerAddress)
+        -- Uint8 and uint32 on the wire; the watcher drops out-of-range messages.
+        assertMsg "ntt: consistency level must be a uint8" (checkFitsUint8 consistencyLevel)
+        assertMsg "ntt: nonce must be a uint32" (checkFitsUint32 nonce)
+        assertMsg "ntt: recipient address is not a well-formed UniversalAddress"
+          (checkHexValueIsWellFormed recipientAddress)
+        assertMsg "ntt: recipient address must be non-zero"
+          (not (isZeroAddress recipientAddress))
+        let peer = fromSomeNote ("ntt: no peer for chain " <> show recipientChain)
+                     (Map.lookup recipientChain peers)
+        assertMsg "ntt: peer manager for the recipient chain is not the expected destination manager"
+          (peer.managerAddress == expectedRecipientManagerAddress)
+        assertMsg "ntt: rawAmount must be a whole number" (checkDecimalIsWholeNumber rawAmount)
+        assertMsg "ntt: rawAmount must be positive" (rawAmount > 0.0)
+        let trimmed = trimAmountTo rawAmount tokenDecimals peer.decimals
+            amount = trimmedToDecimal trimmed
+        assertMsg "ntt: transfer amount is zero after trimming" (amount > 0.0)
+        -- Dust check: the trimmed amount must rescale to exactly @rawAmount@, so
+        -- the amount locked or burned equals what the peer releases or mints.
+        assertMsg "ntt: transfer amount has dust the peer cannot represent"
+          (untrimToDecimals trimmed tokenDecimals == rawAmount)
+        transceiver <- fetch transceiverEmitterCid
+        assertMsg "ntt: transceiver emitter is not this deployment's"
+          (transceiver.owner == guardianGovernance
+            && transceiver.guardianGovernance == guardianGovernance
+            && transceiver.emitterId == transceiverEmitterId)
+        case tokenConfig of
+          -- Lock: move holdings to the custodian, track the received holdings,
+          -- credit the ledger, atomically.
+          LockUnlock -> do
+            let lockedLedgerCid = fromSomeNote
+                  "ntt: ledger cid required for a lock/unlock transfer" ledgerCid
+                custodian = reserveCustodian
+            transferFactoryCid <- requireTransferFactory factory
+            ledger <- resolveLedger this lockedLedgerCid
+            requireOwnSenderHoldings this user inputHoldingCids
+            (depositCids, _) <- executeSyncTransfer transferFactoryCid
+              SyncTransfer with
+                sender = user
+                receiver = custodian
+                amount
+                instrumentId
+                guardianGovernance
+              ReceiverHoldingsSumToAmount
+              inputHoldingCids
+              extraArgs
+            newCustodyHoldingCids <- trackReceivedCustodyHoldings this transferFactoryCid
+              ledger depositCids extraArgs
+            _ <- exercise lockedLedgerCid Credit with amount, newCustodyHoldingCids
+            pure ()
+          -- Burn exactly the wire amount; return the rest as change.
+          BurnMint -> do
+            burnMintFactoryCid <- requireBurnMintFactory factory
+            assertMsg "ntt: duplicate input holding" (unique inputHoldingCids)
+            holdingAmounts <- forA inputHoldingCids \cid -> do
+              holdingView <- view <$> fetch cid
+              assertMsg "ntt: burn holding not owned by sender" (holdingView.owner == user)
+              assertMsg "ntt: burn holding instrument mismatch" (holdingView.instrumentId == instrumentId)
+              assertMsg "ntt: burn holding is locked" (holdingView.lock == None)
+              pure holdingView.amount
+            let total = sum holdingAmounts
+            assertMsg "ntt: input holdings do not cover the burn amount" (total >= amount)
+            let change = total - amount
+                outputs =
+                  if change == 0.0
+                    then []
+                    else [ BurnMintOutput with owner = user, amount = change, context = extraArgs.context ]
+            -- Controllers are the factory's view admin plus @extraActors@; the canonical
+            -- 'CoinFactory' pins the view admin to gg, so the body carries {gg, user}.
+            _ <- exercise burnMintFactoryCid BurnMintFactory_BurnMint with
+              expectedAdmin = guardianGovernance
+              instrumentId
+              inputHoldingCids
+              outputs
+              extraActors = [user]
+              extraArgs
+            pure ()
+        let nativeTransfer = NativeTokenTransfer with
+              decimals = trimmed.decimals
+              amount = trimmed.amount
+              sourceToken = tokenAddress
+              recipientAddress
+              recipientChain
+              additionalPayload = mempty
+            managerMessage = NttManagerMessage with
+              id = parseHexBytesAsOrAbort (intToBytesN transceiver.sequence 32)
+              sender = partyAddressFor user
+              payload = encodeNativeTokenTransfer nativeTransfer
+            transceiverMessage = WormholeTransceiverMessage with
+              sourceManager = managerAddress
+              recipientManager = peer.managerAddress
+              managerPayload = encodeNttManagerMessage managerMessage
+              transceiverPayload = mempty
+        (_, publishedMessage) <- exercise transceiverEmitterCid PublishMessage with
+          payload = encodeWormholeTransceiverMessage transceiverMessage
+          nonce
+          consistencyLevel
+          coreStateCid
+          payer = user
+          feeAllocation
+        pure publishedMessage
+
+    -- | Inbound unlock (lock/unlock), permissionless. Any @executor@ relays the VAA;
+    -- 'verifyInboundTransfer' is the gate. Spends the ledger's tracked custody
+    -- holdings; the sender change becomes the tracked list. 'Debit' rejects amounts
+    -- above the balance, so a deployment never pays out more than it locked. Returns
+    -- the successor ledger cid and the transfer.
+    --
+    -- The amount is checked on the custodian side ('SenderOutflowEqualsAmount'):
+    -- only the recipient and the registry can fetch the recipient's new holding.
+    nonconsuming choice Release : (ContractId LockedLedger, NativeTokenTransfer)
+      with
+        executor         : Party
+        coreStateCid     : ContractId CoreState
+        replayNodeCid    : ContractId GuardianGovernanceReplayNode
+        vaaBytes         : EncodedVaa
+        recipient        : Party
+        ledgerCid        : ContractId LockedLedger
+        extraArgs        : ExtraArgs
+      controller executor
+      do
+        assertMsg "ntt: deployment is paused" (not paused)
+        assertMsg "ntt: release is only for lock/unlock deployments"
+          (tokenConfig == LockUnlock)
+        ledger <- resolveLedger this ledgerCid
+        nativeTransfer <- verifyInboundTransfer this executor coreStateCid replayNodeCid vaaBytes recipient
+        let releaseAmount = untrimToDecimal nativeTransfer.amount nativeTransfer.decimals tokenDecimals
+        assertMsg "ntt: received amount is zero at this token's decimals"
+          (releaseAmount > 0.0)
+        assertMsg "ntt: release exceeds this deployment's locked balance"
+          (releaseAmount <= ledger.balance)
+        assertMsg "ntt: the ledger tracks no custody holdings; run TopUpCustody"
+          (not (null ledger.custodyHoldingCids))
+        -- Body carries every signatory's authority: holdings spent must be the
+        -- reserve custodian's own.
+        _ <- sumCustodyHoldings this ledger.custodyHoldingCids
+        transferFactoryCid <- requireTransferFactory factory
+        (_, changeCids) <- executeSyncTransfer transferFactoryCid
+          SyncTransfer with
+            sender = reserveCustodian
+            receiver = recipient
+            amount = releaseAmount
+            instrumentId
+            guardianGovernance
+          SenderOutflowEqualsAmount
+          ledger.custodyHoldingCids
+          extraArgs
+        newCustodyHoldingCids <- requireTrackableCustodyHoldings changeCids
+        successorLedgerCid <- exercise ledgerCid Debit with
+          amount = releaseAmount
+          newCustodyHoldingCids
+        pure (successorLedgerCid, nativeTransfer)
+
+    -- | Merge the ledger's tracked holdings into the custodian's own holdings with
+    -- one self-transfer, which also refreshes an idle Canton Coin pot (REDTEAM.md
+    -- F4). Permissionless; it merges only this ledger's tracked list. A merge
+    -- can cost the reserve registry fees, so a run needs
+    -- 'custodyConsolidationInterval' of ledger time since the last one.
+    nonconsuming choice ConsolidateCustody : ContractId LockedLedger
+      with
+        caller    : Party
+        ledgerCid : ContractId LockedLedger
+        extraArgs : ExtraArgs
+      controller caller
+      do
+        assertMsg "ntt: consolidation is only for lock/unlock deployments"
+          (tokenConfig == LockUnlock)
+        ledger <- resolveLedger this ledgerCid
+        assertMsg "ntt: the ledger tracks no custody holdings to consolidate"
+          (not (null ledger.custodyHoldingCids))
+        consolidatedAt <- getTime
+        case ledger.lastConsolidatedAt of
+          None -> pure ()
+          Some lastConsolidatedAt -> assertMsg "ntt: custody was consolidated less than the consolidation interval ago"
+            (consolidatedAt >= addRelTime lastConsolidatedAt custodyConsolidationInterval)
+        transferFactoryCid <- requireTransferFactory factory
+        newCustodyHoldingCids <- mergeCustodyHoldings this transferFactoryCid ledger.custodyHoldingCids extraArgs
+        exercise ledgerCid RecordConsolidation with newCustodyHoldingCids, consolidatedAt
+
+    -- | Permissionless top-up: @donor@ transfers @amount@ of its own holdings to the
+    -- reserve custodian, and the received holdings merge with the tracked ones. The
+    -- ledger balance stays. Restores a reserve eroded by registry fees.
+    nonconsuming choice TopUpCustody : ContractId LockedLedger
+      with
+        donor             : Party
+        ledgerCid         : ContractId LockedLedger
+        amount            : Decimal
+        donorHoldingCids  : [ContractId Holding]
+        extraArgs         : ExtraArgs
+      controller donor
+      do
+        assertMsg "ntt: top-up is only for lock/unlock deployments"
+          (tokenConfig == LockUnlock)
+        assertMsg "ntt: top-up amount must be positive" (amount > 0.0)
+        ledger <- resolveLedger this ledgerCid
+        receivedCids <- receiveDonation this donor amount donorHoldingCids extraArgs
+        transferFactoryCid <- requireTransferFactory factory
+        newCustodyHoldingCids <- trackReceivedCustodyHoldings this transferFactoryCid
+          ledger receivedCids extraArgs
+        exercise ledgerCid SetCustodyHoldings with newCustodyHoldingCids
+
+    -- | Permissionless repair: @donor@ transfers at least the ledger balance of its
+    -- own holdings to the reserve custodian, and the received holdings replace the
+    -- tracked list. The holdings tracked before stay with the custodian, untracked.
+    -- Repairs a list that names an archived holding, e.g. Canton Coin dust that
+    -- the DSO expired (REDTEAM.md F4); a gg-adminned deployment's repair path.
+    nonconsuming choice ReplaceCustodyByDonation : ContractId LockedLedger
+      with
+        donor            : Party
+        ledgerCid        : ContractId LockedLedger
+        amount           : Decimal
+        donorHoldingCids : [ContractId Holding]
+        extraArgs        : ExtraArgs
+      controller donor
+      do
+        assertMsg "ntt: replacement is only for lock/unlock deployments"
+          (tokenConfig == LockUnlock)
+        ledger <- resolveLedger this ledgerCid
+        assertMsg "ntt: a replacing donation must cover the locked balance"
+          (amount >= ledger.balance)
+        assertMsg "ntt: a replacing donation must be positive" (amount > 0.0)
+        receivedCids <- receiveDonation this donor amount donorHoldingCids extraArgs
+        newCustodyHoldingCids <- requireTrackableCustodyHoldings receivedCids
+        exercise ledgerCid SetCustodyHoldings with newCustodyHoldingCids
+
+    -- | A custodial admin replaces the tracked list with holdings the custodian
+    -- owns, together covering the ledger balance. Repairs a list that names an
+    -- archived holding. A gg-adminned deployment uses 'ReplaceCustodyByDonation'.
+    nonconsuming choice ReplaceCustodyHoldings : ContractId LockedLedger
+      with
+        ledgerCid              : ContractId LockedLedger
+        replacementHoldingCids : [ContractId Holding]
+      controller admin
+      do
+        assertMsg "ntt: replacement is only for lock/unlock deployments"
+          (tokenConfig == LockUnlock)
+        assertMsg "ntt: a gg-adminned deployment replaces with ReplaceCustodyByDonation"
+          (admin /= guardianGovernance)
+        assertMsg "ntt: no replacement holdings" (not (null replacementHoldingCids))
+        ledger <- resolveLedger this ledgerCid
+        total <- sumCustodyHoldings this replacementHoldingCids
+        assertMsg "ntt: replacement holdings do not cover the locked balance"
+          (total >= ledger.balance)
+        newCustodyHoldingCids <- requireTrackableCustodyHoldings replacementHoldingCids
+        exercise ledgerCid SetCustodyHoldings with newCustodyHoldingCids
+
+    -- | A custodial admin adds holdings it already owns as the reserve custodian to
+    -- the tracked list: top-up or repair after a registry reorganization. Each
+    -- holding must be the custodian's own, of this instrument and unlocked. A
+    -- gg-adminned deployment uses 'TopUpCustody'.
+    nonconsuming choice AdoptCustodyHoldings : ContractId LockedLedger
+      with
+        ledgerCid          : ContractId LockedLedger
+        adoptedHoldingCids : [ContractId Holding]
+      controller admin
+      do
+        assertMsg "ntt: adoption is only for lock/unlock deployments"
+          (tokenConfig == LockUnlock)
+        assertMsg "ntt: a gg-adminned deployment tops up with TopUpCustody"
+          (admin /= guardianGovernance)
+        assertMsg "ntt: no holdings to adopt" (not (null adoptedHoldingCids))
+        ledger <- resolveLedger this ledgerCid
+        _ <- sumCustodyHoldings this adoptedHoldingCids
+        newCustodyHoldingCids <- requireTrackableCustodyHoldings
+          (ledger.custodyHoldingCids <> adoptedHoldingCids)
+        exercise ledgerCid SetCustodyHoldings with newCustodyHoldingCids
+
+    -- | Inbound mint (burn/mint), permissionless. Any @executor@ relays the VAA;
+    -- 'verifyInboundTransfer' is the gate. Runs inside the recipient's standing
+    -- 'DepositPreapproval' (matched to recipient and instrument), which supplies the
+    -- recipient's signature while the manager supplies gg's instrument-admin
+    -- authority, so the recipient can be offline. Without opt-in the transaction
+    -- aborts before the digest is consumed and the VAA stays deliverable.
+    nonconsuming choice Mint : NativeTokenTransfer
+      with
+        executor              : Party
+        coreStateCid          : ContractId CoreState
+        replayNodeCid         : ContractId GuardianGovernanceReplayNode
+        vaaBytes              : EncodedVaa
+        recipient             : Party
+        depositPreapprovalCid : ContractId DepositPreapproval
+        extraArgs             : ExtraArgs
+      controller executor
+      do
+        assertMsg "ntt: deployment is paused" (not paused)
+        assertMsg "ntt: mint is only for burn/mint deployments"
+          (tokenConfig == BurnMint)
+        nativeTransfer <- verifyInboundTransfer this executor coreStateCid replayNodeCid vaaBytes recipient
+        preapproval <- fetch depositPreapprovalCid
+        assertMsg "ntt: deposit pre-approval is not for this recipient"
+          (preapproval.owner == recipient)
+        assertMsg "ntt: deposit pre-approval is for a different instrument"
+          (preapproval.instrumentId == instrumentId)
+        let mintAmount = untrimToDecimal nativeTransfer.amount nativeTransfer.decimals tokenDecimals
+        assertMsg "ntt: received amount is zero at this token's decimals"
+          (mintAmount > 0.0)
+        burnMintFactoryCid <- requireBurnMintFactory factory
+        exercise depositPreapprovalCid Deposit with
+          amount = mintAmount
+          factoryCid = burnMintFactoryCid
+          extraArgs
+        pure nativeTransfer

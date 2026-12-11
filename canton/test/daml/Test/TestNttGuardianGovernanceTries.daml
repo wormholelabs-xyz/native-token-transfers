@@ -1,0 +1,209 @@
+-- | The NTT tries on wormhole-core 0.15.0: each NTT manager trie and each NTT governance trie is a
+-- 'GuardianGovernanceReplayNode' trie. NTT consumes into them through 'VerifyAndConsumeGuardianGovernanceVAA'
+-- and claims a manager trie root through 'ClaimGuardianGovernanceReplayRoot'.
+module Test.TestNttGuardianGovernanceTries where
+
+import Daml.Script hiding (AnyContractId)
+import DA.Assert ((===))
+import DA.Foldable (forA_)
+import DA.Set qualified as Set
+import DA.Text qualified as T
+
+import Splice.Api.Token.HoldingV1 (InstrumentId (..))
+import Wormhole.Core.Bytes (EncodedVaa)
+import Wormhole.Core.Replay
+  ( GuardianGovernanceReplayNode (..), ReplayNode (..), checkGuardianGovernanceReplayNodeRecordsDigest
+  , checkReplayNamespaceIsGuardianGovernanceOwned, checkReplayNamespaceIsNttGovernance, checkReplayNamespaceIsNttManager
+  , claimedRootDigest, claimedRootsNamespace, coreGovernanceReplayNamespace, nttGovernanceReplayNamespacePrefix
+  , nttManagerReplayNamespacePrefix )
+import Wormhole.Core.State (ClaimGuardianGovernanceReplayRoot (..), VerifyAndConsumeGuardianGovernanceVAA (..), minimumClaimFee)
+import Wormhole.Core.VAA (parseVAA)
+import Wormhole.Ntt.Governance (nttGovernanceReplayNamespaceFor)
+import Wormhole.Ntt.Manager
+import Wormhole.Ntt.Payload (NttGovernanceAction (..))
+import Test.TestConfigEpoch (handToGuardianGovernance, managerCidAt)
+import Test.TestCore (claimedRootsNodeCovering, payOnboardingFeeThrough)
+import Test.TestNtt (cantonChainId, coreRegistries, testNttGovernanceRootIdentity)
+import Test.TestNttOperatorIndependence (checkFailsOnMissingAuthorization, discardResult, mintWithReplayNode)
+import Test.TestRedTeam
+import Test.TestReplay (guardianGovernanceTrieNodeCovering, rootPrefix)
+
+data NttNamespaceCase = NttNamespaceCase with
+    caseName                : Text
+    namespace               : Text
+    expectedIsNttManager    : Bool
+    expectedIsNttGovernance : Bool
+
+-- | 'nttDeploymentNamespaceFor' and 'nttGovernanceReplayNamespaceFor' land in the core's closed
+-- 'GuardianGovernanceReplayNode' namespace set, under the core's prefixes.
+testNttNamespacesAreGuardianGovernanceOwned : Script ()
+testNttNamespacesAreGuardianGovernanceOwned = do
+  instrumentAdmin <- allocateParty "NamespaceInstrumentAdmin"
+  admin <- allocateParty "NamespaceAdmin"
+  let instrumentId = InstrumentId with admin = instrumentAdmin, id = "USDX"
+      managerNamespace = nttLockUnlockNamespaceFor instrumentId admin 0
+      burnMintNamespace = nttBurnMintNamespaceFor instrumentId
+      governanceNamespace = nttGovernanceReplayNamespaceFor testNttGovernanceRootIdentity
+      cases =
+        [ NttNamespaceCase "manager namespace" managerNamespace True False
+        , NttNamespaceCase "burn/mint manager namespace" burnMintNamespace True False
+        , NttNamespaceCase "burn/mint manager namespace in upper case" (T.asciiToUpper burnMintNamespace) False False
+        , NttNamespaceCase "NTT governance namespace" governanceNamespace False True
+        , NttNamespaceCase "manager namespace without its last nibble" (T.take (T.length managerNamespace - 1) managerNamespace) False False
+        , NttNamespaceCase "NTT governance namespace with an extra nibble" (governanceNamespace <> "0") False False
+        , NttNamespaceCase "manager namespace in upper case" (T.asciiToUpper managerNamespace) False False
+        ]
+  (nttManagerReplayNamespacePrefix `T.isPrefixOf` managerNamespace) === True
+  (nttGovernanceReplayNamespacePrefix `T.isPrefixOf` governanceNamespace) === True
+  forA_ cases \namespaceCase -> do
+    assertMsg (namespaceCase.caseName <> ": checkReplayNamespaceIsNttManager")
+      (checkReplayNamespaceIsNttManager namespaceCase.namespace == namespaceCase.expectedIsNttManager)
+    assertMsg (namespaceCase.caseName <> ": checkReplayNamespaceIsNttGovernance")
+      (checkReplayNamespaceIsNttGovernance namespaceCase.namespace == namespaceCase.expectedIsNttGovernance)
+    assertMsg (namespaceCase.caseName <> ": checkReplayNamespaceIsGuardianGovernanceOwned")
+      (checkReplayNamespaceIsGuardianGovernanceOwned namespaceCase.namespace
+        == (namespaceCase.expectedIsNttManager || namespaceCase.expectedIsNttGovernance))
+
+data DeploymentKind = DeploymentKind with
+    kindName : Text
+    deployAs : RedTeamEnv -> Party -> Script (ContractId NttManager)
+
+deploymentKinds : [DeploymentKind]
+deploymentKinds = [DeploymentKind "burn/mint" deployBurnMint, DeploymentKind "lock/unlock" deployLockUnlock]
+
+-- | A registration roots the manager trie as one empty 'GuardianGovernanceReplayNode' with gg as sole
+-- signatory and records the (gg, namespace) claim digest. The deployment namespace holds zero 'ReplayNode's.
+testRegistrationRootsTheManagerTrieAsAGuardianGovernanceNode : Script ()
+testRegistrationRootsTheManagerTrieAsAGuardianGovernanceNode =
+  forA_ deploymentKinds \kind -> do
+    env <- redTeamSetupWithPartyHintPrefix "GgTrie"
+    admin <- allocateParty "GgTrieAdmin"
+    manager <- kind.deployAs env admin >>= managerOf env
+    managerTrieNodes <- filter (\(_, node) -> node.namespace == manager.namespace)
+      <$> query @GuardianGovernanceReplayNode env.gg
+    case managerTrieNodes of
+      [(_, root)] -> do
+        root === GuardianGovernanceReplayNode with
+          guardianGovernance = env.gg, namespace = manager.namespace, prefix = rootPrefix, consumed = Set.empty
+        signatory root === [env.gg]
+        observer root === []
+      found -> abort (kind.kindName <> ": expected one manager trie node, found " <> show (length found))
+    integratorNodes <- filter (\(_, node) -> node.namespace == manager.namespace) <$> query @ReplayNode env.gg
+    assertMsg (kind.kindName <> ": a ReplayNode holds the deployment namespace") (null integratorNodes)
+    claimedRootsNodes <- filter (\(_, node) -> node.namespace == claimedRootsNamespace)
+      <$> query @GuardianGovernanceReplayNode env.gg
+    let recordingClaimedRootsNodes =
+          filter (\(_, node) -> checkGuardianGovernanceReplayNodeRecordsDigest node (claimedRootDigest env.gg manager.namespace))
+            claimedRootsNodes
+    length recordingClaimedRootsNodes === 1
+
+-- | An inbound 'Mint' records its digest in the manager trie and takes only a node of that trie.
+testInboundTransferConsumesOnlyIntoTheManagerTrie : Script ()
+testInboundTransferConsumesOnlyIntoTheManagerTrie = do
+  env <- redTeamSetupWithPartyHintPrefix "GgInbound"
+  admin <- allocateParty "GgInboundAdmin"
+  otherAdmin <- allocateParty "GgInboundOtherAdmin"
+  recipient <- allocateParty "GgInboundRecipient"
+  relayer <- allocateParty "GgInboundRelayer"
+  managerCid <- deployBurnMint env admin
+  manager <- managerOf env managerCid
+  otherManager <- deployBurnMint env otherAdmin >>= managerOf env
+  mintVaa <- signInboundTransfer env.guardianKey (inboundTransferTo manager.managerAddress recipient 1 50000000)
+  let mintDigest = (parseVAA mintVaa).hash
+  (otherManagerNodeCid, _) <- guardianGovernanceTrieNodeCovering env.gg otherManager.namespace mintDigest
+  (nttGovernanceNodeCid, _) <- guardianGovernanceTrieNodeCovering env.gg (nttGovernanceReplayNamespaceFor testNttGovernanceRootIdentity) mintDigest
+  (coreGovernanceNodeCid, _) <- guardianGovernanceTrieNodeCovering env.gg coreGovernanceReplayNamespace mintDigest
+  (claimedRootsNodeCid, _) <- guardianGovernanceTrieNodeCovering env.gg claimedRootsNamespace mintDigest
+  checkAttacksRejected
+    [ AttackCase "node of another deployment's manager trie" "replay node namespace mismatch" $
+        mintWithReplayNode env managerCid relayer recipient otherManagerNodeCid mintVaa
+    , AttackCase "node of the NTT governance trie" "replay node namespace mismatch" $
+        mintWithReplayNode env managerCid relayer recipient nttGovernanceNodeCid mintVaa
+    , AttackCase "node of the core governance trie" "replay node namespace mismatch" $
+        mintWithReplayNode env managerCid relayer recipient coreGovernanceNodeCid mintVaa
+    , AttackCase "node of the claimed-roots tree" "replay node namespace mismatch" $
+        mintWithReplayNode env managerCid relayer recipient claimedRootsNodeCid mintVaa
+    ]
+  mintAttempt env managerCid (inboundCallBy env relayer recipient) mintVaa >>= expectAccepted "mint"
+  (_, recordingNode) <- guardianGovernanceTrieNodeCovering env.gg manager.namespace mintDigest
+  checkGuardianGovernanceReplayNodeRecordsDigest recordingNode mintDigest === True
+  checkAttacksRejected
+    [ AttackCase "replay through the manager trie" "digest already consumed" $
+        mintAttempt env managerCid (inboundCallBy env relayer recipient) mintVaa ]
+
+setPausedByVaaWithReplayNode
+  : RedTeamEnv -> Party -> ContractId NttManager -> ContractId GuardianGovernanceReplayNode -> EncodedVaa
+  -> Script (Either SubmitError ())
+setPausedByVaaWithReplayNode env relayer managerCid replayNodeCid vaaBytes =
+  discardResult $ trySubmit (withReads env [relayer] []) do
+    exerciseCmd managerCid SetPausedByVaa with
+      executor = relayer
+      coreStateCid = env.coreStateCid
+      replayNodeCid
+      vaaBytes
+
+-- | A manager governance VAA (pause, action 5) records its digest in the manager trie and takes only a
+-- node of the manager trie. The NTT governance trie stays unchanged.
+testManagerGovernanceConsumesOnlyIntoTheManagerTrie : Script ()
+testManagerGovernanceConsumesOnlyIntoTheManagerTrie = do
+  env <- redTeamSetupWithPartyHintPrefix "GgPause"
+  admin <- allocateParty "GgPauseAdmin"
+  relayer <- allocateParty "GgPauseRelayer"
+  managerCid <- deployBurnMint env admin
+  managerCid <- handToGuardianGovernance env relayer managerCid 1
+  manager <- managerOf env managerCid
+  pauseVaa <- governanceVaa env 2 SetPausedByGovernance with
+    chain = cantonChainId, managerAddress = manager.managerAddress, configEpoch = manager.configEpoch, newPaused = True
+  let pauseDigest = (parseVAA pauseVaa).hash
+      nttGovernanceNamespace = nttGovernanceReplayNamespaceFor testNttGovernanceRootIdentity
+  (nttGovernanceNodeCid, _) <- guardianGovernanceTrieNodeCovering env.gg nttGovernanceNamespace pauseDigest
+  (claimedRootsNodeCid, _) <- guardianGovernanceTrieNodeCovering env.gg claimedRootsNamespace pauseDigest
+  checkAttacksRejected
+    [ AttackCase "node of the NTT governance trie" "replay node namespace mismatch" $
+        setPausedByVaaWithReplayNode env relayer managerCid nttGovernanceNodeCid pauseVaa
+    , AttackCase "node of the claimed-roots tree" "replay node namespace mismatch" $
+        setPausedByVaaWithReplayNode env relayer managerCid claimedRootsNodeCid pauseVaa
+    ]
+  (managerNodeCid, _) <- guardianGovernanceTrieNodeCovering env.gg manager.namespace pauseDigest
+  setPausedByVaaWithReplayNode env relayer managerCid managerNodeCid pauseVaa >>= expectAccepted "pause"
+  (_, managerRecordingNode) <- guardianGovernanceTrieNodeCovering env.gg manager.namespace pauseDigest
+  checkGuardianGovernanceReplayNodeRecordsDigest managerRecordingNode pauseDigest === True
+  (_, nttGovernanceNode) <- guardianGovernanceTrieNodeCovering env.gg nttGovernanceNamespace pauseDigest
+  checkGuardianGovernanceReplayNodeRecordsDigest nttGovernanceNode pauseDigest === False
+  pausedCid <- managerCidAt env manager.managerAddress
+  (replayNodeCid, _) <- guardianGovernanceTrieNodeCovering env.gg manager.namespace pauseDigest
+  checkAttacksRejected
+    [ AttackCase "replayed pause VAA" "digest already consumed" $
+        setPausedByVaaWithReplayNode env relayer pausedCid replayNodeCid pauseVaa ]
+
+-- | Outside an NTT choice, a consume into a manager trie and a second root claim in the deployment
+-- namespace fail on the missing gg authority.
+testManagerTrieNeedsGuardianGovernanceAuthority : Script ()
+testManagerTrieNeedsGuardianGovernanceAuthority = do
+  env <- redTeamSetupWithPartyHintPrefix "GgAuth"
+  admin <- allocateParty "GgAuthAdmin"
+  recipient <- allocateParty "GgAuthRecipient"
+  relayer <- allocateParty "GgAuthRelayer"
+  manager <- deployBurnMint env admin >>= managerOf env
+  mintVaa <- signInboundTransfer env.guardianKey (inboundTransferTo manager.managerAddress recipient 1 50000000)
+  (managerNodeCid, _) <- guardianGovernanceTrieNodeCovering env.gg manager.namespace (parseVAA mintVaa).hash
+  (_, _, replayRootRegistryCid, _) <- coreRegistries env.gg
+  (claimedRootsNodeCid, _) <- claimedRootsNodeCovering env.gg env.gg manager.namespace
+  claimFeePayment <- payOnboardingFeeThrough env.gg env.coreStateCid admin minimumClaimFee
+  discardResult (trySubmit (withReads env [relayer] []) do
+    exerciseCmd env.coreStateCid VerifyAndConsumeGuardianGovernanceVAA with
+      encodedVAA = mintVaa
+      namespace = manager.namespace
+      replayNodeCid = managerNodeCid)
+    >>= checkFailsOnMissingAuthorization "relayer consumes into the manager trie"
+  discardResult (trySubmit (withReads env [admin] []) do
+    exerciseCmd replayRootRegistryCid ClaimGuardianGovernanceReplayRoot with
+      namespace = manager.namespace
+      payer = admin
+      coreStateCid = claimFeePayment.coreStateCid
+      feeAllocation = claimFeePayment.feeAllocation
+      expectedGuardianGovernance = env.gg
+      claimedRootsNodeCid)
+    >>= checkFailsOnMissingAuthorization "admin claims a second root in the deployment namespace"
+  (_, managerNode) <- guardianGovernanceTrieNodeCovering env.gg manager.namespace (parseVAA mintVaa).hash
+  managerNode.consumed === Set.empty

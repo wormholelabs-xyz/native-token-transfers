@@ -1,0 +1,18 @@
+-- Guard fixture: exercises the consume choice of its own Wormhole.Core.Replay
+-- module, without a package id.
+module Fixture.OwnCoreReplayModule where
+
+import qualified "wormhole-core" Wormhole.Core.Bytes as CoreBytes
+import Wormhole.Core.Replay (ConsumeGuardianGovernanceDigest (..), GuardianGovernanceReplayNode)
+
+template OwnCoreReplayConsumer with
+    guardianGovernance : Party
+  where
+    signatory guardianGovernance
+
+    choice ConsumeThroughOwnCoreModule : ContractId GuardianGovernanceReplayNode
+      with
+        replayNodeCid : ContractId GuardianGovernanceReplayNode
+        digest : CoreBytes.VaaDigest
+      controller guardianGovernance
+      do exercise replayNodeCid ConsumeGuardianGovernanceDigest with digest

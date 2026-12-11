@@ -1,0 +1,122 @@
+-- | Per-deployment lock/unlock custody accounting.
+--
+-- The reserve is owned by the manager's @reserveCustodian@: the current @admin@, or
+-- @nttCustody@ after 'Wormhole.Ntt.Manager.TransferAdmin' hands the role to
+-- @guardianGovernance@. The manager credits each lock and debits each release;
+-- 'Debit' rejects amounts above the balance, so a deployment releases at most what
+-- it locked. @nttCustody@ reserves are one pot shared among quorum-accepted
+-- deployments; the per-deployment cap keeps a deployment with a hostile peer away
+-- from the others' collateral. Credits and debits are atomic with deposit and
+-- release, so balances never exceed @nttCustody@'s physical holdings.
+--
+-- Named by @managerAddress@, unique per deployment and bound to the registering
+-- admin, so an admin handoff leaves the signatories untouched. The CURRENT @admin@
+-- is an observer (visibility only, no authority); 'Wormhole.Ntt.Manager.TransferAdmin'
+-- swaps it via 'SetAdmin' in the same transaction.
+--
+-- @custodyHoldingCids@ lists the reserve holdings this deployment received: from
+-- locks, release change, consolidations, donor top-ups, admin adoption and the
+-- two replacement paths.
+-- 'Release', 'ConsolidateCustody' and 'TransferAdmin' spend only these holdings,
+-- so a sibling deployment of the same custodian stays out of reach. At most
+-- 'maxTrackedCustodyHoldings' entries.
+--
+-- Separate from 'NttManager' so transfers do not consume the manager and its cid
+-- stays stable for disclosure holders.
+module Wormhole.Ntt.Ledger where
+
+import DA.List (unique)
+import DA.Time (RelTime, hours)
+import Splice.Api.Token.HoldingV1 (Holding)
+import Wormhole.Core.Bytes (checkHexValueIsWellFormed)
+import Wormhole.Ntt.Bytes (NttManagerAddress)
+
+-- | Bound on 'LockedLedger.custodyHoldingCids'.
+maxTrackedCustodyHoldings : Int
+maxTrackedCustodyHoldings = 8
+
+-- | Minimum ledger time between two 'Wormhole.Ntt.Manager.ConsolidateCustody'
+-- runs; bounds the registry fees a stranger can make the reserve pay.
+custodyConsolidationInterval : RelTime
+custodyConsolidationInterval = hours 24
+
+-- | The tracked list is unique and within its bound.
+checkTrackedCustodyHoldings : [ContractId Holding] -> Bool
+checkTrackedCustodyHoldings holdingCids =
+  length holdingCids <= maxTrackedCustodyHoldings && unique holdingCids
+
+template LockedLedger
+  with
+    guardianGovernance : Party
+    admin              : Party     -- CURRENT admin; observer only, kept in sync
+                                   -- by TransferAdmin
+    managerAddress     : NttManagerAddress  -- the owning NttManager
+    balance            : Decimal
+    custodyHoldingCids : [ContractId Holding]  -- the tracked reserve holdings
+    lastConsolidatedAt : Optional Time         -- ledger time of the last ConsolidateCustody
+  where
+    -- gg is the stable signatory; the transferable admin only observes, so a
+    -- handoff needs no departing-admin signature. 'Wormhole.Ntt.Governance.RegisterManager'
+    -- creates one ledger per lock/unlock deployment; the manager checks identity
+    -- fields on a caller-supplied cid.
+    --
+    -- SECURITY: gg authority also runs in the canonical burn/mint factory
+    -- ('Token.CIP0056.CoinFactory'), pinned by package name and contract. That
+    -- package cannot reference this template. Each gg host vets each new
+    -- token-cip0056 version.
+    signatory guardianGovernance
+    observer admin
+    ensure balance >= 0.0
+      && checkHexValueIsWellFormed managerAddress
+      && checkTrackedCustodyHoldings custodyHoldingCids
+
+    -- | Add a locked amount. Controller is gg: only a choice body with gg authority
+    -- (the owning manager's) can update the ledger.
+    choice Credit : ContractId LockedLedger
+      with
+        amount                : Decimal
+        newCustodyHoldingCids : [ContractId Holding]
+      controller guardianGovernance
+      do
+        assertMsg "ntt: ledger credit must be positive" (amount > 0.0)
+        create this with
+          balance = balance + amount
+          custodyHoldingCids = newCustodyHoldingCids
+
+    -- | Remove a released amount; rejects more than the balance.
+    choice Debit : ContractId LockedLedger
+      with
+        amount                : Decimal
+        newCustodyHoldingCids : [ContractId Holding]
+      controller guardianGovernance
+      do
+        assertMsg "ntt: ledger debit must be positive" (amount > 0.0)
+        assertMsg "ntt: release exceeds this deployment's locked balance"
+          (amount <= balance)
+        create this with
+          balance = balance - amount
+          custodyHoldingCids = newCustodyHoldingCids
+
+    -- | Replace the tracked holdings, balance unchanged: admin hand-off, top-up, adoption, replacement.
+    choice SetCustodyHoldings : ContractId LockedLedger
+      with
+        newCustodyHoldingCids : [ContractId Holding]
+      controller guardianGovernance
+      do create this with custodyHoldingCids = newCustodyHoldingCids
+
+    -- | Replace the tracked holdings with the merged ones and stamp the consolidation time.
+    choice RecordConsolidation : ContractId LockedLedger
+      with
+        newCustodyHoldingCids : [ContractId Holding]
+        consolidatedAt        : Time
+      controller guardianGovernance
+      do create this with
+           custodyHoldingCids = newCustodyHoldingCids
+           lastConsolidatedAt = Some consolidatedAt
+
+    -- | Swap the observing admin, atomic with 'TransferAdmin'. The departing admin keeps only states it already saw.
+    choice SetAdmin : ContractId LockedLedger
+      with
+        newAdmin : Party
+      controller guardianGovernance
+      do create this with admin = newAdmin

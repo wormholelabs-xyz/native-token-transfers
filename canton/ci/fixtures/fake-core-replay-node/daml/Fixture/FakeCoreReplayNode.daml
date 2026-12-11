@@ -1,0 +1,28 @@
+-- Guard fixture: built as a package named wormhole-core-x. It defines its own
+-- replay node with the consume seed choice and exercises it.
+module Fixture.FakeCoreReplayNode where
+
+import Wormhole.Core.Bytes (VaaDigest)
+
+template GuardianGovernanceReplayNode with
+    guardianGovernance : Party
+  where
+    signatory guardianGovernance
+
+    choice ConsumeGuardianGovernanceDigest : ContractId GuardianGovernanceReplayNode
+      with
+        digest : VaaDigest
+      controller guardianGovernance
+      do create this
+
+template FakeCoreConsumer with
+    guardianGovernance : Party
+  where
+    signatory guardianGovernance
+
+    choice ConsumeThroughFakeCore : ContractId GuardianGovernanceReplayNode
+      with
+        replayNodeCid : ContractId GuardianGovernanceReplayNode
+        digest : VaaDigest
+      controller guardianGovernance
+      do exercise replayNodeCid ConsumeGuardianGovernanceDigest with digest

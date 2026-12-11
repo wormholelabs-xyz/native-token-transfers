@@ -1,0 +1,589 @@
+-- | The ledger tracks its own custody holdings. 'Release', 'ConsolidateCustody'
+-- and 'TransferAdmin' spend only the tracked list, so a sibling deployment of the
+-- same custodian stays untouched. 'TopUpCustody' (any donor) and
+-- 'AdoptCustodyHoldings' (custodial admin only) add holdings.
+module Test.TestTrackedCustody where
+
+import Daml.Script
+import DA.Assert ((===))
+import DA.Foldable (forA_)
+import DA.Time (hours)
+
+import Splice.Api.Token.HoldingV1 (Holding, InstrumentId (..))
+import Splice.Api.Token.BurnMintV1 (BurnMintFactory, BurnMintFactory_BurnMint (..))
+import Splice.Api.Token.MetadataV1 (emptyMetadata)
+import Splice.Api.Token.TransferInstructionV1
+  ( TransferFactory, TransferFactoryView (..), TransferInstructionResult (..)
+  , TransferInstructionResult_Output (..) )
+import Token.CIP0056.Coin (Coin (..))
+import Token.CIP0056.CoinFactory (CoinFactory (..))
+import Token.CIP0056.CoinTransfer (TransferPreapproval (..))
+import Wormhole.Ntt.Ledger
+import Wormhole.Ntt.Manager
+import Wormhole.Core.Fees (emptyExtraArgs)
+import Test.TestNtt (bytes32FromTail, resolveEmitter)
+import Test.TestRedTeam
+
+----------------------------------------------------------------------
+-- Helpers
+----------------------------------------------------------------------
+
+trackedHoldingsOf : RedTeamEnv -> ContractId NttManager -> Script [ContractId Holding]
+trackedHoldingsOf env managerCid = do
+  mgr <- managerOf env managerCid
+  (_, ledger) <- ledgerOf env mgr.managerAddress
+  pure ledger.custodyHoldingCids
+
+-- | Sum of the tracked holdings, read as the issuer.
+trackedAmountOf : RedTeamEnv -> ContractId NttManager -> Script Decimal
+trackedAmountOf env managerCid = do
+  tracked <- trackedHoldingsOf env managerCid
+  amounts <- forA tracked \cid -> do
+    Some coin <- queryContractId env.issuer (coerceContractId cid : ContractId Coin)
+    pure coin.amount
+  pure (sum amounts)
+
+consolidateAttempt : RedTeamEnv -> Party -> ContractId NttManager -> Script (Either SubmitError ())
+consolidateAttempt env caller managerCid = do
+  mgr <- managerOf env managerCid
+  (ledgerCid, _) <- ledgerOf env mgr.managerAddress
+  custodianPreapprovalCid <- transferPreapprovalOf env mgr.reserveCustodian
+  fmap (const ()) <$> trySubmit (withReads env [caller] [mgr.admin, mgr.reserveCustodian]) do
+    exerciseCmd managerCid ConsolidateCustody with
+      caller
+      ledgerCid
+      extraArgs = receiverPreapprovalArgs custodianPreapprovalCid
+
+topUpAttempt : RedTeamEnv -> Party -> ContractId NttManager -> Decimal -> Script (Either SubmitError ())
+topUpAttempt env donor managerCid amount = do
+  mgr <- managerOf env managerCid
+  (ledgerCid, _) <- ledgerOf env mgr.managerAddress
+  coinCid <- mintIssuerCoin env donor amount
+  custodianPreapprovalCid <- transferPreapprovalOf env mgr.reserveCustodian
+  fmap (const ()) <$> trySubmit (withReads env [donor] [mgr.admin]) do
+    exerciseCmd managerCid TopUpCustody with
+      donor
+      ledgerCid
+      amount
+      donorHoldingCids = [coinCid]
+      extraArgs = receiverPreapprovalArgs custodianPreapprovalCid
+
+-- | The issuer and the owner burn @holdingCid@ outside the bridge, as the DSO
+-- expiring Canton Coin dust would archive a tracked holding.
+archiveOutsideTheBridge : RedTeamEnv -> Party -> ContractId Holding -> Script ()
+archiveOutsideTheBridge env owner holdingCid = do
+  _ <- submit (actAs env.issuer <> actAs owner) do
+    exerciseCmd (toInterfaceContractId @BurnMintFactory env.issuerFactoryCid) BurnMintFactory_BurnMint with
+      expectedAdmin = env.issuer
+      instrumentId = issuerInstrument env
+      inputHoldingCids = [holdingCid]
+      outputs = []
+      extraActors = [owner]
+      extraArgs = emptyExtraArgs
+  pure ()
+
+replaceByDonationAttempt : RedTeamEnv -> Party -> ContractId NttManager -> Decimal -> Script (Either SubmitError ())
+replaceByDonationAttempt env donor managerCid amount = do
+  mgr <- managerOf env managerCid
+  (ledgerCid, _) <- ledgerOf env mgr.managerAddress
+  coinCid <- mintIssuerCoin env donor amount
+  custodianPreapprovalCid <- transferPreapprovalOf env mgr.reserveCustodian
+  fmap (const ()) <$> trySubmit (withReads env [donor] [mgr.admin]) do
+    exerciseCmd managerCid ReplaceCustodyByDonation with
+      donor
+      ledgerCid
+      amount
+      donorHoldingCids = [coinCid]
+      extraArgs = receiverPreapprovalArgs custodianPreapprovalCid
+
+replaceAttempt : RedTeamEnv -> Party -> ContractId NttManager -> [ContractId Holding] -> Script (Either SubmitError ())
+replaceAttempt env submitter managerCid replacementHoldingCids = do
+  mgr <- managerOf env managerCid
+  (ledgerCid, _) <- ledgerOf env mgr.managerAddress
+  fmap (const ()) <$> trySubmit (withReads env [submitter] [mgr.admin, mgr.reserveCustodian]) do
+    exerciseCmd managerCid ReplaceCustodyHoldings with ledgerCid, replacementHoldingCids
+
+adoptAttempt : RedTeamEnv -> Party -> ContractId NttManager -> [ContractId Holding] -> Script (Either SubmitError ())
+adoptAttempt env submitter managerCid adoptedHoldingCids = do
+  mgr <- managerOf env managerCid
+  (ledgerCid, _) <- ledgerOf env mgr.managerAddress
+  fmap (const ()) <$> trySubmit (withReads env [submitter] [mgr.admin, mgr.reserveCustodian]) do
+    exerciseCmd managerCid AdoptCustodyHoldings with ledgerCid, adoptedHoldingCids
+
+releaseTo : RedTeamEnv -> ContractId NttManager -> Party -> Int -> Int -> Script ()
+releaseTo env managerCid recipient sequence wireAmount = do
+  mgr <- managerOf env managerCid
+  vaaBytes <- signInboundTransfer env.guardianKey (inboundTransferTo mgr.managerAddress recipient sequence wireAmount)
+  releaseAttempt env managerCid (inboundCallBy env recipient recipient) vaaBytes >>= expectAccepted "release"
+
+----------------------------------------------------------------------
+-- Sibling isolation
+----------------------------------------------------------------------
+
+-- | Two deployments share a custodian. A release and a consolidation of A spend
+-- and merge only A's tracked holdings; B's list and amount stay the same, and B
+-- still releases its full balance.
+testSiblingTrackedHoldingsStayUntouched : Script ()
+testSiblingTrackedHoldingsStayUntouched = do
+  env <- redTeamSetup
+  admin <- allocateParty "TrackedAdmin"
+  alice <- allocateParty "TrackedAlice"
+  bob <- allocateParty "TrackedBob"
+  stranger <- allocateParty "TrackedStranger"
+  lockA <- deployLockUnlock env admin
+  lockB <- deployLockUnlock env admin
+  lockFrom env alice lockA 100000000
+  lockFrom env alice lockA 100000000
+  lockFrom env alice lockB 100000000
+  siblingBefore <- trackedHoldingsOf env lockB
+  releaseTo env lockA bob 1 50000000
+  consolidateAttempt env stranger lockA >>= expectAccepted "consolidate A"
+  trackedHoldingsOf env lockB >>= (=== siblingBefore)
+  trackedAmountOf env lockB >>= (=== 1.0)
+  trackedAmountOf env lockA >>= (=== 1.5)
+  releaseTo env lockB bob 2 100000000
+  coinBalance env.issuer bob (issuerInstrument env) >>= (=== 1.5)
+
+-- | A release with change tracks every change holding; the tracked amount equals
+-- the remaining balance.
+testReleaseTracksEveryChangeHolding : Script ()
+testReleaseTracksEveryChangeHolding = do
+  env <- redTeamSetup
+  admin <- allocateParty "ChangeAdmin"
+  alice <- allocateParty "ChangeAlice"
+  bob <- allocateParty "ChangeBob"
+  managerCid <- deployLockUnlock env admin
+  lockFrom env alice managerCid 100000000
+  lockFrom env alice managerCid 100000000
+  releaseTo env managerCid bob 1 30000000
+  tracked <- trackedHoldingsOf env managerCid
+  custodianCoins <- issuerCoinsOf env admin
+  [ toInterfaceContractId @Holding cid | (cid, _) <- custodianCoins ] === tracked
+  trackedAmountOf env managerCid >>= (=== 1.7)
+  mgr <- managerOf env managerCid
+  (_, ledger) <- ledgerOf env mgr.managerAddress
+  ledger.balance === 1.7
+
+-- | Every lock merges its deposit with the tracked holdings: one tracked holding
+-- whose amount equals the balance.
+testEveryLockMergesWithTheTrackedHoldings : Script ()
+testEveryLockMergesWithTheTrackedHoldings = do
+  env <- redTeamSetup
+  admin <- allocateParty "MergeAdmin"
+  alice <- allocateParty "MergeAlice"
+  managerCid <- deployLockUnlock env admin
+  forA_ [1 .. 3] \_ -> lockFrom env alice managerCid 10000000
+  tracked <- trackedHoldingsOf env managerCid
+  length tracked === 1
+  trackedAmountOf env managerCid >>= (=== 0.3)
+
+----------------------------------------------------------------------
+-- ConsolidateCustody
+----------------------------------------------------------------------
+
+-- | A stranger refreshes an idle single-holding pot: a new holding, same amount.
+-- Only the stranger submits.
+testStrangerRefreshesAnIdlePot : Script ()
+testStrangerRefreshesAnIdlePot = do
+  env <- redTeamSetup
+  admin <- allocateParty "RefreshAdmin"
+  alice <- allocateParty "RefreshAlice"
+  stranger <- allocateParty "RefreshStranger"
+  managerCid <- deployLockUnlock env admin
+  lockFrom env alice managerCid 100000000
+  [idlePot] <- trackedHoldingsOf env managerCid
+  consolidateAttempt env stranger managerCid >>= expectAccepted "refresh"
+  [freshPot] <- trackedHoldingsOf env managerCid
+  assertMsg "the refresh kept the idle holding" (freshPot /= idlePot)
+  trackedAmountOf env managerCid >>= (=== 1.0)
+
+-- | A second consolidation inside 'custodyConsolidationInterval' fails; after it
+-- passes, one succeeds.
+testConsolidationIsRateLimited : Script ()
+testConsolidationIsRateLimited = do
+  env <- redTeamSetup
+  admin <- allocateParty "RateAdmin"
+  alice <- allocateParty "RateAlice"
+  stranger <- allocateParty "RateStranger"
+  managerCid <- deployLockUnlock env admin
+  lockFrom env alice managerCid 100000000
+  consolidateAttempt env stranger managerCid >>= expectAccepted "first consolidation"
+  passTime (hours 23)
+  checkAttacksRejected
+    [ AttackCase "second consolidation inside the interval" "consolidated less than the consolidation interval ago" $
+        consolidateAttempt env stranger managerCid ]
+  passTime (hours 1)
+  consolidateAttempt env stranger managerCid >>= expectAccepted "consolidation after the interval"
+
+----------------------------------------------------------------------
+-- Top-up and adoption
+----------------------------------------------------------------------
+
+-- | Custodial deployment: a donor tops up; the tracked amount grows and the balance stays.
+testDonorTopsUpACustodialDeployment : Script ()
+testDonorTopsUpACustodialDeployment = do
+  env <- redTeamSetup
+  admin <- allocateParty "TopUpCustodialAdmin"
+  alice <- allocateParty "TopUpCustodialAlice"
+  donor <- allocateParty "TopUpCustodialDonor"
+  managerCid <- deployLockUnlock env admin
+  lockFrom env alice managerCid 100000000
+  topUpAttempt env donor managerCid 0.25 >>= expectAccepted "top-up"
+  trackedAmountOf env managerCid >>= (=== 1.25)
+  mgr <- managerOf env managerCid
+  (_, ledger) <- ledgerOf env mgr.managerAddress
+  ledger.balance === 1.0
+  coinBalance env.issuer donor (issuerInstrument env) >>= (=== 0.0)
+
+-- | gg-adminned deployment: a donor tops up the nttCustody reserve. Only the donor
+-- submits; adoption is refused.
+testDonorTopsUpAGgAdminnedDeployment : Script ()
+testDonorTopsUpAGgAdminnedDeployment = do
+  env <- redTeamSetup
+  admin <- allocateParty "TopUpGgAdmin"
+  alice <- allocateParty "TopUpGgAlice"
+  donor <- allocateParty "TopUpGgDonor"
+  relayer <- allocateParty "TopUpGgRelayer"
+  managerCid <- deployLockUnlock env admin
+  lockFrom env alice managerCid 100000000
+  managerCid <- acceptQuorumCustody env relayer managerCid 1
+  mgr <- managerOf env managerCid
+  mgr.reserveCustodian === env.nttCustody
+  topUpAttempt env donor managerCid 0.5 >>= expectAccepted "top-up"
+  trackedAmountOf env managerCid >>= (=== 1.5)
+  checkAttacksRejected
+    [ AttackCase "gg-adminned adoption" "a gg-adminned deployment tops up with TopUpCustody" $ do
+        tracked <- trackedHoldingsOf env managerCid
+        adoptAttempt env env.gg managerCid tracked
+    ]
+
+-- | The custodial admin adopts its own holding; a stranger cannot adopt, and the
+-- admin cannot adopt another party's holding.
+testOnlyTheCustodialAdminAdoptsItsOwnHoldings : Script ()
+testOnlyTheCustodialAdminAdoptsItsOwnHoldings = do
+  env <- redTeamSetup
+  admin <- allocateParty "AdoptAdmin"
+  alice <- allocateParty "AdoptAlice"
+  stranger <- allocateParty "AdoptStranger"
+  managerCid <- deployLockUnlock env admin
+  lockFrom env alice managerCid 100000000
+  adminCoin <- mintIssuerCoin env admin 0.5
+  aliceCoin <- mintIssuerCoin env alice 0.5
+  checkAttacksRejected
+    [ AttackCase "stranger adopts the admin's holding" "requires authorizers" $
+        adoptAttempt env stranger managerCid [adminCoin]
+    , AttackCase "admin adopts another party's holding" "requires one of the stakeholders" $
+        adoptAttempt env admin managerCid [aliceCoin]
+    , AttackCase "admin adopts a holding already tracked" "duplicate tracked custody holding" $ do
+        tracked <- trackedHoldingsOf env managerCid
+        adoptAttempt env admin managerCid tracked
+    ]
+  adoptAttempt env admin managerCid [adminCoin] >>= expectAccepted "adoption"
+  trackedAmountOf env managerCid >>= (=== 1.5)
+
+----------------------------------------------------------------------
+-- Repair after an archived tracked holding (REDTEAM.md F4)
+----------------------------------------------------------------------
+
+-- | Custodial: the tracked pot is archived outside the bridge and a release fails;
+-- the admin replaces the list with its own holding covering the balance, and the
+-- release succeeds. A stranger cannot replace, and a short replacement fails.
+testCustodialAdminReplacesAnArchivedTrackedHolding : Script ()
+testCustodialAdminReplacesAnArchivedTrackedHolding = do
+  env <- redTeamSetup
+  admin <- allocateParty "ReplaceAdmin"
+  alice <- allocateParty "ReplaceAlice"
+  bob <- allocateParty "ReplaceBob"
+  stranger <- allocateParty "ReplaceStranger"
+  managerCid <- deployLockUnlock env admin
+  lockFrom env alice managerCid 100000000
+  [pot] <- trackedHoldingsOf env managerCid
+  archiveOutsideTheBridge env admin pot
+  mgr <- managerOf env managerCid
+  releaseVaa <- signInboundTransfer env.guardianKey (inboundTransferTo mgr.managerAddress bob 1 40000000)
+  shortCoin <- mintIssuerCoin env admin 0.5
+  fullCoin <- mintIssuerCoin env admin 1.0
+  checkAttacksRejected
+    [ AttackCase "release from an archived tracked holding" "NotActive" $
+        releaseAttempt env managerCid (inboundCallBy env bob bob) releaseVaa
+    , AttackCase "stranger replaces the tracked list" "requires authorizers" $
+        replaceAttempt env stranger managerCid [fullCoin]
+    , AttackCase "replacement below the locked balance" "replacement holdings do not cover the locked balance" $
+        replaceAttempt env admin managerCid [shortCoin]
+    ]
+  replaceAttempt env admin managerCid [fullCoin] >>= expectAccepted "replacement"
+  releaseAttempt env managerCid (inboundCallBy env bob bob) releaseVaa >>= expectAccepted "release after the repair"
+  coinBalance env.issuer bob (issuerInstrument env) >>= (=== 0.4)
+
+-- | gg-adminned: the nttCustody pot is archived (as by the DSO); a donor
+-- delivers at least the balance and the received holdings replace the list;
+-- the release succeeds. A short donation fails, and the admin path is refused.
+testDonorReplacesAnArchivedTrackedHoldingOfAGgAdminnedDeployment : Script ()
+testDonorReplacesAnArchivedTrackedHoldingOfAGgAdminnedDeployment = do
+  env <- redTeamSetup
+  admin <- allocateParty "DonationAdmin"
+  alice <- allocateParty "DonationAlice"
+  bob <- allocateParty "DonationBob"
+  donor <- allocateParty "DonationDonor"
+  relayer <- allocateParty "DonationRelayer"
+  managerCid <- deployLockUnlock env admin
+  lockFrom env alice managerCid 100000000
+  managerCid <- acceptQuorumCustody env relayer managerCid 1
+  [pot] <- trackedHoldingsOf env managerCid
+  archiveOutsideTheBridge env env.nttCustody pot
+  mgr <- managerOf env managerCid
+  releaseVaa <- signInboundTransfer env.guardianKey (inboundTransferTo mgr.managerAddress bob 2 40000000)
+  checkAttacksRejected
+    [ AttackCase "release from an archived tracked holding" "NotActive" $
+        releaseAttempt env managerCid (inboundCallBy env relayer bob) releaseVaa
+    , AttackCase "donation below the locked balance" "a replacing donation must cover the locked balance" $
+        replaceByDonationAttempt env donor managerCid 0.5
+    , AttackCase "gg replaces through the admin path" "a gg-adminned deployment replaces with ReplaceCustodyByDonation" $ do
+        coin <- mintIssuerCoin env env.nttCustody 1.0
+        replaceAttempt env env.gg managerCid [coin]
+    ]
+  replaceByDonationAttempt env donor managerCid 1.0 >>= expectAccepted "replacement by donation"
+  trackedAmountOf env managerCid >>= (=== 1.0)
+  releaseAttempt env managerCid (inboundCallBy env relayer bob) releaseVaa >>= expectAccepted "release after the repair"
+  coinBalance env.issuer bob (issuerInstrument env) >>= (=== 0.4)
+
+----------------------------------------------------------------------
+-- Donor and sender ownership
+----------------------------------------------------------------------
+
+-- | A donor or a locker that passes a sibling deployment's nttCustody holding gets
+-- the bridge's own ownership error, before any registry call.
+testDonorAndLockerMustOwnTheirHoldings : Script ()
+testDonorAndLockerMustOwnTheirHoldings = do
+  env <- redTeamSetup
+  admin <- allocateParty "OwnershipAdmin"
+  alice <- allocateParty "OwnershipAlice"
+  donor <- allocateParty "OwnershipDonor"
+  relayer <- allocateParty "OwnershipRelayer"
+  lockA <- deployLockUnlock env admin
+  lockB <- deployLockUnlock env admin
+  lockFrom env alice lockA 100000000
+  lockFrom env alice lockB 100000000
+  lockA <- acceptQuorumCustody env relayer lockA 1
+  lockB <- acceptQuorumCustody env relayer lockB 2
+  [siblingPot] <- trackedHoldingsOf env lockB
+  managerA <- managerOf env lockA
+  (ledgerA, _) <- ledgerOf env managerA.managerAddress
+  custodyPreapprovalCid <- transferPreapprovalOf env env.nttCustody
+  checkAttacksRejected
+    [ AttackCase "donor tops up with a sibling's nttCustody holding" "ntt: sender holding is not owned by the sender" $
+        fmap (const ()) <$> trySubmit (withReads env [donor] [env.nttCustody]) do
+          exerciseCmd lockA TopUpCustody with
+            donor
+            ledgerCid = ledgerA
+            amount = 1.0
+            donorHoldingCids = [siblingPot]
+            extraArgs = receiverPreapprovalArgs custodyPreapprovalCid
+    , AttackCase "donor replaces with a sibling's nttCustody holding" "ntt: sender holding is not owned by the sender" $
+        fmap (const ()) <$> trySubmit (withReads env [donor] [env.nttCustody]) do
+          exerciseCmd lockA ReplaceCustodyByDonation with
+            donor
+            ledgerCid = ledgerA
+            amount = 1.0
+            donorHoldingCids = [siblingPot]
+            extraArgs = receiverPreapprovalArgs custodyPreapprovalCid
+    , AttackCase "locker locks a sibling's nttCustody holding" "ntt: sender holding is not owned by the sender" $
+        transferAttempt env donor lockA (outboundTransferOf 100000000 [siblingPot])
+    ]
+  trackedHoldingsOf env lockB >>= (=== [siblingPot])
+
+----------------------------------------------------------------------
+-- The bound of 8
+----------------------------------------------------------------------
+
+-- | Adoption up to the bound works and one more fails; a top-up at the bound
+-- merges everything into the registry's output.
+testTrackedListBoundOnAdoptionAndTopUp : Script ()
+testTrackedListBoundOnAdoptionAndTopUp = do
+  env <- redTeamSetup
+  admin <- allocateParty "BoundTopUpAdmin"
+  alice <- allocateParty "BoundTopUpAlice"
+  donor <- allocateParty "BoundTopUpDonor"
+  managerCid <- deployLockUnlock env admin
+  lockFrom env alice managerCid 100000000
+  adopted <- forA [1 .. maxTrackedCustodyHoldings - 1] \_ -> mintIssuerCoin env admin 0.1
+  adoptAttempt env admin managerCid adopted >>= expectAccepted "adoption to the bound"
+  atBound <- trackedHoldingsOf env managerCid
+  length atBound === maxTrackedCustodyHoldings
+  extraCoin <- mintIssuerCoin env admin 0.1
+  checkAttacksRejected
+    [ AttackCase "adoption past the bound" "more than 8 custody holdings to track" $
+        adoptAttempt env admin managerCid [extraCoin] ]
+  topUpAttempt env donor managerCid 0.2 >>= expectAccepted "top-up at the bound"
+  merged <- trackedHoldingsOf env managerCid
+  assertMsg ("top-up did not merge: " <> show (length merged)) (length merged < maxTrackedCustodyHoldings)
+  trackedAmountOf env managerCid >>= (=== 1.9)
+
+----------------------------------------------------------------------
+-- Permissionless deployment
+----------------------------------------------------------------------
+
+-- | A stranger's lock/unlock deployment on its own registry locks, takes a donor
+-- top-up and consolidates. Only the user, the donor and the stranger submit.
+testStrangerDeploymentRunsTrackedCustody : Script ()
+testStrangerDeploymentRunsTrackedCustody = do
+  env <- redTeamSetup
+  stranger <- allocateParty "CustodyStranger"
+  user <- allocateParty "CustodyStrangerUser"
+  donor <- allocateParty "CustodyStrangerDonor"
+  strangerFactoryCid <- submit stranger do createCmd CoinFactory with admin = stranger
+  let strangerInstrument = InstrumentId with admin = stranger, id = "STRANGER"
+      strangerFactory = toInterfaceContractId @TransferFactory strangerFactoryCid
+  managerCid <- registerManagerAs env stranger [] strangerInstrument LockUnlock (TransferFactoryCid strangerFactory)
+    >>= setTestPeer env
+  custodianPreapprovalCid <- submit stranger do
+    createCmd TransferPreapproval with owner = stranger, instrumentId = strangerInstrument
+  let custodianArgs = receiverPreapprovalArgs custodianPreapprovalCid
+      mint owner amount = mintCoinVia stranger (toInterfaceContractId strangerFactoryCid) strangerInstrument owner amount
+  mgr <- managerOf env managerCid
+  transceiverEmitterCid <- resolveEmitter env.gg mgr.transceiverEmitterId
+  (ledgerCid, _) <- ledgerOf env mgr.managerAddress
+  userCoin <- mint user 1.0
+  _ <- submit (withReads env [user] [stranger]) do
+    exerciseCmd managerCid Transfer with
+      user, transceiverEmitterCid
+      coreStateCid = env.coreStateCid
+      ledgerCid = Some ledgerCid
+      recipientChain = peerChainId
+      recipientAddress = bytes32FromTail "ee"
+      rawAmount = 100000000.0
+      nonce = 0
+      consistencyLevel = 0
+      inputHoldingCids = [userCoin]
+      feeAllocation = None
+      extraArgs = custodianArgs
+      expectedManagerAddress = mgr.managerAddress
+      expectedRecipientManagerAddress = testPeerManagerAddress
+  donorCoin <- mint donor 0.25
+  (ledgerCid, _) <- ledgerOf env mgr.managerAddress
+  _ <- submit (withReads env [donor] [stranger]) do
+    exerciseCmd managerCid TopUpCustody with
+      donor, ledgerCid, amount = 0.25, donorHoldingCids = [donorCoin], extraArgs = custodianArgs
+  (ledgerCid, _) <- ledgerOf env mgr.managerAddress
+  _ <- submit (withReads env [donor] [stranger]) do
+    exerciseCmd managerCid ConsolidateCustody with caller = donor, ledgerCid, extraArgs = custodianArgs
+  (_, ledger) <- ledgerOf env mgr.managerAddress
+  ledger.balance === 1.0
+  coins <- query @Coin stranger
+  sum [ coin.amount | (cid, coin) <- coins, toInterfaceContractId @Holding cid `elem` ledger.custodyHoldingCids ] === 1.25
+
+----------------------------------------------------------------------
+-- Balance 0: received holdings replace the tracked list
+----------------------------------------------------------------------
+
+data RefillAtZeroBalanceRow = RefillAtZeroBalanceRow with
+    label                 : Text
+    refill                : RedTeamEnv -> Party -> ContractId NttManager -> Script ()
+    expectedTrackedAmount : Decimal
+    expectedBalance       : Decimal
+
+refillAtZeroBalanceRows : [RefillAtZeroBalanceRow]
+refillAtZeroBalanceRows =
+  [ RefillAtZeroBalanceRow "lock" (\env user managerCid -> lockFrom env user managerCid 50000000) 0.5 0.5
+  , RefillAtZeroBalanceRow "top-up" (\env user managerCid -> topUpAttempt env user managerCid 0.2 >>= expectAccepted "top-up") 0.2 0.0
+  ]
+
+-- | A release drains the balance and leaves top-up dust tracked. The next lock or
+-- top-up tracks only its received holdings; the dust stays with the custodian, untracked.
+testRefillAtZeroBalanceReplacesTheTrackedList : Script ()
+testRefillAtZeroBalanceReplacesTheTrackedList =
+  forA_ refillAtZeroBalanceRows \row -> do
+    env <- redTeamSetup
+    admin <- allocateParty "ZeroBalanceAdmin"
+    alice <- allocateParty "ZeroBalanceAlice"
+    donor <- allocateParty "ZeroBalanceDonor"
+    bob <- allocateParty "ZeroBalanceBob"
+    managerCid <- deployLockUnlock env admin
+    lockFrom env alice managerCid 100000000
+    topUpAttempt env donor managerCid 0.01 >>= expectAccepted "dust top-up"
+    releaseTo env managerCid bob 1 100000000
+    [dustHoldingCid] <- trackedHoldingsOf env managerCid
+    trackedAmountOf env managerCid >>= (=== 0.01)
+    row.refill env alice managerCid
+    tracked <- trackedHoldingsOf env managerCid
+    assertMsg (row.label <> ": the dust holding is still tracked") (dustHoldingCid `notElem` tracked)
+    trackedAmountOf env managerCid >>= (=== row.expectedTrackedAmount)
+    Some dustCoin <- queryContractId env.issuer (coerceContractId dustHoldingCid : ContractId Coin)
+    dustCoin.owner === admin
+    mgr <- managerOf env managerCid
+    (_, ledger) <- ledgerOf env mgr.managerAddress
+    ledger.balance === row.expectedBalance
+
+-- | A lock at a positive balance still merges the tracked holdings with the deposit.
+testLockAtPositiveBalanceStillMerges : Script ()
+testLockAtPositiveBalanceStillMerges = do
+  env <- redTeamSetup
+  admin <- allocateParty "PositiveBalanceAdmin"
+  alice <- allocateParty "PositiveBalanceAlice"
+  managerCid <- deployLockUnlock env admin
+  lockFrom env alice managerCid 100000000
+  [before] <- trackedHoldingsOf env managerCid
+  lockFrom env alice managerCid 50000000
+  [after] <- trackedHoldingsOf env managerCid
+  assertMsg "the merge kept the old tracked holding" (after /= before)
+  trackedAmountOf env managerCid >>= (=== 1.5)
+
+----------------------------------------------------------------------
+-- Custody merge with sender change
+----------------------------------------------------------------------
+
+-- | A registry whose self-transfer delivers the amount and also returns change
+-- to the sender. Other transfers settle exactly. @preapprovedReceivers@ co-sign,
+-- so it can create their holdings.
+template ChangeOnSelfTransferFactory
+  with
+    admin                : Party
+    preapprovedReceivers : [Party]
+  where
+    signatory admin, preapprovedReceivers
+
+    interface instance TransferFactory for ChangeOnSelfTransferFactory where
+      view = TransferFactoryView with admin, meta = emptyMetadata
+
+      transferFactory_transferImpl _self arg = do
+        forA_ arg.transfer.inputHoldingCids archive
+        receiverHoldingCid <- toInterfaceContractId @Holding <$> create Coin with
+          instrumentId = arg.transfer.instrumentId
+          owner = arg.transfer.receiver
+          amount = arg.transfer.amount
+        changeCids <- if arg.transfer.sender == arg.transfer.receiver
+          then (\cid -> [toInterfaceContractId @Holding cid]) <$> create Coin with
+            instrumentId = arg.transfer.instrumentId
+            owner = arg.transfer.sender
+            amount = 0.01
+          else pure []
+        pure TransferInstructionResult with
+          output = TransferInstructionResult_Completed with receiverHoldingCids = [receiverHoldingCid]
+          senderChangeCids = changeCids
+          meta = emptyMetadata
+
+      transferFactory_publicFetchImpl _self _arg =
+        pure TransferFactoryView with admin, meta = emptyMetadata
+
+-- | The second lock merges through a registry that returns sender change: the
+-- lock aborts and the tracked list and balance stay.
+testCustodyMergeWithSenderChangeAborts : Script ()
+testCustodyMergeWithSenderChangeAborts = do
+  env <- redTeamSetup
+  admin <- allocateParty "MergeChangeAdmin"
+  alice <- allocateParty "MergeChangeAlice"
+  changeFactoryCid <- submit (actAs env.issuer <> actAs admin) do
+    createCmd ChangeOnSelfTransferFactory with admin = env.issuer, preapprovedReceivers = [admin]
+  managerCid <- registerManagerAs env admin [] (issuerInstrument env) LockUnlock
+    (TransferFactoryCid (toInterfaceContractId @TransferFactory changeFactoryCid))
+    >>= setTestPeer env
+  lockFrom env alice managerCid 100000000
+  trackedBefore <- trackedHoldingsOf env managerCid
+  checkAttacksRejected
+    [ AttackCase "lock whose custody merge leaves sender change" "custody merge left sender change" $ do
+        coinCid <- mintIssuerCoin env alice 0.5
+        transferAttempt env alice managerCid (outboundTransferOf 50000000 [coinCid]) ]
+  trackedHoldingsOf env managerCid >>= (=== trackedBefore)
+  mgr <- managerOf env managerCid
+  (_, ledger) <- ledgerOf env mgr.managerAddress
+  ledger.balance === 1.0

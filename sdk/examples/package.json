@@ -35,6 +35,7 @@
   },
   "dependencies": {
     "@wormhole-foundation/sdk": "6.1.6",
+    "@wormhole-foundation/sdk-canton-ntt": "1.0.0",
     "@wormhole-foundation/sdk-definitions-ntt": "1.0.0",
     "@wormhole-foundation/sdk-evm-ntt": "1.0.0",
     "@wormhole-foundation/sdk-route-ntt": "1.0.0",

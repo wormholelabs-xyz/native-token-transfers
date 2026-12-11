@@ -1,0 +1,27 @@
+-- Guard fixture: a choice with guardianGovernance authority that claims the
+-- root of an NTT guardianGovernance trie.
+module Fixture.ClaimGuardianGovernanceReplayRoot where
+
+import Splice.Api.Token.AllocationV1 (Allocation)
+import Splice.Api.Token.MetadataV1 (ExtraArgs)
+import Wormhole.Core.Replay (GuardianGovernanceReplayNode)
+import Wormhole.Core.State (ClaimGuardianGovernanceReplayRoot (..), CoreState, ReplayRootRegistry)
+
+template ClaimGuardianGovernanceReplayRootFixture with
+    guardianGovernance : Party
+    payer : Party
+  where
+    signatory guardianGovernance, payer
+
+    choice ClaimNttTrieRoot : ContractId GuardianGovernanceReplayNode
+      with
+        replayRootRegistryCid : ContractId ReplayRootRegistry
+        namespace : Text
+        coreStateCid : ContractId CoreState
+        feeAllocation : (ContractId Allocation, ExtraArgs)
+        claimedRootsNodeCid : ContractId GuardianGovernanceReplayNode
+      controller guardianGovernance
+      do exercise replayRootRegistryCid ClaimGuardianGovernanceReplayRoot with
+           namespace, payer, coreStateCid, feeAllocation
+           expectedGuardianGovernance = guardianGovernance
+           claimedRootsNodeCid

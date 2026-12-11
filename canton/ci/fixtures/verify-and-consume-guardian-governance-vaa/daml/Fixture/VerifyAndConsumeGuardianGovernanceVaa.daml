@@ -1,0 +1,22 @@
+-- Guard fixture: a choice with guardianGovernance authority that consumes a
+-- VAA digest into an NTT guardianGovernance trie.
+module Fixture.VerifyAndConsumeGuardianGovernanceVaa where
+
+import Wormhole.Core.Bytes (EncodedVaa)
+import Wormhole.Core.Replay (GuardianGovernanceReplayNode)
+import Wormhole.Core.State (CoreState, VerifyAndConsumeGuardianGovernanceVAA (..))
+import Wormhole.Core.VAA (VAA)
+
+template VerifyAndConsumeGuardianGovernanceVaa with
+    guardianGovernance : Party
+  where
+    signatory guardianGovernance
+
+    choice ConsumeIntoNttTrie : (VAA, ContractId GuardianGovernanceReplayNode)
+      with
+        coreStateCid : ContractId CoreState
+        encodedVAA : EncodedVaa
+        namespace : Text
+        replayNodeCid : ContractId GuardianGovernanceReplayNode
+      controller guardianGovernance
+      do exercise coreStateCid VerifyAndConsumeGuardianGovernanceVAA with encodedVAA, namespace, replayNodeCid
