@@ -25,11 +25,23 @@ const (
 )
 
 const (
+	// coreDisclosureRequestTimeout bounds one request to one source.
 	coreDisclosureRequestTimeout = 10 * time.Second
+	// coreDisclosureTotalDeadline bounds one lookup over every source.
+	coreDisclosureTotalDeadline = 30 * time.Second
+	minCoreDisclosureSources    = 1
+	maxCoreDisclosureSources    = 16
 	// maxCoreDisclosureResponseBytes bounds one core answer: one base64 blob and four short fields.
 	maxCoreDisclosureResponseBytes = 1 << 20
 	// maxCantonContractIDHexLength is the cantonclient.ParseContractID limit.
 	maxCantonContractIDHexLength = 254
+)
+
+// Compile-time: coreDisclosureRequestTimeout < coreDisclosureTotalDeadline < inboundRequestDeadline.
+const (
+	_ = uint(coreDisclosureTotalDeadline - coreDisclosureRequestTimeout - 1)
+	_ = uint(inboundRequestDeadline - coreDisclosureTotalDeadline - 1)
+	_ = uint(maxCoreDisclosureSources - minCoreDisclosureSources)
 )
 
 // pinnedCorePackageID is the main package id of canton/dars/wormhole-core-0.15.0.dar.
@@ -40,7 +52,51 @@ var (
 	errCoreDisclosureUnavailable    = errors.New("disclosure-service: core disclosure service unavailable")
 	errCoreDisclosureTimeout        = errors.New("disclosure-service: core disclosure service timeout")
 	errCoreContractNotActive        = errors.New("disclosure-service: core contract is not active on the participant")
+	errCoreDisclosureNotFound       = fmt.Errorf("%w: no such contract", errCoreDisclosureAnswerRejected)
 )
+
+// checkCoreDisclosureSourceCount requires minCoreDisclosureSources to maxCoreDisclosureSources sources.
+func checkCoreDisclosureSourceCount(sourceCount int) error {
+	if sourceCount < minCoreDisclosureSources {
+		return fmt.Errorf("disclosure-service: --core-disclosure-url is required (base URL of the core disclosure service, e.g. https://core-disclosure.example)")
+	}
+	if sourceCount > maxCoreDisclosureSources {
+		return fmt.Errorf("disclosure-service: --core-disclosure-url is given %d times, at most %d", sourceCount, maxCoreDisclosureSources)
+	}
+	return nil
+}
+
+// checkCoreDisclosureURLs applies checkCoreDisclosureSourceCount and checkCoreDisclosureURL to each source.
+func checkCoreDisclosureURLs(rawSourceURLs []string) error {
+	if err := checkCoreDisclosureSourceCount(len(rawSourceURLs)); err != nil {
+		return err
+	}
+	for _, rawSourceURL := range rawSourceURLs {
+		if err := checkCoreDisclosureURL(rawSourceURL); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// coreDisclosureURLList is the repeatable --core-disclosure-url flag, in the order given.
+type coreDisclosureURLList struct{ rawSourceURLs []string }
+
+func (list *coreDisclosureURLList) String() string {
+	if list == nil {
+		return ""
+	}
+	return strings.Join(list.rawSourceURLs, ",")
+}
+
+// Set refuses a value past maxCoreDisclosureSources, so the list stays bounded.
+func (list *coreDisclosureURLList) Set(rawSourceURL string) error {
+	if len(list.rawSourceURLs) >= maxCoreDisclosureSources {
+		return fmt.Errorf("--core-disclosure-url is given more than %d times, at most %d", maxCoreDisclosureSources, maxCoreDisclosureSources)
+	}
+	list.rawSourceURLs = append(list.rawSourceURLs, rawSourceURL)
+	return nil
+}
 
 // checkCoreDisclosureURL requires an absolute http(s) URL with a host and no userinfo, query, or
 // fragment. http is accepted only to a loopback IP address.
@@ -216,28 +272,90 @@ func parseCoreContractDisclosure(body []byte, wantTail string) (coreContractDisc
 	}, nil
 }
 
-// coreDisclosureClient reads core contract ids from the core disclosure service.
+// coreDisclosureClient reads core contract ids from an ordered list of core disclosure sources.
 //
-// SECURITY: the core service is untrusted. The caller reads each named contract on its own participant.
+// SECURITY: each source is untrusted. The caller reads each named contract on its own participant.
 type coreDisclosureClient struct {
-	baseURL          *url.URL
+	sourceBaseURLs   []*url.URL
 	httpClient       *http.Client
 	maxResponseBytes int64
+	totalDeadline    time.Duration
 }
 
-// newCoreDisclosureClient panics when rawBaseURL breaks checkCoreDisclosureURL; parseFlags checks it first.
-func newCoreDisclosureClient(rawBaseURL string, httpClient *http.Client) *coreDisclosureClient {
+// newCoreDisclosureClient panics when rawSourceBaseURLs breaks checkCoreDisclosureURLs; parseFlags checks it first.
+func newCoreDisclosureClient(rawSourceBaseURLs []string, httpClient *http.Client) *coreDisclosureClient {
 	if httpClient == nil {
 		panic("disclosure-service: newCoreDisclosureClient: nil http client")
 	}
-	if err := checkCoreDisclosureURL(rawBaseURL); err != nil {
+	if err := checkCoreDisclosureURLs(rawSourceBaseURLs); err != nil {
 		panic(err.Error())
 	}
-	baseURL, err := url.Parse(rawBaseURL)
-	if err != nil {
-		panic(err.Error())
+	sourceBaseURLs := make([]*url.URL, 0, len(rawSourceBaseURLs))
+	for _, rawSourceBaseURL := range rawSourceBaseURLs {
+		sourceBaseURL, err := url.Parse(rawSourceBaseURL)
+		if err != nil {
+			panic(err.Error())
+		}
+		sourceBaseURLs = append(sourceBaseURLs, sourceBaseURL)
 	}
-	return &coreDisclosureClient{baseURL: baseURL, httpClient: httpClient, maxResponseBytes: maxCoreDisclosureResponseBytes}
+	if len(sourceBaseURLs) != len(rawSourceBaseURLs) {
+		panic("disclosure-service: newCoreDisclosureClient: source count changed while parsing")
+	}
+	return &coreDisclosureClient{
+		sourceBaseURLs:   sourceBaseURLs,
+		httpClient:       httpClient,
+		maxResponseBytes: maxCoreDisclosureResponseBytes,
+		totalDeadline:    coreDisclosureTotalDeadline,
+	}
+}
+
+// coreLookupRouteShape is the template and the query parameters of one core lookup route.
+type coreLookupRouteShape struct {
+	templateTail    string
+	queryParameters []string
+}
+
+var coreLookupRouteShapes = map[string]coreLookupRouteShape{
+	coreRouteCoreState:          {templateTail: tailCoreState},
+	coreRouteEmitterRegistry:    {templateTail: tailEmitterRegistry},
+	coreRouteReplayRootRegistry: {templateTail: tailReplayRootRegistry},
+	coreRouteReplayNode:         {templateTail: tailGuardianGovernanceReplayNode, queryParameters: []string{"consumer", "namespace", "digest"}},
+	coreRouteClaimedRootsNode:   {templateTail: tailGuardianGovernanceReplayNode, queryParameters: []string{"consumer", "namespace"}},
+}
+
+// checkCoreContractLookupIsWellFormed requires the route, template and query values that a core source accepts.
+func checkCoreContractLookupIsWellFormed(lookup coreContractLookup) error {
+	routeShape, isCoreRoute := coreLookupRouteShapes[lookup.routePath]
+	if !isCoreRoute {
+		return fmt.Errorf("route %q is not a core lookup route", truncateForError(lookup.routePath))
+	}
+	if lookup.templateTail != routeShape.templateTail {
+		return fmt.Errorf("template %s, expected %s for the route", lookup.templateTail, routeShape.templateTail)
+	}
+	if len(lookup.query) != len(routeShape.queryParameters) {
+		return fmt.Errorf("query has %d parameters, expected %d", len(lookup.query), len(routeShape.queryParameters))
+	}
+	for _, parameterName := range routeShape.queryParameters {
+		if len(lookup.query[parameterName]) != 1 {
+			return fmt.Errorf("query parameter %s has %d values, expected 1", parameterName, len(lookup.query[parameterName]))
+		}
+	}
+	if len(routeShape.queryParameters) == 0 {
+		return nil
+	}
+	if _, err := parseRequestPartyID(lookup.query.Get("consumer"), "consumer"); err != nil {
+		return err
+	}
+	if _, err := parseReplayNamespace(lookup.query.Get("namespace")); err != nil {
+		return err
+	}
+	if lookup.routePath != coreRouteReplayNode {
+		return nil
+	}
+	if _, err := parseHex64(lookup.query.Get("digest"), "digest"); err != nil {
+		return err
+	}
+	return nil
 }
 
 // coreDisclosureFlowError is a flowError with status and a cause that names the core service.
@@ -258,13 +376,17 @@ func transportErrorStatus(err error) (int, error) {
 	return http.StatusBadGateway, errCoreDisclosureAnswerRejected
 }
 
-// lookupCoreContract sends one GET to the lookup route and parses the answer. A 503 of the core
-// service is a 503; any other failure is a 502, or a 504 on a timeout.
-func (client *coreDisclosureClient) lookupCoreContract(ctx context.Context, lookup coreContractLookup) (coreContractDisclosure, error) {
+// lookupCoreContract sends one GET to the lookup route of one source and parses the answer. A 503
+// of the source is a 503; any other failure is a 502, or a 504 on a timeout. A 404 has the cause
+// errCoreDisclosureNotFound.
+func (client *coreDisclosureClient) lookupCoreContract(ctx context.Context, sourceBaseURL *url.URL, lookup coreContractLookup) (coreContractDisclosure, error) {
 	if lookup.routePath == "" || lookup.templateTail == "" {
 		panic("disclosure-service: core lookup without a route or a template")
 	}
-	lookupURL := client.baseURL.JoinPath(lookup.routePath)
+	if sourceBaseURL == nil {
+		panic("disclosure-service: core lookup without a source")
+	}
+	lookupURL := sourceBaseURL.JoinPath(lookup.routePath)
 	lookupURL.RawQuery = lookup.query.Encode()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, lookupURL.String(), nil)
 	if err != nil {
@@ -279,8 +401,11 @@ func (client *coreDisclosureClient) lookupCoreContract(ctx context.Context, look
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		statusErr := newUpstreamHTTPError("core "+lookup.routePath, response)
-		if response.StatusCode == http.StatusServiceUnavailable {
+		switch response.StatusCode {
+		case http.StatusServiceUnavailable:
 			return coreContractDisclosure{}, coreDisclosureFlowError(http.StatusServiceUnavailable, errCoreDisclosureUnavailable, lookup, statusErr)
+		case http.StatusNotFound:
+			return coreContractDisclosure{}, coreDisclosureFlowError(http.StatusBadGateway, errCoreDisclosureNotFound, lookup, statusErr)
 		}
 		return coreContractDisclosure{}, coreDisclosureFlowError(http.StatusBadGateway, errCoreDisclosureAnswerRejected, lookup, statusErr)
 	}

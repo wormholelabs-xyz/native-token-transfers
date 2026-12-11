@@ -202,8 +202,8 @@ calculates `claimedRootDigest gg namespace` as the core does. It serves the
 node of the `gg` claimed-roots tree that covers this digest, with the role
 `covering claimed-roots GuardianGovernanceReplayNode`. Give this node as `claimedRootsNodeCid`.
 The service gets this node from the core disclosure service
-(`/v1/claimed-roots-node`) and checks that it covers the digest. When the
-core disclosure service has no such node, the flow returns 502. The
+(`/v1/claimed-roots-node`) and checks that it covers the digest. When each
+core disclosure source answers 404 for this node, the flow returns 404. The
 `missing` array of `register` is always empty.
 
 The `register` response also has `claimNamespace` and `managerId`: the
@@ -236,8 +236,9 @@ with `by-vaa=true` also serves the role
 `consumer=gg` to the core disclosure service.
 
 The core disclosure service is `guardiand canton-disclosure-service` in the
-wormhole repository. `--core-disclosure-url` gives its base URL. The service
-does not read these templates from the active contracts of the participant.
+wormhole repository. Each `--core-disclosure-url` gives the base URL of one
+core disclosure source. See [Core disclosure sources](#core-disclosure-sources).
+The service does not read these templates from the active contracts of the participant.
 Thus the number of `GuardianGovernanceReplayNode` contracts does not change
 the cost of a flow.
 
@@ -265,30 +266,55 @@ participant read. Thus each core entry of a flow response has a
 core disclosure service. The service does not compare it with its own
 offsets.
 
-A failed core contract read gives one of these responses:
+### Core disclosure sources
 
-| Failure                                                             | Status | `error`                                      |
-| ------------------------------------------------------------------- | ------ | -------------------------------------------- |
-| The core disclosure service returns 503                             | 503    | `core disclosure service unavailable, retry` |
-| The participant does not show the named contract as active          | 503    | `core contract not active, retry`            |
-| The core disclosure service does not answer in 10 s                 | 504    | `core disclosure service timeout`            |
-| A connection error, another status, or an answer that fails a check | 502    | `core disclosure service error`              |
+Give `--core-disclosure-url` 1 to 16 times. Each value is one core
+disclosure source. The service tries the sources in the order of the flags.
+Each value must pass the URL rules of `--core-disclosure-url`. Zero values
+or more than 16 values stop the service at startup.
+
+For each core contract of a flow, the service applies these rules:
+
+1. The service checks the lookup before it sends a request. A lookup with a
+   bad `consumer`, `namespace` or `digest` gets 400. The service sends no
+   request to a source.
+2. The service sends the lookup to the first source. Then it does all the
+   checks of [Core contracts](#core-contracts) on the answer.
+3. When a source fails, the service tries the next source. These are
+   failures: a status that is not 200, a timeout, a connection error, a
+   contract that is not active on the participant, and an answer that
+   fails a check.
+4. The service serves the first answer that passes all checks. It does not
+   send the lookup to the sources after that source.
+5. The time limit for one source is 10 s. The time limit for all sources
+   of one lookup is 30 s. The service does not try a source after the
+   30 s limit. The 30 s limit is less than the 60 s limit of a request.
+
+When no source gives a correct answer, the flow returns one of these
+responses:
+
+| Failure                                     | Status | `error`                                      |
+| ------------------------------------------- | ------ | -------------------------------------------- |
+| Each source answers 404                     | 404    | The role of the contract and `not found`     |
+| Any other set of failures                   | 503    | `core disclosure service unavailable, retry` |
+
+The log line of a 503 gives the cause of the failure for each source, in
+order. A source that the service did not try because of the 30 s limit
+shows `not tried`.
 
 The service does not send a core request again. The client sends the flow
 request again.
 
-`/v1/readyz` does not call the core disclosure service. It checks only the
-ledger end of the participant. When the core disclosure service is down,
+`/v1/readyz` does not call the core disclosure sources. It checks only the
+ledger end of the participant. When all core disclosure sources are down,
 `/v1/readyz` stays ready and the registry routes keep working. The flow
-routes that need core contracts return an error. The status is 502 for a
-connection error, 504 for a timeout, and 503 when the core disclosure
-service returns 503.
+routes that need core contracts return 503.
 
 One core disclosure service reads as one `guardianGovernance` party. This
 party is its `--cantonReadAsParty`. Its routes take no `gg` parameter. Run
 one core disclosure service for each Wormhole deployment. Point this service
 at the core disclosure service of the same deployment. A manager under
-another `gg` gets 502.
+another `gg` gets 503.
 
 The `transceiver Emitter` of `set-peer` and `transfer` comes from the active
 contracts of the participant. The core disclosure service does not serve
@@ -506,8 +532,10 @@ contract in `missing`.
 | Instruments in one registry page                              | 100                                                                                                                                                                                                                                      |
 | Instruments with a `Coin` total                               | 1000                                                                                                                                                                                                                                     |
 | Contracts scanned in one upstream response                    | 100 000                                                                                                                                                                                                                                  |
-| Time for one core disclosure request                          | 10 s; above it, the flow returns 504                                                                                                                                                                                                     |
-| Bytes of one core disclosure answer                           | 1 MiB; above it, the flow returns 502                                                                                                                                                                                                    |
+| Core disclosure sources (`--core-disclosure-url`)             | 1 to 16, tried in order                                                                                                                                                                                                                  |
+| Time for one core disclosure request                          | 10 s; above it, the service tries the next source                                                                                                                                                                                        |
+| Time for all core disclosure sources of one lookup            | 30 s; above it, the flow returns 503                                                                                                                                                                                                     |
+| Bytes of one core disclosure answer                           | 1 MiB; above it, the service tries the next source                                                                                                                                                                                       |
 | Bytes of one upstream response                                | 64 MiB                                                                                                                                                                                                                                   |
 
 ### Participant list limit
@@ -596,10 +624,11 @@ Set the memory limit of the container to more than 512 MiB.
 - `--participant-list-limit` (required) — the `http-list-max-elements-limit`
   of the participant, 100 000 to 2 147 483 647. See
   [Participant list limit](#participant-list-limit).
-- `--core-disclosure-url` (required) — base URL of the core disclosure
-  service. Use `https`. Plain `http` works only to a loopback IP address.
+- `--core-disclosure-url` (required, 1 to 16 times) — base URL of one core
+  disclosure source. The service tries the sources in the order of the
+  flags. Use `https`. Plain `http` works only to a loopback IP address.
   The URL must not contain user information, a query, or a fragment. It
-  can contain a path. See [Core contracts](#core-contracts).
+  can contain a path. See [Core disclosure sources](#core-disclosure-sources).
 - `--access-token-file` — bearer token for the upstream, 16 KiB or less. The
   service reads the file again for each request. Thus you can replace the
   token without a restart.
@@ -1074,9 +1103,9 @@ The service reads the ledger only. It calls these endpoints:
 - `POST /v2/events/events-by-contract-id`, for the custody pot, the
   committed factory and each core contract.
 
-The gateway also sends `GET` requests to the core disclosure service at
-`--core-disclosure-url`. The gateway must have a network path to that
-service.
+The gateway also sends `GET` requests to each core disclosure source of
+`--core-disclosure-url`. The gateway must have a network path to each
+source.
 
 The service reads each template as `gg` or `nttCustody`. The section
 "Reader parties" gives the table.
@@ -1104,7 +1133,7 @@ set the flag.
 | `--listen`                    | The address that the edge connects to. With a local tunnel, keep the loopback default.                                          |
 | `--behind-edge-proxy`         | Set it only with a `--listen` address that is not loopback.                                                                     |
 | `--json-api`                  | The `https://` URL of the participant JSON Ledger API.                                                                          |
-| `--core-disclosure-url`       | The `https://` base URL of the core disclosure service.                                                                         |
+| `--core-disclosure-url`       | The `https://` base URL of one core disclosure source. Give it 1 to 16 times, in the order to try.                              |
 | `--participant-list-limit`    | The `http-list-max-elements-limit` of the participant, 100 000 or more. See "Participant list limit".                           |
 | `--json-api-ca-file`          | The PEM CA bundle of the participant server certificate. It replaces the system roots.                                          |
 | `--json-api-client-cert-file` | The PEM client certificate for mutual TLS.                                                                                      |
