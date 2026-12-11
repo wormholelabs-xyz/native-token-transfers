@@ -350,9 +350,10 @@ Do these checks before you submit a command with a disclosure set:
 5. Attach each `disclosures` entry to the command as a `DisclosedContract`.
 6. Use the `contractId` of each role as the choice argument.
 
-The `ntt` package id changes with each core release. Read the id from the
-release table in [`canton/dars/README.md`](../dars/README.md). Do not copy an
-id from this file.
+The `ntt` package id changes with each `ntt` release. Read the id from the
+section "Versions and upgrades" in
+[`canton/README.md`](../README.md#versions-and-upgrades). Do not copy an id
+from this file.
 
 ## Examples
 
@@ -534,9 +535,9 @@ The service checks the limit in these ways:
   reads 64 KiB of the body or less to find it. When a 413 states a limit
   below 100 000, `/v1/readyz` returns 503 with
   `participant list limit below the scan bound`. This state stays until the
-  service restarts. This is deliberate: a change of the participant limit
-  needs a participant restart, and the operator then restarts the service
-  with the correct `--participant-list-limit`.
+  service restarts. A change of the participant limit needs a participant
+  restart. Then restart the service with the correct
+  `--participant-list-limit`.
 - The `Coin` totals read of the registry also reports its 413 limit.
 - Each list request asks for 100 001 contracts or fewer (the `limit` query
   parameter). A participant with a higher limit thus stops at 100 001
@@ -689,7 +690,7 @@ spec:
 
 YAML reads `0440` as an octal number. In JSON, write the decimal value 288.
 
-Alternative: an init container copies each secret file to a memory
+You can also use an init container. It copies each secret file to a memory
 `emptyDir`. The copy has the owner 65532 and the mode 0400. The init container
 runs as UID 0. Thus set `runAsNonRoot` on the service container only. The init
 container copies the files one time, at pod start. Restart the pod after a
@@ -1207,7 +1208,7 @@ change the module and the checksum in the workflow together.
 
 ## Open items
 
-- Live checks that did not run:
+- These checks have no live run:
   - The list limit and its status code on a participant.
   - The `events-by-contract-id` response shape on a live participant.
   - `synchronizerId` after a reassignment. The service reads the
