@@ -22,8 +22,14 @@ import {
   lfType,
   readValue,
 } from "@wormhole-foundation/sdk-canton";
-import type { WormholeMessageView } from "@wormhole-foundation/sdk-canton-core";
-import { decodePublishMessageResult } from "@wormhole-foundation/sdk-canton-core";
+import type {
+  CantonFeeAllocation,
+  WormholeMessageView,
+} from "@wormhole-foundation/sdk-canton-core";
+import {
+  decodePublishMessageResult,
+  feeAllocationArgument,
+} from "@wormhole-foundation/sdk-canton-core";
 
 /** "<module>:<entity>" of the ntt templates */
 export const NTT_TEMPLATES = {
@@ -579,6 +585,8 @@ export interface TransferArgumentInput {
   expectedManagerAddress: string;
   /** The destination NttManager the caller selected; the peer for recipientChain must equal it. Lowercase hex */
   expectedRecipientManagerAddress: string;
+  /** The allocation that pays the core message fee; absent at fee zero, where the core refuses one */
+  feeAllocation?: CantonFeeAllocation;
 }
 
 /** The largest whole number a Daml Decimal (Numeric 10: 38 digits, 10 after the point) holds */
@@ -597,7 +605,7 @@ export function encodeWholeNumberDecimal(value: bigint, what: string): string {
   return encodeDecimal(value.toString());
 }
 
-/** NttManager.Transfer at fee 0 */
+/** NttManager.Transfer; the user pays the core message fee */
 export function transferArgument(input: TransferArgumentInput): DamlJson {
   if (
     !Number.isInteger(input.nonce) ||
@@ -624,7 +632,9 @@ export function transferArgument(input: TransferArgumentInput): DamlJson {
     inputHoldingCids: input.inputHoldingCids.map((cid) =>
       encodeContractId(cid)
     ),
-    feeAllocation: null,
+    feeAllocation: input.feeAllocation
+      ? feeAllocationArgument(input.feeAllocation)
+      : null,
     extraArgs: extraArgs(input.transferPreapprovalCid),
     expectedManagerAddress: encodeBytes(
       "NttManagerAddress",
@@ -696,9 +706,11 @@ export interface SetPeerArgumentInput {
   consistencyLevel: number;
   /** Funds the registration message; the admin on the direct path */
   payer: string;
+  /** The allocation that pays the core message fee; absent at fee zero, where the core refuses one */
+  feeAllocation?: CantonFeeAllocation;
 }
 
-/** NttManager.SetPeer at fee 0 */
+/** NttManager.SetPeer; the payer pays the core message fee of the registration message */
 export function setPeerArgument(input: SetPeerArgumentInput): DamlJson {
   if (
     !Number.isInteger(input.chainId) ||
@@ -731,7 +743,9 @@ export function setPeerArgument(input: SetPeerArgumentInput): DamlJson {
     coreStateCid: encodeContractId(input.coreStateCid),
     consistencyLevel: encodeInt(input.consistencyLevel),
     payer: encodeParty(input.payer),
-    feeAllocation: null,
+    feeAllocation: input.feeAllocation
+      ? feeAllocationArgument(input.feeAllocation)
+      : null,
   };
 }
 

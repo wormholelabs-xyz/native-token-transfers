@@ -1,6 +1,9 @@
 // Protobuf rewriting of a recorded created event blob (Versioned { version, payload: FatContractInstance }),
 // for contract states beyond the recorded run. The rewritten blob keeps the recorded contract id.
 import { Buffer } from "node:buffer";
+import type { LfType } from "@wormhole-foundation/sdk-canton";
+import { readCreatedEventBlob } from "@wormhole-foundation/sdk-canton";
+import { CORE_STATE_LAYOUT } from "@wormhole-foundation/sdk-canton-core";
 
 const WIRE_VARINT = 0;
 const WIRE_FIXED64 = 1;
@@ -184,4 +187,137 @@ export function withNttManagerPendingAdmin(
     );
     return withArgument;
   });
+}
+
+type FlowBody = { disclosures: Array<Record<string, unknown>> };
+
+function readSmallVarint(bytes: Uint8Array, at: number): [number, number] {
+  let value = 0;
+  let shift = 0;
+  for (let position = at; ; position++) {
+    const byte = bytes[position]!;
+    value += (byte & 0x7f) * 2 ** shift;
+    shift += 7;
+    if ((byte & 0x80) === 0) return [value, position + 1];
+  }
+}
+
+function expectByte(
+  actual: number | undefined,
+  expected: number,
+  what: string
+): void {
+  if (actual !== expected)
+    throw new Error(`blob rewrite: ${what} is ${actual}, expected ${expected}`);
+}
+
+/**
+ * A flow body whose `role` blob carries another value of the Int field `fieldName`. A small value
+ * (below 64) keeps every length, so only that varint changes.
+ */
+export function withSmallIntField(
+  flow: unknown,
+  role: string,
+  layout: LfType,
+  fieldName: string,
+  recorded: number,
+  replacement: number
+): unknown {
+  const changed = JSON.parse(JSON.stringify(flow)) as FlowBody;
+  const entry = changed.disclosures.find(
+    (disclosure) => disclosure["role"] === role
+  )!;
+  const blob = Buffer.from(entry["createdEventBlob"] as string, "base64");
+  const argument = readCreatedEventBlob(blob).createArgument;
+  let position = blob.indexOf(Buffer.from(argument));
+  expectByte(blob[position], 0x6a, "the Value.record tag");
+  [, position] = readSmallVarint(blob, position + 1);
+  const index = (
+    layout as Extract<LfType, { kind: "record" }>
+  ).fields.findIndex(([name]) => name === fieldName);
+  for (let field = 0; ; field++) {
+    expectByte(blob[position], 0x0a, "the Record.fields tag");
+    const [length, start] = readSmallVarint(blob, position + 1);
+    if (field === index) {
+      // Field { value: Value { int64: recorded } }
+      const expected = [0x0a, 0x02, 0x18, recorded * 2];
+      expected.forEach((byte, offset) =>
+        expectByte(blob[start + offset], byte, `byte ${offset} of the field`)
+      );
+      blob[start + 3] = replacement * 2; // zigzag
+      break;
+    }
+    position = start + length;
+  }
+  entry["createdEventBlob"] = blob.toString("base64");
+  return changed;
+}
+
+/** A flow body whose CoreState blob carries another message fee (below 64) */
+export function withMessageFee(flow: unknown, fee: number): unknown {
+  return withSmallIntField(
+    flow,
+    "CoreState",
+    CORE_STATE_LAYOUT,
+    "messageFee",
+    0,
+    fee
+  );
+}
+
+const utf8 = (text: string) => [...new TextEncoder().encode(text)];
+const taggedBytes = (field: number, bytes: number[]) => {
+  if (bytes.length > 16383) throw new Error("blob rewrite: field too long");
+  const length =
+    bytes.length < 128
+      ? [bytes.length]
+      : [(bytes.length & 0x7f) | 0x80, bytes.length >> 7];
+  return [(field << 3) | WIRE_LENGTH_DELIMITED, ...length, ...bytes];
+};
+
+/**
+ * A registry contract with a created event blob whose envelope has the contract id, the template id and the
+ * signatories: what a token registry discloses. The create argument is opaque.
+ */
+export function registryContract(contract: {
+  contractId: string;
+  /** "<package id>:<module>:<entity>" */
+  templateId: string;
+  signatories: string[];
+  synchronizerId: string;
+}) {
+  const [packageId, module, entity] = contract.templateId.split(":") as [
+    string,
+    string,
+    string,
+  ];
+  const identifier = [
+    ...taggedBytes(1, utf8(packageId)),
+    ...module.split(".").flatMap((part) => taggedBytes(2, utf8(part))),
+    ...entity.split(".").flatMap((part) => taggedBytes(3, utf8(part))),
+  ];
+  const fatContractInstance = [
+    ...taggedBytes(1, [...Buffer.from(contract.contractId, "hex")]),
+    ...taggedBytes(2, utf8("mock-registry")),
+    ...taggedBytes(3, identifier),
+    ...taggedBytes(FAT_CONTRACT_CREATE_ARG, [0x0a, 0x03, 0xff, 0xfe, 0xfd]),
+    ...[...contract.signatories]
+      .sort()
+      .flatMap((party) =>
+        taggedBytes(FAT_CONTRACT_NON_MAINTAINER_SIGNATORIES, utf8(party))
+      ),
+    (7 << 3) | WIRE_FIXED64,
+    ...[0, 0, 0, 0, 0, 0, 0, 0],
+    ...taggedBytes(8, [0x01, 0x02]),
+    ...taggedBytes(9, [1, 0, 0]),
+  ];
+  return {
+    templateId: contract.templateId,
+    contractId: contract.contractId,
+    createdEventBlob: Buffer.from([
+      ...taggedBytes(1, utf8("2.1")),
+      ...taggedBytes(VERSIONED_PAYLOAD, fatContractInstance),
+    ]).toString("base64"),
+    synchronizerId: contract.synchronizerId,
+  };
 }

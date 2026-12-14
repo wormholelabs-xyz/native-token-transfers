@@ -1,7 +1,6 @@
 // Recorded sandbox run: getIsExecuted and getIsApproved, and the admin
 // operations (pause, unpause, the peer setters, setOwner, retractAdminTransfer, acceptOwnership), with their failure
 // paths. The admin's own active contract set is served by a mocked participant.
-import { Buffer } from "node:buffer";
 import { encoding } from "@wormhole-foundation/sdk-base";
 import {
   UniversalAddress,
@@ -9,12 +8,7 @@ import {
   toUniversal,
 } from "@wormhole-foundation/sdk-definitions";
 import type { Ntt } from "@wormhole-foundation/sdk-definitions-ntt";
-import type { LfType } from "@wormhole-foundation/sdk-canton";
-import {
-  CantonAddress,
-  readCreatedEventBlob,
-} from "@wormhole-foundation/sdk-canton";
-import { CORE_STATE_LAYOUT } from "@wormhole-foundation/sdk-canton-core";
+import { CantonAddress } from "@wormhole-foundation/sdk-canton";
 import type { NttFlowSource } from "../src/index.js";
 import {
   NttAnchorError,
@@ -23,7 +17,10 @@ import {
   proposeAdminCommandId,
   register,
 } from "../src/index.js";
-import { withNttManagerPendingAdmin } from "./fixtures/blobRewrite.js";
+import {
+  withMessageFee,
+  withNttManagerPendingAdmin,
+} from "./fixtures/blobRewrite.js";
 import { SANDBOX } from "./fixtures/sandbox.js";
 import {
   SETUP,
@@ -75,73 +72,6 @@ function choiceArgumentOf(envelope: {
       ExerciseCommand: { choiceArgument: Record<string, unknown> };
     }
   ).ExerciseCommand.choiceArgument;
-}
-
-function readVarint(bytes: Uint8Array, at: number): [number, number] {
-  let value = 0;
-  let shift = 0;
-  for (let position = at; ; position++) {
-    const byte = bytes[position]!;
-    value += (byte & 0x7f) * 2 ** shift;
-    shift += 7;
-    if ((byte & 0x80) === 0) return [value, position + 1];
-  }
-}
-
-/**
- * A flow body whose `role` blob carries another value of the Int field `fieldName`. A small value
- * (below 64) keeps every length, so only that varint changes.
- */
-function withSmallIntField(
-  flow: unknown,
-  role: string,
-  layout: LfType,
-  fieldName: string,
-  recorded: number,
-  replacement: number
-): unknown {
-  const changed = copy(flow) as FlowBody;
-  const entry = changed.disclosures.find(
-    (disclosure) => disclosure["role"] === role
-  )!;
-  const blob = Buffer.from(entry["createdEventBlob"] as string, "base64");
-  const argument = readCreatedEventBlob(blob).createArgument;
-  let position = blob.indexOf(Buffer.from(argument));
-  expect(blob[position]).toBe(0x6a); // Value.record
-  [, position] = readVarint(blob, position + 1);
-  const index = (
-    layout as Extract<LfType, { kind: "record" }>
-  ).fields.findIndex(([name]) => name === fieldName);
-  for (let field = 0; ; field++) {
-    expect(blob[position]).toBe(0x0a); // Record.fields
-    const [length, start] = readVarint(blob, position + 1);
-    if (field === index) {
-      // Field { value: Value { int64: recorded } }
-      expect([...blob.subarray(start, start + 4)]).toEqual([
-        0x0a,
-        0x02,
-        0x18,
-        recorded * 2,
-      ]);
-      blob[start + 3] = replacement * 2; // zigzag
-      break;
-    }
-    position = start + length;
-  }
-  entry["createdEventBlob"] = blob.toString("base64");
-  return changed;
-}
-
-/** A flow body whose CoreState blob carries another message fee */
-function withMessageFee(flow: unknown, fee: number): unknown {
-  return withSmallIntField(
-    flow,
-    "CoreState",
-    CORE_STATE_LAYOUT,
-    "messageFee",
-    0,
-    fee
-  );
 }
 
 describe("getIsExecuted and getIsApproved", () => {
@@ -599,7 +529,7 @@ describe("the peer setters", () => {
     ).rejects.toThrow(/cannot be on this deployment's own chain Canton/);
   });
 
-  it("refuses a core message fee above zero, as transfer does", async () => {
+  it("refuses a core message fee above zero without a fee registry, as transfer does", async () => {
     await expect(
       collect(
         admin({
@@ -607,7 +537,7 @@ describe("the peer setters", () => {
         }).setPeerFull("Sui", manager, transceiver, 9)
       )
     ).rejects.toThrow(
-      /the core message fee is 1 .*this client supports only a zero fee; nothing has been submitted/
+      /the core message fee is 1 .*SetPeer publishes a registration message, which needs an allocation of the fee: configure the registry of the fee instrument .*; nothing has been submitted/
     );
   });
 
