@@ -31,6 +31,7 @@ import type {
   CantonLedgerClient,
   CantonPlatformType,
   CorePackageIds,
+  DamlJson,
   DisclosedContract,
   DisclosedContractRef,
   FetchFunction,
@@ -42,7 +43,9 @@ import {
   CantonTokenRegistry,
   CantonUnsignedTransaction,
   buildCommandEnvelope,
+  checkRegistryFactory,
   createArgumentToJson,
+  decimalFromRaw,
   disclosedContractFromActive,
   emitterAddress,
   parseCantonContractId,
@@ -55,6 +58,7 @@ import {
   readHoldings,
   sameInstrument,
   selectInputHoldings,
+  transferFactoryArgument,
   uniqueCommandId,
   DAML_DECIMAL_SCALE,
   INPUT_HOLDINGS_MAX,
@@ -104,6 +108,8 @@ import type { NttPackageIds } from "./constants.js";
 import {
   FLOW_REBUILD_DELAY_MS,
   REDEEM_FLOW_READS,
+  REGISTRY_TRANSFER_REQUESTED_AT_MARGIN_MS,
+  REGISTRY_TRANSFER_VALID_MS,
   NTT_PACKAGE_NAME,
   TRANSFER_CONSISTENCY_LEVEL,
   nttFlowServiceUrls,
@@ -169,6 +175,13 @@ export interface CantonNttSettings {
    * ledger does not check the CoreState in that transaction.
    */
   feeInstrument?: CantonInstrumentId;
+  /**
+   * Base URL of the registry API of the deployment's instrument (for Canton Coin: a Scan). A lock/unlock
+   * deployment of a registry's instrument needs it: the transfer factory and the transfer context of each lock
+   * and each release come from the registry. A deployment of a token-cip0056 instrument does not use it.
+   * options.tokenRegistry replaces it.
+   */
+  tokenRegistryUrl?: string;
 }
 
 /**
@@ -188,6 +201,8 @@ export interface CantonNttOptions {
   fetch?: FetchFunction;
   /** The registry of the core's fee instrument; default: one for contracts.ntt.canton.feeRegistryUrl */
   feeRegistry?: CantonTokenRegistry;
+  /** The registry of the deployment's instrument; default: one for contracts.ntt.canton.tokenRegistryUrl */
+  tokenRegistry?: CantonTokenRegistry;
   /**
    * Wait before a rebuild reads a flow again (default 5.5 s, past the service cache). The signer waits before
    * it calls a rebuild too (CantonLocalSignerOptions.rebuildDelayMs, 1 s and then 2 s by default); set that
@@ -537,6 +552,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
   readonly options: CantonNttOptions;
   private defaultFlowSource: NttFlowSource | undefined;
   private defaultFeeRegistry: CantonTokenRegistry | undefined;
+  private defaultTokenRegistry: CantonTokenRegistry | undefined;
 
   constructor(
     readonly network: N,
@@ -1167,6 +1183,93 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     return this.defaultFeeRegistry;
   }
 
+  /** The registry of the deployment's instrument: options.tokenRegistry, else one for the configured URL */
+  private tokenRegistry(): CantonTokenRegistry | undefined {
+    if (this.options.tokenRegistry) return this.options.tokenRegistry;
+    if (this.settings.tokenRegistryUrl === undefined) return undefined;
+    this.defaultTokenRegistry ??= new CantonTokenRegistry({
+      baseUrl: this.settings.tokenRegistryUrl,
+      ...(this.options.fetch ? { fetch: this.options.fetch } : {}),
+    });
+    return this.defaultTokenRegistry;
+  }
+
+  /**
+   * The transfer context of the instrument's registry for a lock or a release, when the flow does not serve
+   * the committed TransferFactory: the flow service names the factory of a registry (the Canton Coin factory,
+   * for example) missing. Returns undefined when the flow serves the factory (a token-cip0056 CoinFactory).
+   *
+   * SECURITY: the registry is trusted for liveness only. Its factory must be the contract that the anchored
+   * manager commits, it must be disclosed, and the instrument admin of the anchored manager must sign it. The
+   * ledger exercises the committed factory only, and the code of the instrument checks the other contracts of
+   * the context. The transfer must settle in one step, as the manager requires: the registry must name it a
+   * direct transfer or a transfer to the sender.
+   */
+  private async registryTransfer(
+    flow: VerifiedNttFlow,
+    what: string,
+    sender: string,
+    receiver: string,
+    amountAtDamlScale: bigint,
+    inputHoldingCids: readonly string[]
+  ): Promise<
+    | { extraArgs: DamlJson; disclosedContracts: DisclosedContractRef[] }
+    | undefined
+  > {
+    if (flow.roles.has(FLOW_ROLES.committedTransferFactory)) return undefined;
+    const { manager } = flow;
+    const instrument = `${manager.instrumentId.id} (admin ${manager.instrumentId.admin})`;
+    if (manager.factory.tag !== "TransferFactoryCid")
+      throw new NttAnchorError(
+        `the NttManager commits a ${manager.factory.tag}, not a TransferFactory`
+      );
+    const registry = this.tokenRegistry();
+    if (!registry)
+      throw new NttAnchorError(
+        `the flow service does not serve the TransferFactory ${manager.factory.contractId} that the NttManager commits: it is a factory of the registry of ${instrument}; ${what} needs that registry (options.tokenRegistry or contracts.ntt.canton.tokenRegistryUrl)`
+      );
+    const now = Date.now();
+    const factory = await registry.transferFactory(
+      transferFactoryArgument({
+        instrumentId: manager.instrumentId,
+        sender,
+        receiver,
+        amount: decimalFromRaw(amountAtDamlScale),
+        requestedAt: new Date(now - REGISTRY_TRANSFER_REQUESTED_AT_MARGIN_MS),
+        executeBefore: new Date(now + REGISTRY_TRANSFER_VALID_MS),
+        inputHoldingCids,
+      })
+    );
+    if (factory.factoryId !== manager.factory.contractId)
+      throw new NttAnchorError(
+        `the registry of ${instrument} names the TransferFactory ${factory.factoryId}; the NttManager commits ${manager.factory.contractId}`
+      );
+    let disclosedContracts: DisclosedContractRef[];
+    try {
+      checkRegistryFactory(factory, manager.instrumentId.admin);
+      disclosedContracts = factory.choiceContext.disclosedContracts;
+      checkContractsAreOnSynchronizer(
+        disclosedContracts,
+        flow.synchronizerId,
+        "The registry contract",
+        "NttManager"
+      );
+    } catch (err) {
+      throw new NttAnchorError((err as Error).message);
+    }
+    if (factory.transferKind === "offer")
+      throw new NttAnchorError(
+        `the registry of ${instrument} settles a transfer from ${sender} to ${receiver} only as an offer that the receiver accepts; ${what} needs a transfer that settles in one step: ${receiver} needs a transfer preapproval of the instrument`
+      );
+    return {
+      extraArgs: {
+        context: factory.choiceContext.choiceContextData as unknown as DamlJson,
+        meta: { values: {} },
+      },
+      disclosedContracts,
+    };
+  }
+
   /**
    * The terms of the core message fee, from the anchored CoreState blob of a verified flow. The ledger checks
    * that blob in a Transfer and a SetPeer, which use the CoreState; it does not in the command that allocates
@@ -1769,7 +1872,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     choiceArgument: unknown,
     actAs: string,
     commandId: string,
-    feeContracts: readonly DisclosedContractRef[] = []
+    registryContracts: readonly DisclosedContractRef[] = []
   ): CantonCommandEnvelope {
     const managerContract = flow.roles.get(FLOW_ROLES.NttManager)!;
     const command: CantonCommand = {
@@ -1785,7 +1888,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       actAs: [actAs],
       disclosedContracts: disclosedContractsWithoutDuplicates([
         ...flow.disclosures,
-        ...feeContracts,
+        ...registryContracts,
       ]),
       synchronizerId: flow.synchronizerId,
       packageIdSelectionPreference: [this.nttPackageIds[0]!],
@@ -1848,11 +1951,10 @@ export class CantonNtt<N extends Network, C extends CantonChains>
           `a custodian preapproval names the TransferPreapproval of a lock/unlock reserve; the NttManager is ${tokenConfig}`
         );
     }
-    const flow = await this.verifiedFlow(
-      "transfer",
-      preapprovalParameters,
-      namedPreapprovalContext(preapprovalParameters)
-    );
+    const flow = await this.verifiedFlow("transfer", preapprovalParameters, {
+      ...namedPreapprovalContext(preapprovalParameters),
+      registryTransferFactory: true,
+    });
     const { manager } = flow;
     if (manager.paused) throw new NttAnchorError("the NttManager is paused");
     // amount is in the manager's tokenDecimals; a config or caller scale that differs would move a multiple.
@@ -1914,6 +2016,17 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     const preapproval = flowNeedsTransferPreapproval(flow)
       ? roleContractId(flow, FLOW_ROLES.custodianTransferPreapproval)
       : undefined;
+    // A lock of a registry's instrument: the user-to-custodian context, which the custody merge uses too.
+    const registryTransfer = locking
+      ? await this.registryTransfer(
+          flow,
+          "a lock",
+          user,
+          manager.reserveCustodian,
+          amountAtDamlScale,
+          inputHoldingCids
+        )
+      : undefined;
     const choiceArgument = transferArgument({
       user,
       transceiverEmitterCid: roleContractId(
@@ -1933,6 +2046,9 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       ...(preapproval !== undefined
         ? { transferPreapprovalCid: preapproval }
         : {}),
+      ...(registryTransfer
+        ? { registryExtraArgs: registryTransfer.extraArgs }
+        : {}),
       expectedManagerAddress: this.managerAddress,
       expectedRecipientManagerAddress: recipientManager,
       ...(feeAllocation ? { feeAllocation } : {}),
@@ -1951,7 +2067,10 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       choiceArgument,
       user,
       commandId,
-      feeAllocation?.disclosedContracts ?? []
+      [
+        ...(feeAllocation?.disclosedContracts ?? []),
+        ...(registryTransfer?.disclosedContracts ?? []),
+      ]
     );
   }
 
@@ -2185,7 +2304,11 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       flow = await this.verifiedFlow(
         flowName,
         { digest, recipient, ...preapprovalParameters },
-        { recipient, ...namedPreapprovalContext(preapprovalParameters) }
+        {
+          recipient,
+          ...namedPreapprovalContext(preapprovalParameters),
+          registryTransferFactory: true,
+        }
       );
     } catch (err) {
       const namedDepositPreapprovalNotVisible =
@@ -2274,6 +2397,15 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       const preapproval = flowNeedsTransferPreapproval(flow)
         ? roleContractId(flow, FLOW_ROLES.recipientTransferPreapproval)
         : optionalRoleContractId(flow, FLOW_ROLES.recipientTransferPreapproval);
+      // A release of a registry's instrument: the custodian-to-recipient context for the tracked holdings.
+      const registryTransfer = await this.registryTransfer(
+        flow,
+        "a release",
+        manager.reserveCustodian,
+        recipient,
+        release,
+        ledger.custodyHoldingCids
+      );
       return this.envelope(
         flow,
         NTT_CHOICES.Release,
@@ -2283,9 +2415,13 @@ export class CantonNtt<N extends Network, C extends CantonChains>
           ...(preapproval !== undefined
             ? { transferPreapprovalCid: preapproval }
             : {}),
+          ...(registryTransfer
+            ? { registryExtraArgs: registryTransfer.extraArgs }
+            : {}),
         }),
         executor,
-        commandId
+        commandId,
+        registryTransfer?.disclosedContracts ?? []
       );
     }
     return this.envelope(

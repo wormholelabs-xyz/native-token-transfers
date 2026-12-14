@@ -52,6 +52,13 @@ export const MANAGERS_MAX = 10_000;
  */
 export const FLOW_REBUILD_DELAY_MS = 5_500;
 
+/**
+ * The time window of the transfer that a request to the instrument's registry describes: requestedAt this far
+ * in the past (the participant's clock can be behind), executeBefore this far ahead
+ */
+export const REGISTRY_TRANSFER_REQUESTED_AT_MARGIN_MS = 60_000;
+export const REGISTRY_TRANSFER_VALID_MS = 10 * 60_000;
+
 /** Canton finality is immediate; the guardian watcher accepts 0 */
 export const TRANSFER_CONSISTENCY_LEVEL = 0;
 

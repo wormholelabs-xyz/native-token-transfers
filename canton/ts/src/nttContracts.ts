@@ -581,6 +581,8 @@ export interface TransferArgumentInput {
   inputHoldingCids: readonly string[];
   /** The receiver's TransferPreapproval for a token-cip0056 lock */
   transferPreapprovalCid?: string;
+  /** ExtraArgs with the transfer context of the instrument's registry; replaces transferPreapprovalCid */
+  registryExtraArgs?: DamlJson;
   /** The configured manager address (anchor layer 4), lowercase hex */
   expectedManagerAddress: string;
   /** The destination NttManager the caller selected; the peer for recipientChain must equal it. Lowercase hex */
@@ -635,7 +637,8 @@ export function transferArgument(input: TransferArgumentInput): DamlJson {
     feeAllocation: input.feeAllocation
       ? feeAllocationArgument(input.feeAllocation)
       : null,
-    extraArgs: extraArgs(input.transferPreapprovalCid),
+    extraArgs:
+      input.registryExtraArgs ?? extraArgs(input.transferPreapprovalCid),
     expectedManagerAddress: encodeBytes(
       "NttManagerAddress",
       input.expectedManagerAddress
@@ -672,12 +675,15 @@ export function releaseArgument(
   input: InboundArgumentInput & {
     ledgerCid: string;
     transferPreapprovalCid?: string;
+    /** ExtraArgs with the transfer context of the instrument's registry; replaces transferPreapprovalCid */
+    registryExtraArgs?: DamlJson;
   }
 ): DamlJson {
   return {
     ...inboundArgument(input),
     ledgerCid: encodeContractId(input.ledgerCid),
-    extraArgs: extraArgs(input.transferPreapprovalCid),
+    extraArgs:
+      input.registryExtraArgs ?? extraArgs(input.transferPreapprovalCid),
   };
 }
 

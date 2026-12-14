@@ -338,6 +338,13 @@ export interface FlowContext {
    * must be that contract
    */
   namedPreapprovalContractId?: string;
+  /**
+   * True when the caller reads the committed TransferFactory from the registry of the instrument if the flow
+   * does not serve it. The flow service names the factory missing when it is a factory of a registry (the
+   * Canton Coin factory, for example). The caller must then check the registry's factory against the anchored
+   * manager: it is the contract that the manager commits, and the instrument admin signs it.
+   */
+  registryTransferFactory?: boolean;
 }
 
 /** The role that serves the preapproval a flow request names */
@@ -573,16 +580,21 @@ export function verifyFlow(
     role === FLOW_ROLES.NttManager ||
     context.uses === undefined ||
     context.uses.includes(role);
+  const fromRegistry = (role: string) =>
+    context.registryTransferFactory === true &&
+    role === FLOW_ROLES.committedTransferFactory;
   const missing = flow.missingRoles.filter(
     (role) =>
-      used(role) && !(PREAPPROVAL_ROLES.includes(role) && !preapprovalNeeded)
+      used(role) &&
+      !fromRegistry(role) &&
+      !(PREAPPROVAL_ROLES.includes(role) && !preapprovalNeeded)
   );
   if (missing.length > 0)
     throw new NttAnchorError(
       `the ${flow.flow} flow cannot supply: ${missing.map((role) => role.slice(0, 64)).join(", ")}`
     );
   for (const [role, spec] of specs)
-    if (spec.required && used(role) && !roles.has(role))
+    if (spec.required && used(role) && !roles.has(role) && !fromRegistry(role))
       throw new NttAnchorError(`the ${flow.flow} flow has no "${role}" role`);
   const synchronizerId = managerContract.synchronizerId;
   if (disclosures.some((entry) => entry.synchronizerId !== synchronizerId))
