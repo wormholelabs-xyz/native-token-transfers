@@ -2468,6 +2468,64 @@ testNttSend = do
       Left _ -> True
       Right _ -> False
 
+-- | A gg-minted (burn/mint) send at a nonzero @messageFee@: the sender pays the fee from its own
+-- allocation, as on the lock/unlock path. No allocation, an allocation to another receiver, and an
+-- allocation that gg funds all fail; the user's own allocation burns the amount and pays the fee.
+testNttSendBurnMintFee : Script ()
+testNttSendBurnMintFee = do
+  (gg, csId, mockAdmin, inst, feeRecipient) <- nttSetupFee
+  alice <- allocateParty "BurnFeeAlice"
+  (d, scaffoldDiscs) <- sendScaffold gg alice BurnMint csId
+  holdingCid <- mintCoin (theBurnMintFactory d.factory) gg d.instrumentId alice 0.01
+
+  -- Governance raises the message fee to 1000 (1e-7 tokens).
+  csId <- submitGovernanceAs gg gg csId govSetFeeVAA
+  csDisc <- fromSome <$> queryDisclosure gg csId
+  let discs = csDisc :: drop 1 scaffoldDiscs
+      fee = feeToDecimal 1000
+      doTransfer feeAllocation = exerciseCmd d.managerCid Transfer with
+        user = alice
+        transceiverEmitterCid = d.emitterCid
+        coreStateCid = csId
+        ledgerCid = d.ledgerCid
+        recipientChain = 2
+        recipientAddress = bytes32FromTail "ee"
+        rawAmount = 1000000.0
+        nonce = 7
+        consistencyLevel = 0
+        inputHoldingCids = [holdingCid]
+        feeAllocation
+        extraArgs = emptyExtraArgs
+        expectedManagerAddress = d.managerAddress
+        expectedRecipientManagerAddress = bytes32FromTail "bb"
+
+  noAllocation <- trySubmitWithDiscs alice discs do doTransfer None
+  expectAbort "fee required" noAllocation
+
+  toAnotherReceiver <- mintAndAllocate mockAdmin alice alice inst fee
+  wrongReceiver <- trySubmitWithDiscs alice discs do doTransfer (Some toAnotherReceiver)
+  expectAbort "fee allocation pays the wrong receiver" wrongReceiver
+
+  fundedByGg <- mintAndAllocate mockAdmin gg feeRecipient inst fee
+  ggFunded <- trySubmitWithDiscs alice discs do doTransfer (Some fundedByGg)
+  assert (isLeft ggFunded)
+
+  balanceBeforeFee <- mockBalance mockAdmin feeRecipient inst
+  feePay <- mintAndAllocate mockAdmin alice feeRecipient inst fee
+  msg <- submitWithDiscs alice discs do doTransfer (Some feePay)
+  msg.sequence === 2   -- deploy's TransceiverInit (0) and SetPeer's registration (1) precede this Transfer
+
+  remaining <- coinsOwnedBy gg alice
+  remaining === []
+  bal <- mockBalance mockAdmin feeRecipient inst
+  bal - balanceBeforeFee === fee
+  ggBalance <- mockBalance mockAdmin gg inst
+  ggBalance === 0.0
+  where
+    isLeft = \case
+      Left _ -> True
+      Right _ -> False
+
 -- | A party other than the admin initiates 'Transfer' alone and pays its own fee;
 -- the admin is never active. The nested lock and 'PublishMessage' run on the
 -- manager's inherited authority; bob co-controls 'PublishMessage' as payer. The
