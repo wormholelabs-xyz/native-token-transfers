@@ -1,7 +1,12 @@
 // Shared test helpers: a routed fetch mock, and CantonNtt instances over the recorded sandbox run.
+import { Buffer } from "node:buffer";
 import type { Network } from "@wormhole-foundation/sdk-base";
-import type { FetchFunction } from "@wormhole-foundation/sdk-canton";
-import { CantonLedgerClient } from "@wormhole-foundation/sdk-canton";
+import type { FetchFunction, LfType } from "@wormhole-foundation/sdk-canton";
+import {
+  CantonLedgerClient,
+  readCreatedEventBlob,
+} from "@wormhole-foundation/sdk-canton";
+import { CORE_STATE_LAYOUT } from "@wormhole-foundation/sdk-canton-core";
 import type {
   CantonNttContracts,
   CantonNttOptions,
@@ -302,4 +307,73 @@ export function floodedCustodianPreapprovalListSource(
     managers: () => inner.managers(),
     manager: (managerAddress) => inner.manager(managerAddress),
   };
+}
+
+function readVarint(bytes: Uint8Array, at: number): [number, number] {
+  let value = 0;
+  let shift = 0;
+  for (let position = at; ; position++) {
+    const byte = bytes[position]!;
+    value += (byte & 0x7f) * 2 ** shift;
+    shift += 7;
+    if ((byte & 0x80) === 0) return [value, position + 1];
+  }
+}
+
+/**
+ * A flow body whose `role` blob carries another value of the Int field `fieldName`. A small value
+ * (below 64) keeps every length, so only that varint changes.
+ */
+type FlowBody = { disclosures: Array<Record<string, unknown>> };
+
+export function withSmallIntField(
+  flow: unknown,
+  role: string,
+  layout: LfType,
+  fieldName: string,
+  recorded: number,
+  replacement: number
+): unknown {
+  const changed = copy(flow) as FlowBody;
+  const entry = changed.disclosures.find(
+    (disclosure) => disclosure["role"] === role
+  )!;
+  const blob = Buffer.from(entry["createdEventBlob"] as string, "base64");
+  const argument = readCreatedEventBlob(blob).createArgument;
+  let position = blob.indexOf(Buffer.from(argument));
+  expect(blob[position]).toBe(0x6a); // Value.record
+  [, position] = readVarint(blob, position + 1);
+  const index = (
+    layout as Extract<LfType, { kind: "record" }>
+  ).fields.findIndex(([name]) => name === fieldName);
+  for (let field = 0; ; field++) {
+    expect(blob[position]).toBe(0x0a); // Record.fields
+    const [length, start] = readVarint(blob, position + 1);
+    if (field === index) {
+      // Field { value: Value { int64: recorded } }
+      expect([...blob.subarray(start, start + 4)]).toEqual([
+        0x0a,
+        0x02,
+        0x18,
+        recorded * 2,
+      ]);
+      blob[start + 3] = replacement * 2; // zigzag
+      break;
+    }
+    position = start + length;
+  }
+  entry["createdEventBlob"] = blob.toString("base64");
+  return changed;
+}
+
+/** A flow body whose CoreState blob carries another message fee */
+export function withMessageFee(flow: unknown, fee: number): unknown {
+  return withSmallIntField(
+    flow,
+    "CoreState",
+    CORE_STATE_LAYOUT,
+    "messageFee",
+    0,
+    fee
+  );
 }

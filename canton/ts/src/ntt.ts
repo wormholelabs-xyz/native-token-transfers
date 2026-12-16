@@ -30,6 +30,7 @@ import type {
   CantonInstrumentId,
   CantonLedgerClient,
   CantonPlatformType,
+  CantonTokenRegistry,
   CorePackageIds,
   DisclosedContract,
   FetchFunction,
@@ -55,8 +56,19 @@ import {
   selectInputHoldings,
   DAML_DECIMAL_SCALE,
   INPUT_HOLDINGS_MAX,
+  uniqueCommandId,
 } from "@wormhole-foundation/sdk-canton";
-import { extractPublishedMessages } from "@wormhole-foundation/sdk-canton-core";
+import type {
+  CantonFeeAllocation,
+  CoreFeeTerms,
+} from "@wormhole-foundation/sdk-canton-core";
+import {
+  allocateFeeEnvelope,
+  extractPublishedMessages,
+  findFeeAllocation,
+  planFeeAllocation,
+  usableFeeAllocations,
+} from "@wormhole-foundation/sdk-canton-core";
 import type {
   FlowContext,
   NttAnchorPolicy,
@@ -175,6 +187,12 @@ export interface CantonNttOptions {
    * no longer sees the manager falls back to /v1/managers.
    */
   adminParty?: string;
+  /**
+   * The registry of the core fee instrument. At a message fee above zero, Transfer and SetPeer pay it with the
+   * payer's allocation, found through this registry; when the payer has none, the client first yields the
+   * transaction that creates it. Not used at fee 0.
+   */
+  feeRegistry?: CantonTokenRegistry;
 }
 
 /** An NttManager read from a party's own active contract set, after the anchor checks */
@@ -212,6 +230,11 @@ export interface CantonNttTransferOptions extends Ntt.TransferOptions {
    * holdings, so it fails when the first command committed and archived them.
    */
   inputHoldingCids?: readonly string[];
+  /**
+   * The sender's allocation of the core message fee, instead of one found through CantonNttOptions.feeRegistry.
+   * Refused at fee 0, as the core refuses it.
+   */
+  feeAllocation?: CantonFeeAllocation;
 }
 
 /** Canton options of a redeem */
@@ -475,6 +498,20 @@ function randomNonce(): number {
   const bytes = new Uint32Array(1);
   globalThis.crypto.getRandomValues(bytes);
   return bytes[0]!;
+}
+
+/** The registry contracts that a fee allocation needs disclosed; each must be on the flow's synchronizer */
+function feeDisclosures(
+  feeAllocation: CantonFeeAllocation | undefined,
+  synchronizerId: string
+): DisclosedContract[] {
+  return (feeAllocation?.disclosedContracts ?? []).map((contract) => {
+    if (contract.synchronizerId !== synchronizerId)
+      throw new NttAnchorError(
+        `the fee contract ${contract.contractId} is on synchronizer ${contract.synchronizerId}, the flow on ${synchronizerId}`
+      );
+    return { role: "fee allocation context", ...contract };
+  });
 }
 
 function sleep(ms: number): Promise<void> {
@@ -1226,11 +1263,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       throw new NttAnchorError(
         `the transfer flow's NttManager has transceiver emitter ${flow.manager.transceiverEmitterId}, the admin's ${own.manager.transceiverEmitterId}`
       );
-    const fee = flowCoreState(flow).messageFee;
-    if (fee !== 0n)
-      throw new NttAnchorError(
-        `the core message fee is ${fee} (10^-10 units of the fee instrument); SetPeer publishes a registration message, and this client supports only a zero fee`
-      );
+    const feeAllocation = await this.messageFeeAllocation(admin, flow);
     return this.exerciseEnvelope(
       own.contract,
       NTT_CHOICES.SetPeer,
@@ -1246,12 +1279,16 @@ export class CantonNtt<N extends Network, C extends CantonChains>
         consistencyLevel: TRANSFER_CONSISTENCY_LEVEL,
         // The direct admin path self-pays (Manager.daml SetPeer).
         payer: admin,
+        ...(feeAllocation ? { feeAllocation } : {}),
       }),
       admin,
-      flowDisclosures(flow, [
-        FLOW_ROLES.CoreState,
-        FLOW_ROLES.transceiverEmitter,
-      ])
+      [
+        ...flowDisclosures(flow, [
+          FLOW_ROLES.CoreState,
+          FLOW_ROLES.transceiverEmitter,
+        ]),
+        ...feeDisclosures(feeAllocation, flow.synchronizerId),
+      ]
     );
   }
 
@@ -1262,6 +1299,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     peerOf: (existing: NttPeerView | undefined) => NttPeerView
   ): AsyncGenerator<CantonUnsignedTransaction<N, C>> {
     const admin = this.adminPartyOf(payer, method);
+    yield* this.missingMessageFeeAllocation(admin, method);
     const build = () => this.setPeerEnvelope(admin, chain, peerOf);
     const rebuild = async () => {
       await sleep(this.options.rebuildDelayMs ?? FLOW_REBUILD_DELAY_MS);
@@ -1276,7 +1314,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
 
   /**
    * One SetPeer: stores peer manager address, peer transceiver address and peer token decimals, and publishes a
-   * transceiver registration (core message fee must be zero). Admin is the payer, else options.adminParty.
+   * transceiver registration; the admin pays a core message fee above zero (CantonNttOptions.feeRegistry). Admin
+   * is the payer, else options.adminParty.
    * Addresses are universal or native addresses of `chain`, or 64-hex strings.
    */
   async *setPeerFull(
@@ -1585,6 +1624,95 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     );
   }
 
+  /** The terms of the core message fee, from the CoreState blob of a verified flow */
+  private messageFeeTerms(flow: VerifiedNttFlow): CoreFeeTerms {
+    const state = flowCoreState(flow);
+    return {
+      fee: state.messageFee,
+      feeInstrument: state.feeInstrument,
+      feeRecipient: state.feeRecipient,
+      guardianGovernance: this.guardianGovernance,
+      // flowCoreState threw when the flow has no CoreState
+      synchronizerId: flow.roles.get(FLOW_ROLES.CoreState)!.synchronizerId,
+    };
+  }
+
+  /**
+   * The allocation that pays the core message fee of a Transfer or SetPeer by `payer`; undefined at fee 0. A
+   * given allocation comes first, else the payer's allocation through CantonNttOptions.feeRegistry.
+   */
+  private async messageFeeAllocation(
+    payer: string,
+    flow: VerifiedNttFlow,
+    givenFeeAllocation?: CantonFeeAllocation
+  ): Promise<CantonFeeAllocation | undefined> {
+    const terms = this.messageFeeTerms(flow);
+    if (terms.fee === 0n) {
+      if (givenFeeAllocation)
+        throw new NttAnchorError(
+          "the core message fee is zero; the core refuses a fee allocation when no fee is due"
+        );
+      return undefined;
+    }
+    if (payer === this.guardianGovernance)
+      throw new NttAnchorError(
+        `the payer ${payer} is guardianGovernance; the core refuses guardianGovernance as a fee payer`
+      );
+    if (givenFeeAllocation) return givenFeeAllocation;
+    if (this.options.feeRegistry)
+      return findFeeAllocation(
+        this.connection,
+        this.options.feeRegistry,
+        payer,
+        terms
+      );
+    throw new NttAnchorError(
+      `the core message fee is ${terms.fee} (10^-10 units of the fee instrument); set CantonNttOptions.feeRegistry, or pass options.feeAllocation; nothing has been submitted`
+    );
+  }
+
+  /**
+   * The transaction that creates the payer's allocation of the core message fee, when the fee is above zero, a
+   * fee registry is configured and the payer has no usable allocation. A rebuild keeps its command id and plan.
+   */
+  private async *missingMessageFeeAllocation(
+    payer: string,
+    method: string
+  ): AsyncGenerator<CantonUnsignedTransaction<N, C>> {
+    const registry = this.options.feeRegistry;
+    if (!registry || payer === this.guardianGovernance) return;
+    const readTerms = async () =>
+      this.messageFeeTerms(
+        await this.verifiedFlow("transfer", TRANSFER_FLOW_WITHOUT_PREAPPROVAL, {
+          uses: [FLOW_ROLES.NttManager, FLOW_ROLES.CoreState],
+        })
+      );
+    const terms = await readTerms();
+    if (terms.fee === 0n) return;
+    if ((await usableFeeAllocations(this.connection, payer, terms)).length > 0)
+      return;
+    const plan = planFeeAllocation();
+    const commandId = uniqueCommandId();
+    const build = async () =>
+      allocateFeeEnvelope(
+        this.connection,
+        registry,
+        payer,
+        await readTerms(),
+        plan,
+        commandId
+      );
+    const rebuild = async () => {
+      await sleep(this.options.rebuildDelayMs ?? FLOW_REBUILD_DELAY_MS);
+      return build();
+    };
+    yield this.unsignedTransaction(
+      await build(),
+      `CantonNtt.${method}: allocate the core message fee`,
+      rebuild
+    );
+  }
+
   private unsignedTransaction(
     envelope: CantonCommandEnvelope,
     description: string,
@@ -1605,7 +1733,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     choice: string,
     choiceArgument: unknown,
     actAs: string,
-    commandId: string
+    commandId: string,
+    feeContracts: readonly DisclosedContract[] = []
   ): CantonCommandEnvelope {
     const managerContract = flow.roles.get(FLOW_ROLES.NttManager)!;
     const command: CantonCommand = {
@@ -1619,7 +1748,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     return buildCommandEnvelope({
       command,
       actAs: [actAs],
-      disclosedContracts: flow.disclosures,
+      disclosedContracts: [...flow.disclosures, ...feeContracts],
       synchronizerId: flow.synchronizerId,
       packageIdSelectionPreference: [this.nttPackageIds[0]!],
       commandId,
@@ -1663,7 +1792,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
     callerDecimals: number | undefined,
     recipientManager: string,
     preapprovalParameters: Readonly<Record<string, string>>,
-    pinnedInputHoldingCids: readonly string[] | undefined
+    pinnedInputHoldingCids: readonly string[] | undefined,
+    givenFeeAllocation: CantonFeeAllocation | undefined
   ): Promise<CantonCommandEnvelope> {
     if (this.settings.reserveCustodian === undefined)
       throw new NttAnchorError(
@@ -1700,11 +1830,11 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       throw new NttAnchorError(
         `the NttManager has tokenDecimals ${manager.tokenDecimals}, the amount was scaled with ${callerDecimals}`
       );
-    const fee = flowCoreState(flow).messageFee;
-    if (fee !== 0n)
-      throw new NttAnchorError(
-        `the core message fee is ${fee} (10^-10 units of the fee instrument); this client supports only a zero fee`
-      );
+    const feeAllocation = await this.messageFeeAllocation(
+      user,
+      flow,
+      givenFeeAllocation
+    );
     const recipientChain = toChainId(destination.chain);
     const peer = manager.peers.get(recipientChain);
     if (!peer)
@@ -1766,6 +1896,7 @@ export class CantonNtt<N extends Network, C extends CantonChains>
         : {}),
       expectedManagerAddress: this.managerAddress,
       expectedRecipientManagerAddress: recipientManager,
+      ...(feeAllocation ? { feeAllocation } : {}),
     });
     const commandId = transferCommandId({
       user,
@@ -1780,7 +1911,8 @@ export class CantonNtt<N extends Network, C extends CantonChains>
       NTT_CHOICES.Transfer,
       choiceArgument,
       user,
-      commandId
+      commandId,
+      feeDisclosures(feeAllocation, flow.synchronizerId)
     );
   }
 
@@ -1849,8 +1981,11 @@ export class CantonNtt<N extends Network, C extends CantonChains>
         callerDecimals,
         recipientManager,
         preapprovalParameters,
-        pinnedInputHoldingCids
+        pinnedInputHoldingCids,
+        options.feeAllocation
       );
+    if (options.feeAllocation === undefined)
+      yield* this.missingMessageFeeAllocation(user, "transfer");
     const rebuild = async () => {
       await sleep(this.options.rebuildDelayMs ?? FLOW_REBUILD_DELAY_MS);
       return build();
