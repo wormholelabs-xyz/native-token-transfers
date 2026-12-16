@@ -67,7 +67,7 @@ binds each artifact to its source commit.
 | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `canton/dars/wormhole-core-0.15.0.dar`                                | `wormholelabs-xyz/wormhole`, branch `integration/canton` (commit `f76ddae94c2046af63a5d91092f01bb2ca657539`, PR #163), `canton/core`                                                                                                                                                                    | `.github/workflows/canton.yml`, step `wormhole-core DAR provenance`: builds the source and compares the main package id with the vendored DAR.                                           |
 | `canton/dars/token-cip0056-0.3.0.dar`                                 | `wormholelabs-xyz/CantonExamples`, tag `token-cip0056-v0.3.0` (commit `4a3a8440b968b617faef4a5cb14c356caaf8f935`), `tokens/cip0056`                                                                                                                                                                     | `.github/workflows/canton.yml`, step `token-cip0056 DAR provenance`: builds the source and compares the main package id with the vendored DAR.                                           |
-| `vendor/*.tgz`, `vendor/sdk-base-6.1.6-canton.patch` (the Canton SDK) | `sdk-canton` and `sdk-canton-core`: `wormhole-foundation/wormhole-sdk-ts`, branch `canton/sdk` (commit `dbc2d34c5367ac01da8812ede4d9620f6f1af62a`). The `sdk-base` patch: `wormholelabs-xyz/wormhole-sdk-ts`, branch `upstream-main` (commit `0179789f2c772b16d2eb6df03fc62ba3fa525c1d`), review PR #13 | `.github/workflows/vendor-provenance.yml` builds `sdk-canton` and `sdk-canton-core` from that commit, and `sdk-base` from tag `6.1.6` plus the patch. It compares each tar content hash. |
+| `vendor/*.tgz`, `vendor/sdk-base-6.1.6-canton.patch` (the Canton SDK) | `sdk-canton` and `sdk-canton-core`: `wormholelabs-xyz/wormhole-sdk-ts`, branch `canton/sdk-fixes` (commit `4151a306973efdb5e9ec0cff58897523191fd9c4`, PR #17). The `sdk-base` patch: `wormholelabs-xyz/wormhole-sdk-ts`, branch `upstream-main` (commit `0179789f2c772b16d2eb6df03fc62ba3fa525c1d`), review PR #13 | `.github/workflows/vendor-provenance.yml` builds `sdk-canton` and `sdk-canton-core` from that commit, and `sdk-base` from tag `6.1.6` plus the patch. It compares each tar content hash. |
 
 ## Build & test
 
@@ -807,7 +807,15 @@ The sender pays the message fee. `PublishMessage` charges the `messageFee`
 that governance sets to its `payer`. `Transfer` passes `payer = user`. The user
 co-controls the nested `PublishMessage` as payer. Thus the fee comes from the
 own allocation of the user (`feeAllocation`; pass `None` at fee 0). An NTT send
-always pays the fee (`TestNtt:testNttSend`, `testNttTransferByDifferentUser`).
+always pays the fee, in both custody modes (`TestNtt:testNttSend`,
+`testNttTransferByDifferentUser`, `testNttSendBurnMintFee`).
+
+The TypeScript client pays a message fee above 0 on `transfer` and on the
+`SetPeer` admin path. It uses a given `feeAllocation`, or the payer's
+allocation that it finds through `CantonNttOptions.feeRegistry`. When the payer
+has no allocation, the client first yields the transaction that creates one.
+Without a registry or an allocation, the client refuses before it submits
+anything.
 
 The user is not a stakeholder of these contracts: the manager, the transceiver,
 the `CoreState`, the `LockedLedger`, the custody pot holding and the registry
