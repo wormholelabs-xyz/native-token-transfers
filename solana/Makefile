@@ -15,8 +15,13 @@ VERSION = $(subst .,_,$(subst ;,,$(subst ",,$(lastword \
 build: cargo-build anchor-build
 
 
+SBF_BUILD = cargo-build-sbf --tools-version v1.57 --arch v3
+
 cargo-build:
-	BPF_OUT_DIR="$(pwd)/target/deploy" cargo build-sbf
+	$(SBF_BUILD) --manifest-path programs/example-native-token-transfers/Cargo.toml --features mainnet -- --locked
+	$(SBF_BUILD) --manifest-path programs/ntt-transceiver/Cargo.toml --features mainnet -- --locked
+	$(SBF_BUILD) --manifest-path programs/wormhole-governance/Cargo.toml --features mainnet -- --locked
+	$(SBF_BUILD) --manifest-path programs/dummy-transfer-hook/Cargo.toml -- --locked
 
 # After building, remove the generics from the idl file. This is necessary as of anchor 0.29.0,
 # because the javascript library does not support generics yet, and just panics
@@ -71,11 +76,11 @@ test: cargo-test anchor-test
 
 # ntt-transceiver is built separately with `testing` so post message shim ix data is set as return_data
 # See: ntt-transceiver/src/wormhole/accounts.rs::post_message (#[cfg(feature = "testing")])
-cargo-test:
-	cargo build-sbf --features "mainnet"
-	cargo test-sbf -p "example-native-token-transfers" --features "mainnet"
-	cargo test-sbf -p "ntt-transceiver" --features "mainnet,testing"
-	cargo test
+cargo-test: cargo-build
+	$(SBF_BUILD) --manifest-path programs/ntt-transceiver/Cargo.toml --features mainnet,testing -- --locked
+	cargo test --locked -p example-native-token-transfers --features mainnet,test-sbf
+	cargo test --locked -p ntt-transceiver --features mainnet,testing,test-sbf
+	cargo test --locked --workspace --features mainnet
 
 anchor-test: idl sdk node_modules
 	anchor test --skip-build
@@ -89,8 +94,10 @@ lint: cargo-lint anchor-lint
 
 cargo-lint:
 	cargo fmt --check --all --manifest-path Cargo.toml
-	cargo check --workspace --tests --manifest-path Cargo.toml
-	cargo clippy --workspace --tests --manifest-path Cargo.toml -- -Dclippy::cast_possible_truncation
+	cargo check --locked --workspace --tests --manifest-path Cargo.toml --features mainnet
+	cargo clippy --locked --workspace --tests --manifest-path Cargo.toml --features mainnet -- -D warnings
+	cargo clippy --locked -p example-native-token-transfers --tests --features mainnet,test-sbf -- -D warnings
+	cargo clippy --locked -p ntt-transceiver --tests --features mainnet,testing,test-sbf -- -D warnings
 
 # Run anchor's linter on all Rust files in the current directory via `anchor idl parse`
 # Results written to /dev/null because we're just calling parse for the linting capabilities and we don't care about
