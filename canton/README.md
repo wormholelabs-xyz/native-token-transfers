@@ -807,7 +807,15 @@ The sender pays the message fee. `PublishMessage` charges the `messageFee`
 that governance sets to its `payer`. `Transfer` passes `payer = user`. The user
 co-controls the nested `PublishMessage` as payer. Thus the fee comes from the
 own allocation of the user (`feeAllocation`; pass `None` at fee 0). An NTT send
-always pays the fee (`TestNtt:testNttSend`, `testNttTransferByDifferentUser`).
+always pays the fee, in both custody modes (`TestNtt:testNttSend`,
+`testNttTransferByDifferentUser`, `testNttSendBurnMintFee`).
+
+The TypeScript client pays a message fee above 0 on `transfer` and on the
+`SetPeer` admin path. It uses a given `feeAllocation`, or the payer's
+allocation that it finds through `CantonNttOptions.feeRegistry`. When the payer
+has no allocation, the client first yields the transaction that creates one.
+Without a registry or an allocation, the client refuses before it submits
+anything.
 
 The user is not a stakeholder of these contracts: the manager, the transceiver,
 the `CoreState`, the `LockedLedger`, the custody pot holding and the registry
