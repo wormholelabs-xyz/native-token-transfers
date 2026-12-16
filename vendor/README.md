@@ -79,13 +79,13 @@ The root `package.json` has an `overrides` entry and a `devDependencies` entry f
 
 | Item                   | `sdk-canton`                                                                                            | `sdk-canton-core`                                                                          |
 | ---------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Source repository      | `wormhole-foundation/wormhole-sdk-ts`, branch `canton/sdk` (tag `6.1.6` and upstream commit `9008e5cd`) | The same                                                                                   |
-| Source commit          | `dbc2d34c5367ac01da8812ede4d9620f6f1af62a`                                                              | The same                                                                                   |
+| Source repository      | `wormholelabs-xyz/wormhole-sdk-ts`, branch `canton/sdk-fixes` (PR #17; tag `6.1.6` and upstream commit `9008e5cd`) | The same                                                                                   |
+| Source commit          | `4151a306973efdb5e9ec0cff58897523191fd9c4`                                                              | The same                                                                                   |
 | Source directory       | `platforms/canton`                                                                                      | `platforms/canton/protocols/core`                                                          |
 | Packed version         | `6.1.6`                                                                                                 | `6.1.6`                                                                                    |
-| Committed file         | tarball sha256: `815be50ad81230e9b15dd1318bcc91d7a22b9d8a9cbc551fb593f3c522fe6561`                      | tarball sha256: `e898b21bed22e595573ad3d1562bc568be18515e547a075c1fcf56cef21e8fe2`         |
-| Content after `gunzip` | tar sha256: `8832fe98db5f060e5d3701c7a6516963798416a605a0e9ed26c7f57826d576ed`                          | tar sha256: `a0cd0904db47546a4c63ad84dcfbd99dc42da7f87701d454534c9942fe206c66`             |
-| SHA-512 (base64)       | `tVcj24mGV2rY4lS7JHpmSKVAIYWPF6j/irPfezpltlP3aZGYeu4n8mUgcLMPB9i4zFSjbZnnv/7+ykl1XJPlcQ==`              | `23+3oZKEGcCNBs3EQZR/jwfHxjaT3bC7rxmjmag5+M0/3yhbEq6JbLyfTW39uKODKm8pkL4nJ2YnzYZbcr1mHA==` |
+| Committed file         | tarball sha256: `a0ec50d4bf5ab6bbd0b8d25abca52558a77a0f767528d65826c816b1a1d71571`                      | tarball sha256: `94c707c2666815f81636bc5635bda55e5888e5df7b6a70b55d2b569dbd4d26d9`         |
+| Content after `gunzip` | tar sha256: `bd2ba3487deea8a3e10b4ed76f0a25b63393e0fc6dfbac96353be2023ec7c21a`                          | tar sha256: `e42dd00570a579b04d6d011126add56d57d5da53735bdd40f4e0172b12e463b7`             |
+| SHA-512 (base64)       | `BuNcNTs3Ev/A8AMcn/eieajPzXD/IEeuzmmOvxHusEsauztw0ruldPOIXPmsOk/93dPnb+EWphBaTBQKxs8cXw==`              | `wwrV81UE2Iz2ezyogcwVowA+5B4iBFweJDXBM/MjxkxZ/sdEQX6Z8owoJe47z/686EM6oSLAPh3+CQATRAPEWg==` |
 | Build tools            | Node.js 24.22.1, npm 11.19.1                                                                            | The same                                                                                   |
 
 Each package has no `install`, `preinstall`, `postinstall` or `prepare` script.
