@@ -15,12 +15,21 @@
 use std::io;
 
 use anchor_lang::prelude::*;
-use solana_program::instruction::Instruction;
-use wormhole_anchor_sdk::wormhole::PostedVaa;
+use anchor_lang::solana_program::instruction::Instruction;
+use wormhole_core_bridge_interface::PostedVaa;
 use wormhole_io::{Readable, Writeable};
-use wormhole_sdk::{Chain, GOVERNANCE_EMITTER};
 
 use crate::error::GovernanceError;
+
+/// Wormhole chain ID of Solana.
+pub const SOLANA_CHAIN_ID: u16 = 1;
+
+/// Wormhole guardian governance emitter address.
+pub const GOVERNANCE_EMITTER_ADDRESS: [u8; 32] = {
+    let mut address = [0; 32];
+    address[31] = 4;
+    address
+};
 
 pub const OWNER: Pubkey = sentinel_pubkey(b"owner");
 pub const PAYER: Pubkey = sentinel_pubkey(b"payer");
@@ -50,9 +59,9 @@ pub struct Governance<'info> {
     pub governance: UncheckedAccount<'info>,
 
     #[account(
-        constraint = vaa.emitter_chain() == Into::<u16>::into(Chain::Solana) @ GovernanceError::InvalidGovernanceChain,
-        constraint = *vaa.emitter_address() == GOVERNANCE_EMITTER.0 @ GovernanceError::InvalidGovernanceEmitter,
-        constraint = vaa.payload.1.governance_program_id == crate::ID @ GovernanceError::InvalidGovernanceProgram,
+        constraint = vaa.emitter_chain() == SOLANA_CHAIN_ID @ GovernanceError::InvalidGovernanceChain,
+        constraint = *vaa.emitter_address() == GOVERNANCE_EMITTER_ADDRESS @ GovernanceError::InvalidGovernanceEmitter,
+        constraint = vaa.message().governance_program_id == crate::ID @ GovernanceError::InvalidGovernanceProgram,
     )]
     pub vaa: Account<'info, PostedVaa<GovernanceMessage>>,
 
@@ -213,7 +222,7 @@ impl Readable for GovernanceMessage {
             ));
         }
         let chain: u16 = Readable::read(reader)?;
-        if Chain::from(chain) != Chain::Solana {
+        if chain != SOLANA_CHAIN_ID {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Invalid GovernanceMessage chain",
@@ -243,7 +252,7 @@ impl Writeable for GovernanceMessage {
     {
         Self::MODULE.write(writer)?;
         GovernanceAction::SolanaCall.write(writer)?;
-        u16::from(Chain::Solana).write(writer)?;
+        SOLANA_CHAIN_ID.write(writer)?;
         self.governance_program_id.to_bytes().write(writer)?;
         self.write_body(writer)
     }
@@ -459,7 +468,7 @@ impl From<AccountMeta> for Acc {
 /// NOTE: The VAA instruction may contain placeholder accounts with Pubkeys set to hard-coded values [OWNER] and [PAYER].
 /// These keys are overwritten. Because they are placeholders, we do not need to enforce e.g.
 ///  ownership checks.
-pub fn governance<'info>(ctx: Context<'_, '_, '_, 'info, Governance<'info>>) -> Result<()> {
+pub fn governance<'info>(ctx: Context<'info, Governance<'info>>) -> Result<()> {
     let vaa_data = ctx.accounts.vaa.data();
 
     let mut instruction: Instruction = vaa_data.clone().into();
@@ -485,7 +494,7 @@ pub fn governance<'info>(ctx: Context<'_, '_, '_, 'info, Governance<'info>>) -> 
     let mut all_account_infos = ctx.accounts.to_account_infos();
     all_account_infos.extend_from_slice(ctx.remaining_accounts);
 
-    solana_program::program::invoke_signed(
+    anchor_lang::solana_program::program::invoke_signed(
         &instruction,
         &all_account_infos,
         &[&[b"governance", &[ctx.bumps.governance]]],

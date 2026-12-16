@@ -1,132 +1,130 @@
-use solana_banks_interface::BanksTransactionResultWithSimulation;
-use solana_program_test::{BanksClientError, ProgramTestBanksClientExt, ProgramTestContext};
-use solana_sdk::{
-    instruction::Instruction, signature::Keypair, signer::Signer, signers::Signers,
-    transaction::Transaction,
+use litesvm::{
+    types::{FailedTransactionMetadata, SimulatedTransactionInfo, TransactionMetadata},
+    LiteSVM,
+};
+use solana_keypair::Keypair;
+use solana_signer::{signers::Signers, Signer};
+use solana_transaction::Transaction;
+
+use crate::solana_types::{
+    clock::Clock, hash::Hash, instruction::Instruction, pubkey::Pubkey, rent::Rent,
 };
 
+pub type TransactionOutcome = Result<TransactionMetadata, Box<FailedTransactionMetadata>>;
+pub type SimulationOutcome = Result<SimulatedTransactionInfo, Box<FailedTransactionMetadata>>;
+
+/// LiteSVM with the method names of the `solana-program-test` banks client.
+pub struct LiteSvmClient {
+    pub svm: LiteSVM,
+}
+
+impl LiteSvmClient {
+    pub fn get_account(&self, address: Pubkey) -> Option<solana_account::Account> {
+        self.svm.get_account(&address)
+    }
+
+    pub fn get_clock(&self) -> Clock {
+        self.svm.get_sysvar::<Clock>()
+    }
+
+    pub fn set_clock(&mut self, clock: &Clock) {
+        self.svm.set_sysvar(clock)
+    }
+
+    pub fn get_rent(&self) -> Rent {
+        self.svm.get_sysvar::<Rent>()
+    }
+
+    pub fn get_latest_blockhash(&self) -> Hash {
+        self.svm.latest_blockhash()
+    }
+
+    pub fn process_transaction(&mut self, transaction: Transaction) -> TransactionOutcome {
+        let outcome = self.svm.send_transaction(transaction);
+        self.svm.expire_blockhash();
+        outcome.map_err(Box::new)
+    }
+
+    pub fn simulate_transaction(&self, transaction: Transaction) -> SimulationOutcome {
+        self.svm.simulate_transaction(transaction).map_err(Box::new)
+    }
+}
+
+pub struct ProgramTestContext {
+    pub banks_client: LiteSvmClient,
+    pub payer: Keypair,
+}
+
 pub trait Submittable {
-    async fn submit(self, ctx: &mut ProgramTestContext) -> Result<(), BanksClientError>
+    fn submit(self, ctx: &mut ProgramTestContext) -> TransactionOutcome
     where
         Self: Sized,
     {
         let no_signers: &[&Keypair] = &[];
-        self.submit_with_signers(no_signers, ctx).await
+        self.submit_with_signers(no_signers, ctx)
     }
 
-    async fn submit_with_signers<T: Signers + ?Sized>(
+    fn submit_with_signers<T: Signers + ?Sized>(
         self,
         signers: &T,
         ctx: &mut ProgramTestContext,
-    ) -> Result<(), BanksClientError>;
+    ) -> TransactionOutcome;
 
-    async fn simulate(
-        self,
-        ctx: &mut ProgramTestContext,
-    ) -> Result<BanksTransactionResultWithSimulation, BanksClientError>
+    fn simulate(self, ctx: &mut ProgramTestContext) -> SimulationOutcome
     where
         Self: Sized,
     {
         let no_signers: &[&Keypair] = &[];
-        self.simulate_with_signers(no_signers, ctx).await
+        self.simulate_with_signers(no_signers, ctx)
     }
 
-    async fn simulate_with_signers<T: Signers + ?Sized>(
+    fn simulate_with_signers<T: Signers + ?Sized>(
         self,
         signers: &T,
         ctx: &mut ProgramTestContext,
-    ) -> Result<BanksTransactionResultWithSimulation, BanksClientError>;
+    ) -> SimulationOutcome;
 }
 
 impl Submittable for Instruction {
-    async fn submit_with_signers<T: Signers + ?Sized>(
+    fn submit_with_signers<T: Signers + ?Sized>(
         self,
         signers: &T,
         ctx: &mut ProgramTestContext,
-    ) -> Result<(), BanksClientError> {
-        let blockhash = ctx.banks_client.get_latest_blockhash().await.unwrap();
-
-        let mut transaction = Transaction::new_with_payer(&[self], Some(&ctx.payer.pubkey()));
-        transaction.partial_sign(&[&ctx.payer], blockhash);
-        transaction.partial_sign(signers, blockhash);
-
-        // force a new blockhash in case the transaction status is cached
-        // this can occur when the same instruction has been executed recently
-        if ctx
-            .banks_client
-            .get_transaction_status(transaction.signatures[0])
-            .await
-            .unwrap()
-            .is_some()
-        {
-            let blockhash = ctx
-                .banks_client
-                .get_new_latest_blockhash(&blockhash)
-                .await
-                .unwrap();
-            transaction.partial_sign(&[&ctx.payer], blockhash);
-            transaction.partial_sign(signers, blockhash);
-        }
-
-        ctx.banks_client.process_transaction(transaction).await
+    ) -> TransactionOutcome {
+        Transaction::new_with_payer(&[self], Some(&ctx.payer.pubkey()))
+            .submit_with_signers(signers, ctx)
     }
 
-    async fn simulate_with_signers<T: Signers + ?Sized>(
+    fn simulate_with_signers<T: Signers + ?Sized>(
         self,
         signers: &T,
         ctx: &mut ProgramTestContext,
-    ) -> Result<BanksTransactionResultWithSimulation, BanksClientError> {
-        let blockhash = ctx.banks_client.get_latest_blockhash().await.unwrap();
-
-        let mut transaction = Transaction::new_with_payer(&[self], Some(&ctx.payer.pubkey()));
-        transaction.partial_sign(&[&ctx.payer], blockhash);
-        transaction.partial_sign(signers, blockhash);
-
-        ctx.banks_client.simulate_transaction(transaction).await
+    ) -> SimulationOutcome {
+        Transaction::new_with_payer(&[self], Some(&ctx.payer.pubkey()))
+            .simulate_with_signers(signers, ctx)
     }
 }
 
 impl Submittable for Transaction {
-    async fn submit_with_signers<T: Signers + ?Sized>(
+    fn submit_with_signers<T: Signers + ?Sized>(
         mut self,
         signers: &T,
         ctx: &mut ProgramTestContext,
-    ) -> Result<(), BanksClientError> {
-        let blockhash = ctx.banks_client.get_latest_blockhash().await.unwrap();
-
+    ) -> TransactionOutcome {
+        let blockhash = ctx.banks_client.get_latest_blockhash();
         self.partial_sign(&[&ctx.payer], blockhash);
         self.partial_sign(signers, blockhash);
-
-        // force a new blockhash in case the transaction status is cached
-        // this can occur when the same transaction has been executed recently
-        if ctx
-            .banks_client
-            .get_transaction_status(self.signatures[0])
-            .await
-            .unwrap()
-            .is_some()
-        {
-            let blockhash = ctx
-                .banks_client
-                .get_new_latest_blockhash(&blockhash)
-                .await
-                .unwrap();
-            self.partial_sign(&[&ctx.payer], blockhash);
-            self.partial_sign(signers, blockhash);
-        }
-
-        ctx.banks_client.process_transaction(self).await
+        ctx.banks_client.process_transaction(self)
     }
 
-    async fn simulate_with_signers<T: Signers + ?Sized>(
+    fn simulate_with_signers<T: Signers + ?Sized>(
         mut self,
         signers: &T,
         ctx: &mut ProgramTestContext,
-    ) -> Result<BanksTransactionResultWithSimulation, BanksClientError> {
-        let blockhash = ctx.banks_client.get_latest_blockhash().await.unwrap();
-
+    ) -> SimulationOutcome {
+        let blockhash = ctx.banks_client.get_latest_blockhash();
         self.partial_sign(&[&ctx.payer], blockhash);
         self.partial_sign(signers, blockhash);
-        ctx.banks_client.simulate_transaction(self).await
+        ctx.banks_client.simulate_transaction(self)
     }
 }

@@ -23,11 +23,11 @@ impl<A: MaybeSpace> NttManagerMessage<A>
 where
     NttManagerMessage<A>: TypePrefixedPayload,
 {
-    pub fn keccak256(&self, chain_id: crate::chain_id::ChainId) -> solana_program::keccak::Hash {
+    pub fn keccak256(&self, chain_id: crate::chain_id::ChainId) -> solana_keccak_hasher::Hash {
         let mut bytes: Vec<u8> = Vec::new();
         bytes.extend_from_slice(&chain_id.id.to_be_bytes());
         bytes.extend_from_slice(&TypePrefixedPayload::to_vec_payload(self));
-        solana_program::keccak::hash(&bytes)
+        solana_keccak_hasher::hash(&bytes)
     }
 }
 

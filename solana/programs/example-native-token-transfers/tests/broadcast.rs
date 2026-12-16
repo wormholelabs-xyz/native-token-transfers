@@ -1,13 +1,11 @@
 #![cfg(feature = "test-sbf")]
-#![feature(type_changing_struct_update)]
 
 use ntt_messages::{
     chain_id::ChainId,
     mode::Mode,
     transceivers::wormhole::{WormholeTransceiverInfo, WormholeTransceiverRegistration},
 };
-use solana_program_test::*;
-use solana_sdk::{signature::Keypair, signer::Signer};
+use test_utils::solana_types::{signature::Keypair, signer::Signer};
 use test_utils::{
     common::{
         fixtures::{OTHER_CHAIN, OTHER_TRANSCEIVER},
@@ -26,11 +24,11 @@ use test_utils::{
         },
     },
 };
-use wormhole_anchor_sdk::wormhole::PostedVaa;
+use wormhole_core_bridge_interface::PostedVaa;
 
-#[tokio::test]
-async fn test_broadcast_peer() {
-    let (mut ctx, _test_data) = setup(Mode::Locking).await;
+#[test]
+fn test_broadcast_peer() {
+    let (mut ctx, _test_data) = setup(Mode::Locking);
 
     let wh_message = Keypair::new();
 
@@ -44,12 +42,10 @@ async fn test_broadcast_peer() {
         },
     )
     .submit_with_signers(&[&wh_message], &mut ctx)
-    .await
     .unwrap();
 
-    let msg: PostedVaa<WormholeTransceiverRegistration> = ctx
-        .get_account_data_anchor_unchecked(wh_message.pubkey())
-        .await;
+    let msg: PostedVaa<WormholeTransceiverRegistration> =
+        ctx.get_account_data_anchor_unchecked(wh_message.pubkey());
 
     assert_eq!(
         *msg.data(),
@@ -60,9 +56,9 @@ async fn test_broadcast_peer() {
     );
 }
 
-#[tokio::test]
-async fn test_broadcast_id() {
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+#[test]
+fn test_broadcast_id() {
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let wh_message = Keypair::new();
 
@@ -76,12 +72,10 @@ async fn test_broadcast_id() {
         },
     )
     .submit_with_signers(&[&wh_message], &mut ctx)
-    .await
     .unwrap();
 
-    let msg: PostedVaa<WormholeTransceiverInfo> = ctx
-        .get_account_data_anchor_unchecked(wh_message.pubkey())
-        .await;
+    let msg: PostedVaa<WormholeTransceiverInfo> =
+        ctx.get_account_data_anchor_unchecked(wh_message.pubkey());
 
     assert_eq!(
         *msg.data(),

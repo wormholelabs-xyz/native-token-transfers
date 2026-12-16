@@ -1,21 +1,21 @@
-//! NOTE: currently the wormhole sdk does not expose instruction builders for
-//! posting vaas, so we go through the CPI route for testing
-//! TODO: remove this once the sdk supports posting vaas
-//!
-//! also, this whole module is a mess. this is way harder than it needs to be
+//! Posts VAAs through the core bridge: secp256k1 precompile, `verify_signatures`, `post_vaa`.
 
 use anchor_lang::prelude::*;
-use libsecp256k1::{sign, Message};
-use serde_wormhole::RawMessage;
-use solana_program::{instruction::AccountMeta, sysvar};
-use solana_program_test::ProgramTestContext;
-use solana_sdk::{
-    instruction::Instruction, secp256k1_instruction::new_secp256k1_instruction, signature::Keypair,
-    signer::Signer, transaction::Transaction,
-};
-use wormhole_sdk::vaa::*;
 
-use crate::{common::submit::Submittable, sdk::accounts::Wormhole};
+use crate::{
+    common::submit::{ProgramTestContext, Submittable},
+    sdk::{
+        accounts::Wormhole,
+        vaa::{secp256k1_precompile_instruction, GuardianSignature, GuardianSigningKey, Vaa},
+    },
+    solana_types::{
+        instruction::{AccountMeta, Instruction},
+        signature::Keypair,
+        signer::Signer,
+        system_program, sysvar,
+        transaction::Transaction,
+    },
+};
 
 // NOTE: assuming guardian set index 0 which has a single guardian (who is always the signer)
 pub const GUARDIAN_SET_INDEX: u32 = 0;
@@ -26,12 +26,15 @@ pub const MAX_LEN_GUARDIAN_KEYS: usize = 19;
 pub const GUARDIAN_SECRET_KEY: &str =
     "cfb12303a19cde580bb4dd771639b0d26bc68353645571a8cff516ab2ee113a0";
 
+const VERIFY_SIGNATURES_INSTRUCTION_TAG: u8 = 7;
+const POST_VAA_INSTRUCTION_TAG: u8 = 2;
+
 pub struct VerifySignatures {
     pub payer: Pubkey,
     pub signature_set: Pubkey,
 }
 
-pub async fn post_vaa<A: AnchorSerialize + Clone>(
+pub fn post_vaa<A: AnchorSerialize + Clone>(
     wh: &Wormhole,
     ctx: &mut ProgramTestContext,
     vaa: Vaa<A>,
@@ -44,15 +47,14 @@ pub async fn post_vaa<A: AnchorSerialize + Clone>(
             payer: ctx.payer.pubkey(),
             signature_set: signature_set.pubkey(),
         },
-        vaa.clone(),
+        vaa,
     );
 
     verify_tx
         .submit_with_signers(&[&signature_set], ctx)
-        .await
         .unwrap();
 
-    post_ix.submit(ctx).await.unwrap();
+    post_ix.submit(ctx).unwrap();
 
     posted_vaa
 }
@@ -62,70 +64,55 @@ fn verify_signatures<A: AnchorSerialize + Clone>(
     accounts: VerifySignatures,
     vaa: Vaa<A>,
 ) -> (Transaction, Instruction, Pubkey) {
-    let mut signers: [i8; MAX_LEN_GUARDIAN_KEYS] = [-1; 19];
+    let mut signers: [i8; MAX_LEN_GUARDIAN_KEYS] = [-1; MAX_LEN_GUARDIAN_KEYS];
     signers[0] = 0;
 
-    let priv_key: libsecp256k1::SecretKey = libsecp256k1::SecretKey::parse(
-        &hex::decode(GUARDIAN_SECRET_KEY)
-            .unwrap()
-            .try_into()
-            .unwrap(),
-    )
-    .unwrap();
+    let guardian_signing_key = GuardianSigningKey::from_secret_key_hex(GUARDIAN_SECRET_KEY);
+    let body_hash = vaa.body_hash();
+    let secp_ix = secp256k1_precompile_instruction(&guardian_signing_key, &body_hash);
 
-    let (header, body): (Header, Body<A>) = vaa.into();
-
-    let serialized_body: Body<Box<RawMessage>> = Body {
-        payload: Box::<RawMessage>::from(body.payload.try_to_vec().unwrap()),
-        ..body
-    };
-
-    let digest = serialized_body.digest().unwrap().hash;
-
-    let secp_ix = new_secp256k1_instruction(&priv_key, &digest);
-
+    let mut verify_signatures_data = vec![VERIFY_SIGNATURES_INSTRUCTION_TAG];
+    verify_signatures_data.extend(signers.map(i8::to_le_bytes).concat());
     let verify_sigs_ix = Instruction {
         program_id: wh.program,
         accounts: vec![
             AccountMeta::new(accounts.payer, true),
-            AccountMeta::new_readonly(wh.guardian_set(0), false),
+            AccountMeta::new_readonly(wh.guardian_set(GUARDIAN_SET_INDEX), false),
             AccountMeta::new(accounts.signature_set, true),
             AccountMeta::new_readonly(sysvar::instructions::id(), false),
             AccountMeta::new_readonly(sysvar::rent::id(), false),
-            AccountMeta::new_readonly(solana_program::system_program::id(), false),
+            AccountMeta::new_readonly(system_program::id(), false),
         ],
-        data: wormhole_anchor_sdk::wormhole::Instruction::VerifySignatures { signers }
-            .try_to_vec()
-            .unwrap(),
+        data: verify_signatures_data,
     };
 
-    let posted_vaa = wh.posted_vaa(&digest);
+    let posted_vaa = wh.posted_vaa(&body_hash);
+
+    let mut post_vaa_data = vec![POST_VAA_INSTRUCTION_TAG, vaa.version];
+    post_vaa_data.extend_from_slice(&vaa.guardian_set_index.to_le_bytes());
+    post_vaa_data.extend_from_slice(&vaa.timestamp.to_le_bytes());
+    post_vaa_data.extend_from_slice(&vaa.nonce.to_le_bytes());
+    post_vaa_data.extend_from_slice(&vaa.emitter_chain.to_le_bytes());
+    post_vaa_data.extend_from_slice(&vaa.emitter_address.0);
+    post_vaa_data.extend_from_slice(&vaa.sequence.to_le_bytes());
+    post_vaa_data.push(vaa.consistency_level);
+    let payload = vaa.payload_bytes();
+    post_vaa_data.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
+    post_vaa_data.extend_from_slice(&payload);
 
     let post_vaa_ix = Instruction {
         program_id: wh.program,
         accounts: vec![
-            AccountMeta::new_readonly(wh.guardian_set(0), false),
+            AccountMeta::new_readonly(wh.guardian_set(GUARDIAN_SET_INDEX), false),
             AccountMeta::new_readonly(wh.bridge(), false),
             AccountMeta::new_readonly(accounts.signature_set, false),
             AccountMeta::new(posted_vaa, false),
             AccountMeta::new(accounts.payer, true),
             AccountMeta::new_readonly(sysvar::clock::id(), false),
             AccountMeta::new_readonly(sysvar::rent::id(), false),
-            AccountMeta::new_readonly(solana_program::system_program::id(), false),
+            AccountMeta::new_readonly(system_program::id(), false),
         ],
-        data: wormhole_anchor_sdk::wormhole::Instruction::PostVAA {
-            version: header.version,
-            guardian_set_index: header.guardian_set_index,
-            timestamp: body.timestamp,
-            nonce: body.nonce,
-            emitter_chain: body.emitter_chain.into(),
-            emitter_address: body.emitter_address.0,
-            sequence: body.sequence,
-            consistency_level: body.consistency_level,
-            payload: body.payload.try_to_vec().unwrap(),
-        }
-        .try_to_vec()
-        .unwrap(),
+        data: post_vaa_data,
     };
 
     // TODO: for some reason submitting the verification in the same ix as the
@@ -137,87 +124,68 @@ fn verify_signatures<A: AnchorSerialize + Clone>(
     )
 }
 
-pub fn get_guardian_signature<A: AnchorSerialize + Clone>(vaa: Vaa<A>, index: u8) -> Signature {
-    let priv_key: libsecp256k1::SecretKey = libsecp256k1::SecretKey::parse(
-        &hex::decode(GUARDIAN_SECRET_KEY)
-            .unwrap()
-            .try_into()
-            .unwrap(),
-    )
-    .unwrap();
-
-    let (_, body): (Header, Body<A>) = vaa.into();
-    let serialized_body: Body<Box<RawMessage>> = Body {
-        payload: Box::<RawMessage>::from(body.payload.try_to_vec().unwrap()),
-        ..body
-    };
-    let digest = serialized_body.digest().unwrap().secp256k_hash;
-    let msg = Message::parse(&digest);
-
-    let (sig, recovery_id) = sign(&msg, &priv_key);
-
-    let mut signature = [0u8; 65];
-    signature[..64].copy_from_slice(&sig.serialize());
-    signature[64] = recovery_id.serialize();
-
-    Signature { index, signature }
+pub fn get_guardian_signature<A: AnchorSerialize + Clone>(
+    vaa: Vaa<A>,
+    index: u8,
+) -> GuardianSignature {
+    let guardian_signing_key = GuardianSigningKey::from_secret_key_hex(GUARDIAN_SECRET_KEY);
+    GuardianSignature {
+        index,
+        signature: guardian_signing_key.sign_prehash(&vaa.secp256k1_digest()),
+    }
 }
 
 cfg_if! {
     if #[cfg(feature = "shim")] {
-        use wormhole_svm_shim::verify_vaa::{
-            CloseSignatures, CloseSignaturesAccounts, PostSignatures, PostSignaturesAccounts,
-            PostSignaturesData,
-        };
         use crate::sdk::transceivers::accounts::NTTTransceiver;
 
-        pub async fn post_signatures<A: AnchorSerialize + Clone>(
+        /// `sha256("global:post_signatures")[..8]`
+        const POST_SIGNATURES_DISCRIMINATOR: [u8; 8] = [138, 2, 53, 166, 45, 77, 137, 51];
+        /// `sha256("global:close_signatures")[..8]`
+        const CLOSE_SIGNATURES_DISCRIMINATOR: [u8; 8] = [192, 65, 63, 117, 213, 138, 179, 190];
+
+        pub fn post_signatures<A: AnchorSerialize + Clone>(
             ntt_transceiver: &NTTTransceiver,
             ctx: &mut ProgramTestContext,
             guardian_signatures: &Keypair,
             vaa: &Vaa<A>,
         ) {
-            PostSignatures {
-                program_id: &ntt_transceiver.verify_vaa_shim_shim(),
-                accounts: PostSignaturesAccounts {
-                    payer: &ctx.payer.pubkey(),
-                    guardian_signatures: &guardian_signatures.pubkey(),
-                },
-                data: PostSignaturesData::new(
-                    vaa.guardian_set_index,
-                    u8::try_from(vaa.signatures.len()).unwrap(),
-                    &vaa.signatures
-                        .iter()
-                        .map(|sig| {
-                            let mut buf = [0u8; 66];
-                            buf[0] = sig.index;
-                            buf[1..].copy_from_slice(&sig.signature);
-                            buf
-                        })
-                        .collect::<Vec<[u8; 66]>>(),
-                ),
+            let mut instruction_data = POST_SIGNATURES_DISCRIMINATOR.to_vec();
+            instruction_data.extend_from_slice(&vaa.guardian_set_index.to_le_bytes());
+            instruction_data.push(u8::try_from(vaa.signatures.len()).unwrap());
+            instruction_data
+                .extend_from_slice(&u32::try_from(vaa.signatures.len()).unwrap().to_le_bytes());
+            for guardian_signature in &vaa.signatures {
+                instruction_data.push(guardian_signature.index);
+                instruction_data.extend_from_slice(&guardian_signature.signature);
             }
-            .instruction()
+            Instruction {
+                program_id: ntt_transceiver.verify_vaa_shim_shim(),
+                accounts: vec![
+                    AccountMeta::new(ctx.payer.pubkey(), true),
+                    AccountMeta::new(guardian_signatures.pubkey(), true),
+                    AccountMeta::new_readonly(system_program::id(), false),
+                ],
+                data: instruction_data,
+            }
             .submit_with_signers(&[guardian_signatures], ctx)
-            .await
             .unwrap();
         }
 
-        pub async fn close_signatures(
+        pub fn close_signatures(
             ntt_transceiver: &NTTTransceiver,
             ctx: &mut ProgramTestContext,
             guardian_signatures: &Pubkey,
         ) {
-            CloseSignatures {
-                program_id: &ntt_transceiver.verify_vaa_shim_shim(),
-                accounts: CloseSignaturesAccounts {
-                    guardian_signatures,
-                    refund_recipient: &ctx.payer.pubkey(),
-                },
+            Instruction {
+                program_id: ntt_transceiver.verify_vaa_shim_shim(),
+                accounts: vec![
+                    AccountMeta::new(*guardian_signatures, false),
+                    AccountMeta::new(ctx.payer.pubkey(), true),
+                ],
+                data: CLOSE_SIGNATURES_DISCRIMINATOR.to_vec(),
             }
-            .instruction()
             .submit(ctx)
-            .await
             .unwrap();
         }
     }

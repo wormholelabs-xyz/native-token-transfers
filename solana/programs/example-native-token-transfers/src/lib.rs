@@ -12,6 +12,7 @@ compile_error!("Cannot enable both mainnet and tilt-devnet features at the same 
 compile_error!("Cannot enable both solana-devnet and tilt-devnet features at the same time");
 
 pub mod bitmap;
+pub mod bpf_loader_upgradeable;
 pub mod clock;
 pub mod config;
 pub mod error;
@@ -30,7 +31,9 @@ use transceivers::wormhole::instructions::*;
 use instructions::*;
 
 cfg_if::cfg_if! {
-    if #[cfg(feature = "tilt-devnet2")] {
+    if #[cfg(feature = "program-id-from-env")] {
+        declare_id!(Pubkey::from_str_const(env!("NTT_PROGRAM_ID")));
+    } else if #[cfg(feature = "tilt-devnet2")] {
         declare_id!("NTTManager222222222222222222222222222222222");
     } else if #[cfg(feature = "tilt-devnet")] {
         declare_id!("NTTManager111111111111111111111111111111111");
@@ -85,14 +88,14 @@ pub mod example_native_token_transfers {
     }
 
     pub fn transfer_burn<'info>(
-        ctx: Context<'_, '_, '_, 'info, TransferBurn<'info>>,
+        ctx: Context<'info, TransferBurn<'info>>,
         args: TransferArgs,
     ) -> Result<()> {
         instructions::transfer_burn(ctx, args)
     }
 
     pub fn transfer_lock<'info>(
-        ctx: Context<'_, '_, '_, 'info, TransferLock<'info>>,
+        ctx: Context<'info, TransferLock<'info>>,
         args: TransferArgs,
     ) -> Result<()> {
         instructions::transfer_lock(ctx, args)
@@ -103,14 +106,14 @@ pub mod example_native_token_transfers {
     }
 
     pub fn release_inbound_mint<'info>(
-        ctx: Context<'_, '_, '_, 'info, ReleaseInboundMint<'info>>,
+        ctx: Context<'info, ReleaseInboundMint<'info>>,
         args: ReleaseInboundArgs,
     ) -> Result<()> {
         instructions::release_inbound_mint(ctx, args)
     }
 
     pub fn release_inbound_unlock<'info>(
-        ctx: Context<'_, '_, '_, 'info, ReleaseInboundUnlock<'info>>,
+        ctx: Context<'info, ReleaseInboundUnlock<'info>>,
         args: ReleaseInboundArgs,
     ) -> Result<()> {
         instructions::release_inbound_unlock(ctx, args)
@@ -133,7 +136,7 @@ pub mod example_native_token_transfers {
     }
 
     pub fn accept_token_authority_from_multisig<'info>(
-        ctx: Context<'_, '_, '_, 'info, AcceptTokenAuthorityFromMultisig<'info>>,
+        ctx: Context<'info, AcceptTokenAuthorityFromMultisig<'info>>,
     ) -> Result<()> {
         instructions::accept_token_authority_from_multisig(ctx)
     }

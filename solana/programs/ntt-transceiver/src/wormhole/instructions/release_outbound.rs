@@ -1,13 +1,9 @@
 use crate::wormhole::accounts::*;
 use anchor_lang::prelude::*;
 use example_native_token_transfers::{
-    config::{anchor_reexports::*, *},
-    error::NTTError,
-    instructions::OUTBOX_ITEM_SIGNER_SEED,
-    program::ExampleNativeTokenTransfers,
-    queue::outbox::OutboxItem,
-    registered_transceiver::RegisteredTransceiver,
-    transfer::Payload,
+    config::*, error::NTTError, instructions::OUTBOX_ITEM_SIGNER_SEED,
+    program::ExampleNativeTokenTransfers, queue::outbox::OutboxItem,
+    registered_transceiver::RegisteredTransceiver, transfer::Payload,
 };
 use ntt_messages::{
     ntt::NativeTokenTransfer, ntt_manager::NttManagerMessage, transceiver::TransceiverMessage,
@@ -33,7 +29,7 @@ pub struct ReleaseOutbound<'info> {
     )]
     pub transceiver: Account<'info, RegisteredTransceiver>,
 
-    #[account(mut, seeds = [&emitter.key.to_bytes()], bump, seeds::program = wormhole_svm_definitions::solana::POST_MESSAGE_SHIM_PROGRAM_ID)]
+    #[account(mut, seeds = [&emitter.key.to_bytes()], bump, seeds::program = crate::wormhole::shims::POST_MESSAGE_SHIM_PROGRAM_ID)]
     /// CHECK: initialized and written to by wormhole core bridge (empty, with the shim)
     pub wormhole_message: UncheckedAccount<'info>,
 
@@ -63,7 +59,7 @@ impl<'info> ReleaseOutbound<'info> {
     pub fn mark_outbox_item_as_released(&self, bump_seed: u8) -> Result<bool> {
         let result = example_native_token_transfers::cpi::mark_outbox_item_as_released(
             CpiContext::new_with_signer(
-                self.manager.to_account_info(),
+                self.manager.key(),
                 example_native_token_transfers::cpi::accounts::MarkOutboxItemAsReleased {
                     signer: self.outbox_item_signer.to_account_info(),
                     config: example_native_token_transfers::cpi::accounts::NotPausedConfig {

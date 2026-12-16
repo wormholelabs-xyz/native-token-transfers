@@ -1,6 +1,6 @@
+use crate::solana_types::instruction::Instruction;
 use anchor_lang::{prelude::Pubkey, system_program::System, Id, InstructionData, ToAccountMetas};
 use example_native_token_transfers::instructions::RedeemArgs;
-use solana_sdk::instruction::Instruction;
 
 use crate::sdk::accounts::NTT;
 

@@ -1,8 +1,8 @@
+use crate::solana_types::instruction::Instruction;
 use anchor_lang::{prelude::Pubkey, system_program::System, Id, InstructionData, ToAccountMetas};
 use anchor_spl::{associated_token::AssociatedToken, token::Token};
+use example_native_token_transfers::bpf_loader_upgradeable::BpfLoaderUpgradeable;
 use example_native_token_transfers::instructions::InitializeArgs;
-use solana_sdk::instruction::Instruction;
-use wormhole_solana_utils::cpi::bpf_loader_upgradeable::BpfLoaderUpgradeable;
 
 use crate::sdk::accounts::NTT;
 

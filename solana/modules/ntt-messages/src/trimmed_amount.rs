@@ -12,7 +12,7 @@ use std::io;
 use crate::errors::ScalingError;
 
 #[cfg(feature = "anchor")]
-use anchor_lang::prelude::{borsh, AnchorDeserialize, AnchorSerialize, InitSpace};
+use anchor_lang::prelude::{AnchorDeserialize, AnchorSerialize, InitSpace};
 
 use wormhole_io::{Readable, Writeable};
 

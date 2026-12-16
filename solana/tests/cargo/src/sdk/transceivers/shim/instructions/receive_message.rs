@@ -1,6 +1,6 @@
+use crate::solana_types::instruction::Instruction;
 use anchor_lang::{prelude::Pubkey, system_program::System, Id, InstructionData, ToAccountMetas};
 use ntt_transceiver::vaa_body::VaaBodyData;
-use solana_sdk::instruction::Instruction;
 
 use crate::sdk::{accounts::NTT, transceivers::accounts::NTTTransceiver};
 

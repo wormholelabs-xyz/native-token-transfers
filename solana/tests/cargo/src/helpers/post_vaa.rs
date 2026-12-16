@@ -1,8 +1,8 @@
+use crate::common::submit::ProgramTestContext;
+use crate::sdk::vaa::{Address, Vaa};
+use crate::solana_types::pubkey::Pubkey;
 use anchor_lang::AnchorSerialize;
-use solana_program::pubkey::Pubkey;
-use solana_program_test::ProgramTestContext;
 use std::sync::atomic::AtomicU64;
-use wormhole_sdk::{Address, Chain, Vaa};
 
 cfg_if! {
     if #[cfg(feature = "shim")] {
@@ -11,11 +11,11 @@ cfg_if! {
                 get_guardian_signature, post_signatures, GUARDIAN_INDEX, GUARDIAN_SET_INDEX,
             }
         };
-        use solana_sdk::{signature::Keypair, signer::Signer};
+        use crate::solana_types::{signature::Keypair, signer::Signer};
 
-        pub async fn post_vaa_helper<A: AnchorSerialize + Clone>(
+        pub fn post_vaa_helper<A: AnchorSerialize + Clone>(
             ntt_transceiver: &NTTTransceiver,
-            emitter_chain: Chain,
+            emitter_chain: u16,
             emitter_address: Address,
             msg: A,
             ctx: &mut ProgramTestContext,
@@ -40,7 +40,7 @@ cfg_if! {
                 .push(get_guardian_signature(vaa.clone(), GUARDIAN_INDEX));
 
             let guardian_signatures = Keypair::new();
-            post_signatures(ntt_transceiver, ctx, &guardian_signatures, &vaa).await;
+            post_signatures(ntt_transceiver, ctx, &guardian_signatures, &vaa);
 
             (
                 guardian_signatures.pubkey(),
@@ -50,23 +50,14 @@ cfg_if! {
         }
 
         fn vaa_body<A: AnchorSerialize + Clone>(vaa: &Vaa<A>) -> Vec<u8> {
-            let mut bytes = Vec::new();
-            bytes.extend_from_slice(&vaa.timestamp.to_be_bytes());
-            bytes.extend_from_slice(&vaa.nonce.to_be_bytes());
-            bytes.extend_from_slice(&u16::from(vaa.emitter_chain).to_be_bytes());
-            bytes.extend_from_slice(&vaa.emitter_address.0);
-            bytes.extend_from_slice(&vaa.sequence.to_be_bytes());
-            bytes.push(vaa.consistency_level);
-            let payload_bytes = vaa.payload.try_to_vec().unwrap();
-            bytes.extend_from_slice(&payload_bytes);
-            bytes
+            vaa.body_bytes()
         }
     } else {
         use crate::sdk::{instructions::post_vaa::post_vaa, accounts::NTT};
 
-        pub async fn post_vaa_helper<A: AnchorSerialize + Clone>(
+        pub fn post_vaa_helper<A: AnchorSerialize + Clone>(
             ntt: &NTT,
-            emitter_chain: Chain,
+            emitter_chain: u16,
             emitter_address: Address,
             msg: A,
             ctx: &mut ProgramTestContext,
@@ -88,7 +79,7 @@ cfg_if! {
                 payload: msg,
             };
 
-            post_vaa(&ntt.wormhole(), ctx, vaa).await
+            post_vaa(&ntt.wormhole(), ctx, vaa)
         }
     }
 }

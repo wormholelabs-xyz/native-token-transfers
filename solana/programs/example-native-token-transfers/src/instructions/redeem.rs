@@ -125,8 +125,7 @@ pub fn redeem(ctx: Context<Redeem>, _args: RedeemArgs) -> Result<()> {
         .map_err(NTTError::from)?;
 
     if !accs.inbox_item.init {
-        let recipient_address =
-            Pubkey::try_from(message.payload.to).map_err(|_| NTTError::InvalidRecipientAddress)?;
+        let recipient_address = Pubkey::from(message.payload.to);
 
         accs.inbox_item.set_inner(InboxItem {
             init: true,

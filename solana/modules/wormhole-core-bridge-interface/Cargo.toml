@@ -1,0 +1,20 @@
+[package]
+name = "wormhole-core-bridge-interface"
+version = "3.0.0"
+description = "Wormhole core bridge accounts and post_message CPI for Anchor programs"
+edition = "2021"
+
+[features]
+mainnet = []
+solana-devnet = []
+tilt-devnet = []
+bridge-address-from-env = []
+
+[lints]
+workspace = true
+
+[dependencies]
+anchor-lang.workspace = true
+
+[dev-dependencies]
+hex.workspace = true

@@ -1,10 +1,9 @@
 #![cfg(feature = "test-sbf")]
-#![feature(type_changing_struct_update)]
 
 use example_native_token_transfers::instructions::RedeemArgs;
 use ntt_messages::mode::Mode;
-use solana_program_test::*;
-use solana_sdk::{signature::Keypair, signer::Signer};
+use test_utils::sdk::vaa::Address;
+use test_utils::solana_types::{signature::Keypair, signer::Signer};
 use test_utils::{
     common::{
         fixtures::{OTHER_CHAIN, OTHER_TRANSCEIVER},
@@ -25,34 +24,31 @@ use test_utils::{
         },
     },
 };
-use wormhole_sdk::Address;
 
-#[tokio::test]
-async fn test_cancel() {
+#[test]
+fn test_cancel() {
     let recipient = Keypair::new();
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let msg0 = make_transfer_message(&good_ntt, [0u8; 32], 1000, &recipient.pubkey());
     let msg1 = make_transfer_message(&good_ntt, [1u8; 32], 2000, &recipient.pubkey());
     let vaa0 = post_vaa_helper(
         &good_ntt,
-        OTHER_CHAIN.into(),
+        OTHER_CHAIN,
         Address(OTHER_TRANSCEIVER),
         msg0.clone(),
         &mut ctx,
-    )
-    .await;
+    );
     let vaa1 = post_vaa_helper(
         &good_ntt,
-        OTHER_CHAIN.into(),
+        OTHER_CHAIN,
         Address(OTHER_TRANSCEIVER),
         msg1.clone(),
         &mut ctx,
-    )
-    .await;
+    );
 
-    let inbound_limit_before = inbound_capacity(&good_ntt, &mut ctx).await;
-    let outbound_limit_before = outbound_capacity(&good_ntt, &mut ctx).await;
+    let inbound_limit_before = inbound_capacity(&good_ntt, &mut ctx);
+    let outbound_limit_before = outbound_capacity(&good_ntt, &mut ctx);
 
     receive_message(
         &good_ntt,
@@ -66,7 +62,6 @@ async fn test_cancel() {
         ),
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
     redeem(
@@ -82,17 +77,16 @@ async fn test_cancel() {
         RedeemArgs {},
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
     assert_eq!(
         outbound_limit_before,
-        outbound_capacity(&good_ntt, &mut ctx).await
+        outbound_capacity(&good_ntt, &mut ctx)
     );
 
     assert_eq!(
         inbound_limit_before - 1000,
-        inbound_capacity(&good_ntt, &mut ctx).await
+        inbound_capacity(&good_ntt, &mut ctx)
     );
 
     let outbox_item = Keypair::new();
@@ -113,23 +107,18 @@ async fn test_cancel() {
         &args,
     )
     .submit_with_signers(&[&test_data.user], &mut ctx)
-    .await
     .unwrap();
     transfer(&good_ntt, accs, args, Mode::Locking)
         .submit_with_signers(&[&outbox_item], &mut ctx)
-        .await
         .unwrap();
 
     assert_eq!(
         outbound_limit_before - 7000,
-        outbound_capacity(&good_ntt, &mut ctx).await
+        outbound_capacity(&good_ntt, &mut ctx)
     );
 
     // fully replenished
-    assert_eq!(
-        inbound_limit_before,
-        inbound_capacity(&good_ntt, &mut ctx).await
-    );
+    assert_eq!(inbound_limit_before, inbound_capacity(&good_ntt, &mut ctx));
 
     receive_message(
         &good_ntt,
@@ -143,7 +132,6 @@ async fn test_cancel() {
         ),
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
     redeem(
@@ -159,16 +147,15 @@ async fn test_cancel() {
         RedeemArgs {},
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
     assert_eq!(
         outbound_limit_before - 5000,
-        outbound_capacity(&good_ntt, &mut ctx).await
+        outbound_capacity(&good_ntt, &mut ctx)
     );
 
     assert_eq!(
         inbound_limit_before - 2000,
-        inbound_capacity(&good_ntt, &mut ctx).await
+        inbound_capacity(&good_ntt, &mut ctx)
     );
 }

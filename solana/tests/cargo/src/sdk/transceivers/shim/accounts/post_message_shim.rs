@@ -1,5 +1,6 @@
 use anchor_lang::prelude::Pubkey;
-use wormhole_svm_definitions::EVENT_AUTHORITY_SEED;
+/// Anchor `#[event_cpi]` authority seed.
+const EVENT_AUTHORITY_SEED: &[u8] = b"__event_authority";
 
 pub struct PostMessageShim {
     pub program: Pubkey,
@@ -12,3 +13,6 @@ impl PostMessageShim {
         event_authority
     }
 }
+
+/// Wire encoding of `Finality::Finalized` in post message shim instruction data.
+pub const FINALIZED_CONSISTENCY_LEVEL: u8 = 1;

@@ -1,21 +1,16 @@
 use anchor_lang::prelude::*;
 
-use example_native_token_transfers::{
-    config::{anchor_reexports::*, *},
-    error::NTTError,
-    transfer::Payload,
-};
+use example_native_token_transfers::{config::*, error::NTTError, transfer::Payload};
 use ntt_messages::{
     chain_id::ChainId, ntt::NativeTokenTransfer, transceiver::TransceiverMessageData,
     transceivers::wormhole::WormholeTransceiver,
 };
-use wormhole_sdk::vaa::digest;
-use wormhole_verify_vaa_shim_interface::program::WormholeVerifyVaaShim;
 
 use crate::{
     messages::ValidatedTransceiverMessage,
     peer::TransceiverPeer,
     vaa_body::{AsVaaBodyBytes, VaaBody, VaaBodyData},
+    wormhole::shims::{self, WormholeVerifyVaaShim},
 };
 
 #[derive(Accounts)]
@@ -75,17 +70,11 @@ pub fn receive_message_instruction_data(
 ) -> Result<()> {
     let vaa_body = vaa_body.as_vaa_body_bytes();
     // verify the hash against the signatures
-    let digest = digest(vaa_body.span)?;
-    wormhole_verify_vaa_shim_interface::cpi::verify_hash(
-        CpiContext::new(
-            ctx.accounts.verify_vaa_shim.to_account_info(),
-            wormhole_verify_vaa_shim_interface::cpi::accounts::VerifyHash {
-                guardian_set: ctx.accounts.guardian_set.to_account_info(),
-                guardian_signatures: ctx.accounts.guardian_signatures.to_account_info(),
-            },
-        ),
+    shims::verify_hash(
+        ctx.accounts.guardian_set.to_account_info(),
+        ctx.accounts.guardian_signatures.to_account_info(),
         guardian_set_bump,
-        digest.secp256k_hash,
+        shims::vaa_body_secp256k1_digest(vaa_body.span),
     )?;
 
     // update transceiver_message
@@ -175,17 +164,11 @@ pub fn receive_message_account(
 ) -> Result<()> {
     let vaa_body = ctx.accounts.message.as_vaa_body_bytes();
     // verify the hash against the signatures
-    let digest = digest(vaa_body.span)?;
-    wormhole_verify_vaa_shim_interface::cpi::verify_hash(
-        CpiContext::new(
-            ctx.accounts.verify_vaa_shim.to_account_info(),
-            wormhole_verify_vaa_shim_interface::cpi::accounts::VerifyHash {
-                guardian_set: ctx.accounts.guardian_set.to_account_info(),
-                guardian_signatures: ctx.accounts.guardian_signatures.to_account_info(),
-            },
-        ),
+    shims::verify_hash(
+        ctx.accounts.guardian_set.to_account_info(),
+        ctx.accounts.guardian_signatures.to_account_info(),
         guardian_set_bump,
-        digest.secp256k_hash,
+        shims::vaa_body_secp256k1_digest(vaa_body.span),
     )?;
 
     // update transceiver_message

@@ -91,14 +91,14 @@ pub struct TransferArgs {
 }
 
 impl TransferArgs {
-    pub fn keccak256(&self) -> solana_program::keccak::Hash {
+    pub fn keccak256(&self) -> solana_keccak_hasher::Hash {
         let TransferArgs {
             amount,
             recipient_chain,
             recipient_address,
             should_queue,
         } = self;
-        solana_program::keccak::hashv(&[
+        solana_keccak_hasher::hashv(&[
             amount.to_be_bytes().as_ref(),
             recipient_chain.id.to_be_bytes().as_ref(),
             recipient_address,
@@ -155,7 +155,7 @@ pub struct TransferBurn<'info> {
 /// Burns tokens and issues a corresponding notification to the outbox of the
 /// connected [`NttManagerPeer`].
 pub fn transfer_burn<'info>(
-    ctx: Context<'_, '_, '_, 'info, TransferBurn<'info>>,
+    ctx: Context<'info, TransferBurn<'info>>,
     args: TransferArgs,
 ) -> Result<()> {
     let accs = ctx.accounts;
@@ -213,7 +213,7 @@ pub fn transfer_burn<'info>(
     // Step 2: burn the tokens from the custody account
     token_interface::burn(
         CpiContext::new_with_signer(
-            accs.common.token_program.to_account_info(),
+            accs.common.token_program.key(),
             token_interface::Burn {
                 mint: accs.common.mint.to_account_info(),
                 from: accs.common.custody.to_account_info(),
@@ -297,7 +297,7 @@ pub struct TransferLock<'info> {
 /// connected [`NttManagerPeer`].
 #[allow(unknown_lints)]
 pub fn transfer_lock<'info>(
-    ctx: Context<'_, '_, '_, 'info, TransferLock<'info>>,
+    ctx: Context<'info, TransferLock<'info>>,
     args: TransferArgs,
 ) -> Result<()> {
     let accs = ctx.accounts;

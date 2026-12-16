@@ -76,20 +76,22 @@ pub mod dummy_transfer_hook {
     // follow the anchor calling convention, so we need to implement a fallback
     // instruction to handle the custom instruction
     pub fn fallback<'info>(
-        program_id: &Pubkey,
+        program_id: &'info Pubkey,
         accounts: &'info [AccountInfo<'info>],
-        data: &[u8],
+        data: &'info [u8],
     ) -> Result<()> {
         let instruction = TransferHookInstruction::unpack(data)?;
 
         // match instruction discriminator to transfer hook interface execute instruction
         // token2022 program CPIs this instruction on token transfer
         match instruction {
-            TransferHookInstruction::Execute { amount } => {
-                let amount_bytes = amount.to_le_bytes();
+            TransferHookInstruction::Execute { .. } => {
+                let amount_bytes = data
+                    .get(8..16)
+                    .ok_or(ProgramError::InvalidInstructionData)?;
 
                 // invoke custom transfer hook instruction on our program
-                __private::__global::transfer_hook(program_id, accounts, &amount_bytes)
+                __private::__global::transfer_hook(program_id, accounts, amount_bytes)
             }
             _ => Err(ProgramError::InvalidInstructionData.into()),
         }
@@ -115,7 +117,7 @@ pub struct InitializeExtraAccountMetaList<'info> {
         seeds = [b"extra-account-metas", mint.key().as_ref()],
         bump
     )]
-    pub extra_account_meta_list: AccountInfo<'info>,
+    pub extra_account_meta_list: UncheckedAccount<'info>,
     pub mint: InterfaceAccount<'info, Mint>,
     pub token_program: Interface<'info, TokenInterface>,
     pub associated_token_program: Program<'info, AssociatedToken>,
@@ -160,7 +162,7 @@ pub struct TransferHook<'info> {
     )]
     /// CHECK: dummy account. It just tests that the off-chain code correctly
     /// computes and the on-chain code correctly passes on the PDA.
-    pub dummy_account: AccountInfo<'info>,
+    pub dummy_account: UncheckedAccount<'info>,
 
     #[account(
         mut,

@@ -1,5 +1,5 @@
+use crate::bpf_loader_upgradeable::{self, BpfLoaderUpgradeable};
 use anchor_lang::prelude::*;
-use wormhole_solana_utils::cpi::bpf_loader_upgradeable::{self, BpfLoaderUpgradeable};
 
 #[cfg(feature = "idl-build")]
 use crate::messages::Hack;
@@ -62,18 +62,11 @@ pub fn transfer_ownership(ctx: Context<TransferOwnership>) -> Result<()> {
     if ctx.accounts.program_data.upgrade_authority_address != Some(ctx.accounts.upgrade_lock.key())
     {
         return bpf_loader_upgradeable::set_upgrade_authority_checked(
-            CpiContext::new_with_signer(
-                ctx.accounts
-                    .bpf_loader_upgradeable_program
-                    .to_account_info(),
-                bpf_loader_upgradeable::SetUpgradeAuthorityChecked {
-                    program_data: ctx.accounts.program_data.to_account_info(),
-                    current_authority: ctx.accounts.owner.to_account_info(),
-                    new_authority: ctx.accounts.upgrade_lock.to_account_info(),
-                },
-                &[&[b"upgrade_lock", &[ctx.bumps.upgrade_lock]]],
-            ),
+            ctx.accounts.program_data.to_account_info(),
+            ctx.accounts.owner.to_account_info(),
+            ctx.accounts.upgrade_lock.to_account_info(),
             &crate::ID,
+            &[&[b"upgrade_lock", &[ctx.bumps.upgrade_lock]]],
         );
     }
     Ok(())
@@ -87,16 +80,9 @@ pub fn transfer_ownership_one_step_unchecked(ctx: Context<TransferOwnership>) ->
     // `set_upgrade_authority` instruction here. The checked version requires
     // the new owner to be a signer, which is what we want to avoid here.
     bpf_loader_upgradeable::set_upgrade_authority(
-        CpiContext::new(
-            ctx.accounts
-                .bpf_loader_upgradeable_program
-                .to_account_info(),
-            bpf_loader_upgradeable::SetUpgradeAuthority {
-                program_data: ctx.accounts.program_data.to_account_info(),
-                current_authority: ctx.accounts.owner.to_account_info(),
-                new_authority: Some(ctx.accounts.new_owner.to_account_info()),
-            },
-        ),
+        ctx.accounts.program_data.to_account_info(),
+        ctx.accounts.owner.to_account_info(),
+        Some(ctx.accounts.new_owner.to_account_info()),
         &crate::ID,
     )
 }
@@ -139,17 +125,10 @@ pub fn claim_ownership(ctx: Context<ClaimOwnership>) -> Result<()> {
     ctx.accounts.config.owner = ctx.accounts.new_owner.key();
 
     bpf_loader_upgradeable::set_upgrade_authority_checked(
-        CpiContext::new_with_signer(
-            ctx.accounts
-                .bpf_loader_upgradeable_program
-                .to_account_info(),
-            bpf_loader_upgradeable::SetUpgradeAuthorityChecked {
-                program_data: ctx.accounts.program_data.to_account_info(),
-                current_authority: ctx.accounts.upgrade_lock.to_account_info(),
-                new_authority: ctx.accounts.new_owner.to_account_info(),
-            },
-            &[&[b"upgrade_lock", &[ctx.bumps.upgrade_lock]]],
-        ),
+        ctx.accounts.program_data.to_account_info(),
+        ctx.accounts.upgrade_lock.to_account_info(),
+        ctx.accounts.new_owner.to_account_info(),
         &crate::ID,
+        &[&[b"upgrade_lock", &[ctx.bumps.upgrade_lock]]],
     )
 }

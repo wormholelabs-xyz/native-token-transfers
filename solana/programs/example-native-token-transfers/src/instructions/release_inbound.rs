@@ -84,7 +84,7 @@ pub struct ReleaseInboundMint<'info> {
 /// SECURITY: Signer checks are disabled here because anyone is permitted to send a release
 /// transaction.
 pub fn release_inbound_mint<'info>(
-    ctx: Context<'_, '_, '_, 'info, ReleaseInboundMint<'info>>,
+    ctx: Context<'info, ReleaseInboundMint<'info>>,
     args: ReleaseInboundArgs,
 ) -> Result<()> {
     let inbox_item = release_inbox_item(
@@ -163,7 +163,7 @@ fn mint_to_custody_from_token_authority<'info>(
 ) -> Result<()> {
     token_interface::mint_to(
         CpiContext::new_with_signer(
-            token_program,
+            token_program.key(),
             token_interface::MintTo {
                 mint,
                 to: custody,
@@ -185,7 +185,7 @@ fn mint_to_custody_from_multisig_token_authority<'info>(
     token_authority_signer_seeds: &[&[&[u8]]],
     amount: u64,
 ) -> Result<()> {
-    solana_program::program::invoke_signed(
+    anchor_lang::solana_program::program::invoke_signed(
         &spl_token_2022::instruction::mint_to(
             &token_program.key(),
             &mint.key(),
@@ -220,7 +220,7 @@ pub struct ReleaseInboundUnlock<'info> {
 /// SECURITY: Signer checks are disabled here because anyone is permitted to send a release
 /// transaction.
 pub fn release_inbound_unlock<'info>(
-    ctx: Context<'_, '_, '_, 'info, ReleaseInboundUnlock<'info>>,
+    ctx: Context<'info, ReleaseInboundUnlock<'info>>,
     args: ReleaseInboundArgs,
 ) -> Result<()> {
     let inbox_item = release_inbox_item(

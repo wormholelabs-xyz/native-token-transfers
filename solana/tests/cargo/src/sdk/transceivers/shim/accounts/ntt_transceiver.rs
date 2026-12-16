@@ -1,5 +1,5 @@
 use anchor_lang::prelude::Pubkey;
-use wormhole_svm_definitions::solana::{POST_MESSAGE_SHIM_PROGRAM_ID, VERIFY_VAA_SHIM_PROGRAM_ID};
+use ntt_transceiver::wormhole::shims::{POST_MESSAGE_SHIM_PROGRAM_ID, VERIFY_VAA_SHIM_PROGRAM_ID};
 
 use super::post_message_shim::PostMessageShim;
 

@@ -1,6 +1,6 @@
+use crate::common::submit::ProgramTestContext;
+use crate::solana_types::signer::Signer;
 use anchor_lang::prelude::Pubkey;
-use solana_program_test::ProgramTestContext;
-use solana_sdk::signer::Signer;
 
 use crate::sdk::transceivers::{
     accounts::NTTTransceiver, instructions::receive_message::ReceiveMessage,

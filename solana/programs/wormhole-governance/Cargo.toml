@@ -16,15 +16,13 @@ no-log-ix-name = []
 cpi = ["no-entrypoint"]
 idl-build = [
   "anchor-lang/idl-build",
-  "wormhole-anchor-sdk/idl-build",
-  "wormhole-anchor-sdk/no-custom-discriminator",
-  "wormhole-anchor-sdk/mainnet",
+  "wormhole-core-bridge-interface/mainnet",
 ]
 
-bridge-address-from-env = [ "wormhole-anchor-sdk/from-env" ]
-mainnet = [ "wormhole-anchor-sdk/mainnet" ]
-solana-devnet = [ "wormhole-anchor-sdk/solana-devnet" ]
-tilt-devnet = [ "wormhole-anchor-sdk/tilt-devnet" ]
+bridge-address-from-env = [ "wormhole-core-bridge-interface/bridge-address-from-env" ]
+mainnet = [ "wormhole-core-bridge-interface/mainnet" ]
+solana-devnet = [ "wormhole-core-bridge-interface/solana-devnet" ]
+tilt-devnet = [ "wormhole-core-bridge-interface/tilt-devnet" ]
 tilt-devnet2 = [ "tilt-devnet" ]
 
 [lints]
@@ -32,11 +30,9 @@ workspace = true
 
 [dependencies]
 anchor-lang.workspace = true
-solana-program.workspace = true
 
-wormhole-anchor-sdk.workspace = true
+wormhole-core-bridge-interface = { path = "../../modules/wormhole-core-bridge-interface" }
 wormhole-io.workspace = true
-wormhole-sdk.workspace = true
 
 [dev-dependencies]
 hex.workspace = true

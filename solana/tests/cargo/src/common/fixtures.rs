@@ -1,5 +1,5 @@
+use crate::solana_types::signature::Keypair;
 use anchor_lang::prelude::Pubkey;
-use solana_sdk::signature::Keypair;
 
 use crate::sdk::accounts::Governance;
 

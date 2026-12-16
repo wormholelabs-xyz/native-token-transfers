@@ -1,7 +1,7 @@
+use crate::solana_types::instruction::Instruction;
 use anchor_lang::{prelude::*, InstructionData};
 use anchor_spl::token::Token;
 use example_native_token_transfers::{accounts::NotPausedConfig, instructions::ReleaseInboundArgs};
-use solana_sdk::instruction::Instruction;
 
 use crate::sdk::accounts::NTT;
 

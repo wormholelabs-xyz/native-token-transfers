@@ -1,92 +1,56 @@
-use anchor_lang::{prelude::Pubkey, AnchorDeserialize};
+use anchor_lang::prelude::Pubkey;
 use base64::Engine;
-use serde::{Deserialize, Serialize};
-use solana_program_test::ProgramTest;
+use litesvm::LiteSVM;
+use serde::Deserialize;
 use std::{io::Error, str::FromStr};
 
-#[derive(Deserialize, Serialize, Debug)]
+#[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
-pub struct Account<A> {
-    pub pubkey: String,
-    pub account: AccountData<A>,
+struct JsonAccount {
+    pubkey: String,
+    account: JsonAccountState,
 }
 
-#[derive(Deserialize, Serialize, Debug)]
-// camelcase
+#[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
-pub struct AccountData<A> {
-    pub lamports: u64,
-    pub data: A,
-    pub owner: String,
-    pub executable: bool,
-    pub rent_epoch: u64,
-    pub space: u64,
+struct JsonAccountState {
+    lamports: u64,
+    data: (String, String),
+    owner: String,
+    executable: bool,
+    rent_epoch: u64,
 }
 
-pub trait AccountLoadable: AnchorDeserialize {
-    fn add_account(program_test: &mut ProgramTest, path: &str) -> Result<Account<Self>, Error>;
+fn invalid_data(message: String) -> Error {
+    Error::new(std::io::ErrorKind::InvalidData, message)
 }
 
-impl<T: AnchorDeserialize> AccountLoadable for T {
-    fn add_account(program_test: &mut ProgramTest, path: &str) -> Result<Account<Self>, Error> {
-        let account = add_account_unchecked(program_test, path)?;
-        let decoded = AnchorDeserialize::deserialize(&mut account.account.data.as_slice())?;
-        Ok(Account {
-            pubkey: account.pubkey,
-            account: AccountData {
-                data: decoded,
-                ..account.account
-            },
-        })
+/// Adds an account from a `solana account --output json` dump.
+pub fn add_account_from_json_dump(svm: &mut LiteSVM, path: &str) -> Result<Pubkey, Error> {
+    let dump = serde_json::from_str::<JsonAccount>(&std::fs::read_to_string(path)?)?;
+    let (base64_data, encoding) = dump.account.data;
+    if encoding != "base64" {
+        return Err(invalid_data(format!(
+            "{path}: expected base64 account data"
+        )));
     }
-}
-
-/// Adds an account to the program test without checking the account data.
-/// Returns the account data as a byte array.
-pub fn add_account_unchecked(
-    program_test: &mut ProgramTest,
-    path: &str,
-) -> Result<Account<Vec<u8>>, Error> {
-    let account =
-        serde_json::from_str::<Account<(String, String)>>(&std::fs::read_to_string(path)?)?;
-    if account.account.data.1 != "base64" {
-        return Err(Error::new(
-            std::io::ErrorKind::InvalidData,
-            "Expected base64 account data",
-        ));
-    }
-    program_test.add_account_with_base64_data(
-        Pubkey::from_str(&account.pubkey).map_err(|e| {
-            Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("Failed to parse pubkey: {}", e),
-            )
-        })?,
-        account.account.lamports,
-        Pubkey::from_str(&account.account.owner).map_err(|e| {
-            Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("Failed to parse owner: {}", e),
-            )
-        })?,
-        &account.account.data.0,
-    );
-
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(account.account.data.0.as_bytes())
-        .map_err(|e| {
-            Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("Failed to decode base64 account data: {}", e),
-            )
-        })?;
-
-    let result = Account {
-        pubkey: account.pubkey,
-        account: AccountData {
-            data: decoded,
-            ..account.account
+    let address = Pubkey::from_str(&dump.pubkey)
+        .map_err(|parse_error| invalid_data(format!("{path}: pubkey: {parse_error}")))?;
+    let owner = Pubkey::from_str(&dump.account.owner)
+        .map_err(|parse_error| invalid_data(format!("{path}: owner: {parse_error}")))?;
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(base64_data.as_bytes())
+        .map_err(|decode_error| invalid_data(format!("{path}: base64: {decode_error}")))?;
+    svm.set_account(
+        address,
+        solana_account::Account {
+            lamports: dump.account.lamports,
+            data,
+            owner,
+            executable: dump.account.executable,
+            rent_epoch: dump.account.rent_epoch,
         },
-    };
-    Ok(result)
+    )
+    .map_err(|set_error| invalid_data(format!("{path}: {set_error}")))?;
+    Ok(address)
 }
