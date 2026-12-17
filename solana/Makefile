@@ -77,9 +77,9 @@ test: cargo-test anchor-test
 # ntt-transceiver is built separately with `testing` so post message shim ix data is set as return_data
 # See: ntt-transceiver/src/wormhole/accounts.rs::post_message (#[cfg(feature = "testing")])
 cargo-test: cargo-build
-	$(SBF_BUILD) --manifest-path programs/ntt-transceiver/Cargo.toml --features mainnet,testing -- --locked
+	$(SBF_BUILD) --manifest-path programs/ntt-transceiver/Cargo.toml --sbf-out-dir target/deploy-testing --features mainnet,testing -- --locked
 	cargo test --locked -p example-native-token-transfers --features mainnet,test-sbf
-	cargo test --locked -p ntt-transceiver --features mainnet,testing,test-sbf
+	SBF_OUT_DIR=$(CURDIR)/target/deploy-testing cargo test --locked -p ntt-transceiver --features mainnet,testing,test-sbf
 	cargo test --locked --workspace --features mainnet
 
 anchor-test: idl sdk node_modules
