@@ -33,6 +33,7 @@ solana-account = "=4.7.0"
 solana-keccak-hasher.workspace = true
 solana-keypair = "=3.1.2"
 solana-message = "=4.6.0"
+solana-sha256-hasher.workspace = true
 solana-signer = "=3.0.1"
 solana-transaction = "=4.3.0"
 solana-transaction-error = "=3.4.0"

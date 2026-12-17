@@ -36,3 +36,4 @@ wormhole-io.workspace = true
 
 [dev-dependencies]
 hex.workspace = true
+test-utils = { path = "../../tests/cargo" }
