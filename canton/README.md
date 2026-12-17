@@ -69,6 +69,10 @@ binds each artifact to its source commit.
 | `canton/dars/token-cip0056-0.3.0.dar`                                 | `wormholelabs-xyz/CantonExamples`, tag `token-cip0056-v0.3.0` (commit `4a3a8440b968b617faef4a5cb14c356caaf8f935`), `tokens/cip0056`                                                                                                                                                                     | `.github/workflows/canton.yml`, step `token-cip0056 DAR provenance`: builds the source and compares the main package id with the vendored DAR.                                           |
 | `vendor/*.tgz`, `vendor/sdk-base-6.1.6-canton.patch` (the Canton SDK) | `sdk-canton` and `sdk-canton-core`: `wormhole-foundation/wormhole-sdk-ts`, branch `canton/sdk` (commit `dbc2d34c5367ac01da8812ede4d9620f6f1af62a`). The `sdk-base` patch: `wormholelabs-xyz/wormhole-sdk-ts`, branch `upstream-main` (commit `0179789f2c772b16d2eb6df03fc62ba3fa525c1d`), review PR #13 | `.github/workflows/vendor-provenance.yml` builds `sdk-canton` and `sdk-canton-core` from that commit, and `sdk-base` from tag `6.1.6` plus the patch. It compares each tar content hash. |
 
+## Validator operators
+
+[`VALIDATOR_OPERATORS.md`](VALIDATOR_OPERATORS.md) tells the operator of a Splice validator how to install and vet the packages, so that its parties can send and receive NTT transfers.
+
 ## Build & test
 
 Requires the `dpm` toolchain (Daml SDK 3.7.3, declared in every `daml.yaml`)
