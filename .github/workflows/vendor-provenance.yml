@@ -26,8 +26,8 @@ jobs:
       PACKED_VERSION: "6.1.6"
       TARBALL: vendor/wormhole-foundation-sdk-base-6.1.6-canton.tgz
       PATCH: vendor/sdk-base-6.1.6-canton.patch
-      CANTON_SDK_REPOSITORY: https://github.com/wormhole-foundation/wormhole-sdk-ts.git
-      CANTON_SDK_COMMIT: 4151a306973efdb5e9ec0cff58897523191fd9c4
+      CANTON_SDK_REPOSITORY: https://github.com/wormholelabs-xyz/wormhole-sdk-ts.git
+      CANTON_SDK_COMMIT: 47c18cad9bf2544a23c64e20d37646c241b6bed3
       CANTON_TARBALL: vendor/wormhole-foundation-sdk-canton-6.1.6.tgz
       CANTON_CORE_TARBALL: vendor/wormhole-foundation-sdk-canton-core-6.1.6.tgz
     steps:
