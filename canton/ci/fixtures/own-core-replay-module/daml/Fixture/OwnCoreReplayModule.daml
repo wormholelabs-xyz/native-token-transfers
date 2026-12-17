@@ -2,7 +2,7 @@
 -- module, without a package id.
 module Fixture.OwnCoreReplayModule where
 
-import qualified "wormhole-core" Wormhole.Core.Bytes as CoreBytes
+import qualified "wormhole-core-bridge" Wormhole.Core.Bytes as CoreBytes
 import Wormhole.Core.Replay (ConsumeGuardianGovernanceDigest (..), GuardianGovernanceReplayNode)
 
 template OwnCoreReplayConsumer with

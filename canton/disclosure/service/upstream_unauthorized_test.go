@@ -46,7 +46,7 @@ var upstreamOperations = map[string]func(ctx context.Context, client *httpACSCli
 		return err
 	},
 	"active-contracts": func(ctx context.Context, client *httpACSClient) error {
-		_, err := client.ActiveContracts(ctx, testQuery("#ntt:Wormhole.Ntt.Manager:NttManager", 42))
+		_, err := client.ActiveContracts(ctx, testQuery("#wormhole-ntt-manager:Wormhole.Ntt.Manager:NttManager", 42))
 		return err
 	},
 	"events-by-contract-id": func(ctx context.Context, client *httpACSClient) error {

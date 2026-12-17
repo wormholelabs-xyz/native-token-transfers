@@ -2,7 +2,7 @@
 -- with another name.
 module Wormhole.Core.Replay where
 
-import qualified "wormhole-core" Wormhole.Core.Bytes as CoreBytes
+import qualified "wormhole-core-bridge" Wormhole.Core.Bytes as CoreBytes
 
 template GuardianGovernanceReplayNode with
     guardianGovernance : Party

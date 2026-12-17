@@ -2,8 +2,8 @@ package main
 
 // CIP-0056 off-ledger registry API, v1, for the burn/mint instruments the registry admin (gg)
 // administers. Response shapes follow openapi/*.yaml. Each choice context comes from its choice
-// body in the token-cip0056 package. The line numbers are for the sources in the vendored
-// canton/dars/token-cip0056-0.3.0.dar (CantonExamples tag token-cip0056-v0.3.0,
+// body in the wormhole-ntt-token package. The line numbers are for the sources in the vendored
+// canton/dars/wormhole-ntt-token-0.3.0.dar (CantonExamples tag token-cip0056-v0.3.0,
 // tokens/cip0056/daml/Token/CIP0056):
 //
 //   - TransferFactory_Transfer (CoinFactory.daml:56-77, CoinTransfer.daml:152-169): the sender

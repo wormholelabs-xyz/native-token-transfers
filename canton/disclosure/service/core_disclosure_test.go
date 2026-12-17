@@ -26,8 +26,8 @@ import (
 const (
 	testCoreDisclosureURL     = "http://127.0.0.1:7600"
 	testCoreActiveAtOffset    = 42
-	vendoredCoreDARPath       = "../../dars/wormhole-core-0.15.0.dar"
-	vendoredCoreDARMainPrefix = "wormhole-core-0.15.0-"
+	vendoredCoreDARPath       = "../../dars/wormhole-core-bridge-0.15.0.dar"
+	vendoredCoreDARMainPrefix = "wormhole-core-bridge-0.15.0-"
 )
 
 // testContractID is a valid Canton contract id that spells label in hex after the 00 version prefix.
@@ -491,7 +491,7 @@ func TestFlowsRejectBadCoreServiceAnswers(t *testing.T) {
 		{name: "data after the object", coreHandler: coreStateAnswer(coreAnswerBody(t, nil) + `{}`), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "data after"},
 		{name: "template of another entity", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"templateId": testCoreTemplateID(tailEmitterRegistry)})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "expected template"},
 		{name: "template of another package", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"templateId": strings.Repeat("ab", 32) + ":" + tailCoreState})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "pinned core package"},
-		{name: "template by package name", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"templateId": "#wormhole-core:" + tailCoreState})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "pinned core package"},
+		{name: "template by package name", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"templateId": "#wormhole-core-bridge:" + tailCoreState})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "pinned core package"},
 		{name: "template without a package", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"templateId": tailCoreState})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "packageId:Module:Entity"},
 		{name: "contract id not hex", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"contractId": "cs-cid-1"})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "contractId"},
 		{name: "contract id without a version prefix", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"contractId": "02aa"})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "version prefix"},
@@ -682,7 +682,7 @@ func TestParseCoreTemplateID(t *testing.T) {
 		{"other tail", testCoreTemplateID(tailEmitterRegistry), true},
 		{"other package", strings.Repeat("00", 32) + ":" + tailCoreState, true},
 		{"upper-case pinned package", strings.ToUpper(pinnedCorePackageID) + ":" + tailCoreState, true},
-		{"package name", "#wormhole-core:" + tailCoreState, true},
+		{"package name", "#wormhole-core-bridge:" + tailCoreState, true},
 		{"no package", tailCoreState, true},
 		{"four parts", testCoreTemplateID(tailCoreState) + ":Extra", true},
 		{"empty", "", true},

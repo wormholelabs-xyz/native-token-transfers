@@ -21,24 +21,24 @@ import (
 // The JSON Ledger API v2 returns HTTP 400 for an unqualified "Module:Entity" template filter.
 // The package name is each DAR's own "name:" field.
 var flowTemplateByTail = map[string]string{
-	tailNttManager:                   "#ntt:Wormhole.Ntt.Manager:NttManager",
-	tailLockedLedger:                 "#ntt:Wormhole.Ntt.Ledger:LockedLedger",
-	tailDepositPreapproval:           "#ntt:Wormhole.Ntt.Deposit:DepositPreapproval",
-	tailNttGovernance:                "#ntt:Wormhole.Ntt.Governance:NttGovernance",
-	tailCoreState:                    "#wormhole-core:Wormhole.Core.State:CoreState",
-	tailEmitter:                      "#wormhole-core:Wormhole.Core.State:Emitter",
-	tailEmitterRegistry:              "#wormhole-core:Wormhole.Core.State:EmitterRegistry",
-	tailReplayRootRegistry:           "#wormhole-core:Wormhole.Core.State:ReplayRootRegistry",
-	tailGuardianGovernanceReplayNode: "#wormhole-core:Wormhole.Core.Replay:GuardianGovernanceReplayNode",
-	tailCoinFactory:                  "#token-cip0056:Token.CIP0056.CoinFactory:CoinFactory",
-	tailCoin:                         "#token-cip0056:Token.CIP0056.Coin:Coin",
-	tailTransferPreapproval:          "#token-cip0056:Token.CIP0056.CoinTransfer:TransferPreapproval",
+	tailNttManager:                   "#wormhole-ntt-manager:Wormhole.Ntt.Manager:NttManager",
+	tailLockedLedger:                 "#wormhole-ntt-manager:Wormhole.Ntt.Ledger:LockedLedger",
+	tailDepositPreapproval:           "#wormhole-ntt-manager:Wormhole.Ntt.Deposit:DepositPreapproval",
+	tailNttGovernance:                "#wormhole-ntt-manager:Wormhole.Ntt.Governance:NttGovernance",
+	tailCoreState:                    "#wormhole-core-bridge:Wormhole.Core.State:CoreState",
+	tailEmitter:                      "#wormhole-core-bridge:Wormhole.Core.State:Emitter",
+	tailEmitterRegistry:              "#wormhole-core-bridge:Wormhole.Core.State:EmitterRegistry",
+	tailReplayRootRegistry:           "#wormhole-core-bridge:Wormhole.Core.State:ReplayRootRegistry",
+	tailGuardianGovernanceReplayNode: "#wormhole-core-bridge:Wormhole.Core.Replay:GuardianGovernanceReplayNode",
+	tailCoinFactory:                  "#wormhole-ntt-token:Token.CIP0056.CoinFactory:CoinFactory",
+	tailCoin:                         "#wormhole-ntt-token:Token.CIP0056.Coin:Coin",
+	tailTransferPreapproval:          "#wormhole-ntt-token:Token.CIP0056.CoinTransfer:TransferPreapproval",
 }
 
 // custodyPotHoldingTemplateByTail is each template a custody pot can have. The service reads a
 // pot by the contract id that its LockedLedger names.
 var custodyPotHoldingTemplateByTail = map[string]string{
-	tailCoin:   "#token-cip0056:Token.CIP0056.Coin:Coin",
+	tailCoin:   "#wormhole-ntt-token:Token.CIP0056.Coin:Coin",
 	tailAmulet: "#splice-amulet:Splice.Amulet:Amulet",
 }
 

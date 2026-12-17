@@ -31,8 +31,8 @@ jobs:
       # dpm is Digital Asset's Daml package manager. The step installs the
       # dpm SDK tarball of the SDK version in every daml.yaml (3.7.3), checked
       # by SHA-256, as the wormhole repo's canton/Dockerfile does. The Daml
-      # source builds against the vendored wormhole-core DAR. The job builds
-      # core from its source only to compare package ids (wormhole-core DAR
+      # source builds against the vendored wormhole-core-bridge DAR. The job builds
+      # core from its source only to compare package ids (wormhole-core-bridge DAR
       # provenance).
       - name: Install dpm and the Daml SDK
         env:
@@ -56,8 +56,8 @@ jobs:
       - name: Build all Canton packages
         run: dpm build --all
 
-      # Source of dars/token-cip0056-0.3.0.dar: CantonExamples tag token-cip0056-v0.3.0.
-      - name: Check out the token-cip0056 source
+      # Source of dars/wormhole-ntt-token-0.3.0.dar: CantonExamples tag token-cip0056-v0.3.0.
+      - name: Check out the wormhole-ntt-token source
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           repository: wormholelabs-xyz/CantonExamples
@@ -65,26 +65,26 @@ jobs:
           path: token-cip0056-source
           persist-credentials: false
 
-      - name: token-cip0056 DAR provenance
+      - name: wormhole-ntt-token DAR provenance
         env:
-          TOKEN_SOURCE_COMMIT: 4a3a8440b968b617faef4a5cb14c356caaf8f935
-          VENDORED_TOKEN_DAR: dars/token-cip0056-0.3.0.dar
+          TOKEN_SOURCE_COMMIT: 6f8791bfcce9919a7b3f235e990e63ba081c2ccb
+          VENDORED_TOKEN_DAR: dars/wormhole-ntt-token-0.3.0.dar
         run: |
           set -euo pipefail
           source_dir="$GITHUB_WORKSPACE/token-cip0056-source"
           test "$(git -C "$source_dir" rev-parse HEAD)" = "$TOKEN_SOURCE_COMMIT"
           (cd "$source_dir/tokens/cip0056" && dpm build)
-          built="$(dpm damlc inspect-dar --json "$source_dir/tokens/cip0056/.daml/dist/token-cip0056-0.3.0.dar" | jq -r .main_package_id)"
+          built="$(dpm damlc inspect-dar --json "$source_dir/tokens/cip0056/.daml/dist/wormhole-ntt-token-0.3.0.dar" | jq -r .main_package_id)"
           vendored="$(dpm damlc inspect-dar --json "$VENDORED_TOKEN_DAR" | jq -r .main_package_id)"
-          echo "built token-cip0056 package:    $built"
-          echo "vendored token-cip0056 package: $vendored"
+          echo "built wormhole-ntt-token package:    $built"
+          echo "vendored wormhole-ntt-token package: $vendored"
           if [[ ! "$built" =~ ^[0-9a-f]{64}$ || "$built" != "$vendored" ]]; then
-            echo "error: built token-cip0056 package $built, vendored $vendored" >&2
+            echo "error: built wormhole-ntt-token package $built, vendored $vendored" >&2
             exit 1
           fi
 
-      # Source of dars/wormhole-core-0.15.0.dar: wormhole branch integration/canton, PR #163.
-      - name: Check out the wormhole-core source
+      # Source of dars/wormhole-core-bridge-0.15.0.dar: wormhole branch integration/canton, PR #163.
+      - name: Check out the wormhole-core-bridge source
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           repository: wormholelabs-xyz/wormhole
@@ -92,21 +92,21 @@ jobs:
           path: wormhole-core-source
           persist-credentials: false
 
-      - name: wormhole-core DAR provenance
+      - name: wormhole-core-bridge DAR provenance
         env:
-          CORE_SOURCE_COMMIT: f76ddae94c2046af63a5d91092f01bb2ca657539
-          VENDORED_CORE_DAR: dars/wormhole-core-0.15.0.dar
+          CORE_SOURCE_COMMIT: 8bacc8cebc3804eba38f265f9f60bb7b02df99f7
+          VENDORED_CORE_DAR: dars/wormhole-core-bridge-0.15.0.dar
         run: |
           set -euo pipefail
           source_dir="$GITHUB_WORKSPACE/wormhole-core-source"
           test "$(git -C "$source_dir" rev-parse HEAD)" = "$CORE_SOURCE_COMMIT"
           (cd "$source_dir/canton/core" && dpm build)
-          built="$(dpm damlc inspect-dar --json "$source_dir/canton/core/.daml/dist/wormhole-core-0.15.0.dar" | jq -r .main_package_id)"
+          built="$(dpm damlc inspect-dar --json "$source_dir/canton/core/.daml/dist/wormhole-core-bridge-0.15.0.dar" | jq -r .main_package_id)"
           vendored="$(dpm damlc inspect-dar --json "$VENDORED_CORE_DAR" | jq -r .main_package_id)"
-          echo "built wormhole-core package:    $built"
-          echo "vendored wormhole-core package: $vendored"
+          echo "built wormhole-core-bridge package:    $built"
+          echo "vendored wormhole-core-bridge package: $vendored"
           if [[ ! "$built" =~ ^[0-9a-f]{64}$ || "$built" != "$vendored" ]]; then
-            echo "error: built wormhole-core package $built, vendored $vendored" >&2
+            echo "error: built wormhole-core-bridge package $built, vendored $vendored" >&2
             exit 1
           fi
 
@@ -122,13 +122,13 @@ jobs:
           fi
 
       # NTT and genesis choices hold guardianGovernance authority; see the script header.
-      - name: ntt and wormhole-genesis pass the replay-trie guard
+      - name: ntt and wormhole-core-genesis pass the replay-trie guard
         run: |
           set -euo pipefail
           shopt -s nullglob
           ntt_dars=(ntt/.daml/dist/*.dar)
           genesis_dars=(genesis/.daml/dist/*.dar)
-          core_dars=(dars/wormhole-core-*.dar)
+          core_dars=(dars/wormhole-core-bridge-*.dar)
           if [[ "${#ntt_dars[@]}" -ne 1 ]]; then
             echo "error: ntt/.daml/dist holds ${#ntt_dars[@]} DARs, expected 1" >&2
             exit 1
@@ -138,7 +138,7 @@ jobs:
             exit 1
           fi
           if [[ "${#core_dars[@]}" -ne 1 ]]; then
-            echo "error: dars holds ${#core_dars[@]} wormhole-core DARs, expected 1" >&2
+            echo "error: dars holds ${#core_dars[@]} wormhole-core-bridge DARs, expected 1" >&2
             exit 1
           fi
           ci/check_dars_never_exercise_consume_digest_test.sh
@@ -150,7 +150,7 @@ jobs:
         working-directory: ./canton/test
         run: dpm test
 
-      - name: Run wormhole-genesis Daml tests
+      - name: Run wormhole-core-genesis Daml tests
         working-directory: ./canton/genesis-test
         run: dpm test
 

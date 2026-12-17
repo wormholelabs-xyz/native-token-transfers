@@ -46,12 +46,12 @@ The `NttGovernance` root has a separate custody party, `nttCustody`.
 | F-6  | A relayer submits a handoff VAA across tenures or after a peer change in one tenure                                                                      | `TestConfigEpoch:testHandoffVaaRejectedAcrossTenures`                | Fixed (config epoch) |
 
 A4 note: the harness cannot make a `CoinFactory` from a different package version.
-The test package can depend on one `token-cip0056` DAR only.
+The test package can depend on one `wormhole-ntt-token` DAR only.
 
 A4 note: the canonical-factory pin uses the package name, not the package ID.
-`requireCanonicalFactory` accepts a `CoinFactory` of each vetted `token-cip0056` version.
+`requireCanonicalFactory` accepts a `CoinFactory` of each vetted `wormhole-ntt-token` version.
 An interface choice runs the code of the vetted version that the submitter prefers.
-Thus each new `token-cip0056` version that a gg host vets is a decision about the gg mint authority.
+Thus each new `wormhole-ntt-token` version that a gg host vets is a decision about the gg mint authority.
 
 ## F1: quorum custody gives gg authority to registry code
 
@@ -73,7 +73,7 @@ It can also change each manager whose admin is gg.
 - The canonical `CoinFactory` has gg as its only signatory. `BurnMintFactory_BurnMint` needs only gg and the extra actors.
 - `Emitter.PublishMessage` needs the owner and the payer. The owner of each NTT transceiver is gg. The registry admin is the payer.
 - `SetPeer` needs the admin and the payer. The admin of each quorum-held manager is gg.
-- `TransferPreapproval_Receive` in `token-cip0056` needs only the instrument admin, which is gg.
+- `TransferPreapproval_Receive` in `wormhole-ntt-token` needs only the instrument admin, which is gg.
 - `validateSettledHolding` accepts a holding that the instrument admin signs alone (`Cip56.daml`). Thus the registry admin can make holdings with `owner = gg` without gg.
 - `ConsolidateCustody` is permissionless. Thus the registry admin can start the merge at any time.
 - The registry reads the contract ids of its targets from `extraArgs`, which the caller of `ConsolidateCustody` supplies.
@@ -196,7 +196,7 @@ cover digest".
 This guarantee holds only in one core version. A breaking core version
 cannot fetch a `GuardianGovernanceReplayNode` or an `Emitter` of an earlier
 core version. It also forces a
-breaking `ntt` version, so each `NttManager` and `LockedLedger` must move. A
+breaking `wormhole-ntt-manager` version, so each `NttManager` and `LockedLedger` must move. A
 re-genesis carries none of these contracts. If a migration starts from empty
 contracts, these attacks become possible:
 
@@ -219,10 +219,10 @@ each `gg` host vets the old core version again, or if the new core version can
 use it, `gg` can archive it. Then it and a new `TransferFees` VAA authorize
 two transfers for one decision.
 
-The README lists the records that the `wormhole-genesis` version for a
+The README lists the records that the `wormhole-core-genesis` version for a
 breaking core version must carry. It also states the guardian rule: do not
 vet a breaking core version on a `gg` host, and do not sign a re-genesis to
-it, before that `wormhole-genesis` version exists.
+it, before that `wormhole-core-genesis` version exists.
 
 The claimed-roots tree binds only the claim choices. A second trie is
 possible in these cases:
@@ -235,7 +235,7 @@ possible in these cases:
   time in each tree
   (`testTwoFirstGenesesInOneTransactionMakeTwoClaimedRootsTrees`). The
   guardians must sign one first genesis for each `gg`.
-- Code outside `ntt` that runs with `gg` authority creates a
+- Code outside `wormhole-ntt-manager` that runs with `gg` authority creates a
   `GuardianGovernanceReplayNode` in the namespace of a live deployment. One
   inbound VAA can then mint or release two times. Such code can also create a
   second claimed-roots node. The guardians vet no package whose
@@ -243,9 +243,9 @@ possible in these cases:
   `ClaimGuardianGovernanceReplayRoot` or
   `VerifyAndConsumeGuardianGovernanceVAA`. The CI script
   `ci/check_dars_never_exercise_consume_digest.sh` checks these rules for the
-  `ntt` and `wormhole-genesis` DARs. It allows each by its main package id and
+  `wormhole-ntt-manager` and `wormhole-core-genesis` DARs. It allows each by its main package id and
   DALF bytes. The canonical `CoinFactory` package does not depend on
-  `wormhole-core`. Each `gg` host vets each new `token-cip0056` version.
+  `wormhole-core-bridge`. Each `gg` host vets each new `wormhole-ntt-token` version.
 
 ## F2: a third-party relayer cannot deliver a release
 

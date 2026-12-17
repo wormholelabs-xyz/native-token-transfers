@@ -125,7 +125,7 @@ less. The `register` limit holds the longest valid query: each parameter value
 at its maximum length, with each byte percent-encoded. The parameter
 names count without encoding.
 
-On the Ledger API, the `ntt` and core packages encode each byte value as a
+On the Ledger API, the `wormhole-ntt-manager` and core packages encode each byte value as a
 variant: `{"tag": "<type>", "value": "<lowercase hex>"}`. The service reads
 these variants: the `NttManagerAddress` of `NttManager`, the
 `NttManagerAddress` of `LockedLedger`, and the `DigestNibblePrefix` of
@@ -247,7 +247,7 @@ The core disclosure service is not trusted. The service checks each answer:
   `templateId`, `contractId`, `createdEventBlob`, `synchronizerId` and
   `activeAtOffset`.
 - The package ID of `templateId` is the main package ID of the vendored
-  `wormhole-core` DAR in `canton/dars`. The template is the template of the
+  `wormhole-core-bridge` DAR in `canton/dars`. The template is the template of the
   route.
 - `contractId` starts with `00` or `01` and is lowercase hex.
   `createdEventBlob` is base64 and is not empty. `activeAtOffset` is a
@@ -343,14 +343,14 @@ These fields are for display. Do not use them for a safety check.
 
 Do these checks before you submit a command with a disclosure set:
 
-1. Pin the `ntt` package id that you vetted.
+1. Pin the `wormhole-ntt-manager` package id that you vetted.
 2. Reject each `templateId` that has a different package id.
 3. Get the `NttManager` contract id from a second source.
 4. Compare that contract id with the `NttManager` entry of the set.
 5. Attach each `disclosures` entry to the command as a `DisclosedContract`.
 6. Use the `contractId` of each role as the choice argument.
 
-The `ntt` package id changes with each core release. Read the id from the
+The `wormhole-ntt-manager` package id changes with each core release. Read the id from the
 release table in [`canton/dars/README.md`](../dars/README.md). Do not copy an
 id from this file.
 
@@ -743,7 +743,7 @@ Canton wallets use this API to show, send and receive the tokens that NTT
 mints on Canton. In this section, the Daml files are in
 `tokens/cip0056/daml/Token/CIP0056/` of the CantonExamples repository. The
 line numbers are for tag `token-cip0056-v0.3.0`. The sources in the vendored
-`canton/dars/token-cip0056-0.3.0.dar` are the same as the sources at that
+`canton/dars/wormhole-ntt-token-0.3.0.dar` are the same as the sources at that
 tag.
 
 ### Endpoints
@@ -1019,7 +1019,7 @@ transfer into an offer:
 
 WARNING: The interface choice runs the code of the factory contract. A node
 can return a different contract as the factory. The wallet must make sure
-that `templateId` of the factory is the `CoinFactory` of `token-cip0056`. The
+that `templateId` of the factory is the `CoinFactory` of `wormhole-ntt-token`. The
 participant of the wallet runs only the packages that it vetted.
 
 ### Specification files

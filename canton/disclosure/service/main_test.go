@@ -51,7 +51,7 @@ func TestParseFlags_MaxContractsPerTemplate(t *testing.T) {
 }
 
 func TestActiveContracts_MultiPartyFilter(t *testing.T) {
-	const template = "#ntt:Wormhole.Ntt.Manager:NttManager"
+	const template = "#wormhole-ntt-manager:Wormhole.Ntt.Manager:NttManager"
 	var gotBody []byte
 	upstream, _ := newFakeJSONAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		gotBody, _ = io.ReadAll(r.Body)
@@ -79,7 +79,7 @@ func TestActiveContracts_MultiPartyFilter(t *testing.T) {
 // TestActiveContracts_DedupsSharedContracts pins the union-view invariant: a contract visible
 // to more than one disclosing party is served once.
 func TestActiveContracts_DedupsSharedContracts(t *testing.T) {
-	const template = "#ntt:Wormhole.Ntt.Manager:NttManager"
+	const template = "#wormhole-ntt-manager:Wormhole.Ntt.Manager:NttManager"
 	shared := acsContractJSON("pkg:Wormhole.Ntt.Manager:NttManager", "00shared", "AAA=", "sync")
 	only := acsContractJSON("pkg:Wormhole.Ntt.Manager:NttManager", "00only", "BBB=", "sync")
 	upstream, _ := newFakeJSONAPI(t, func(w http.ResponseWriter, r *http.Request) {
@@ -121,20 +121,20 @@ func TestParseFlags_MissingRequired(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestCheckUpstreamTemplate(t *testing.T) {
-	const requested = "#ntt:Wormhole.Ntt.Manager:NttManager"
+	const requested = "#wormhole-ntt-manager:Wormhole.Ntt.Manager:NttManager"
 	cases := []struct {
 		name               string
 		returnedPackage    string
 		returnedTemplateID string
 		wantErr            bool
 	}{
-		{"right name and tail, package-id qualified", "ntt", "0123abcd:Wormhole.Ntt.Manager:NttManager", false},
-		{"right name and tail, name qualified", "ntt", "#ntt:Wormhole.Ntt.Manager:NttManager", false},
+		{"right name and tail, package-id qualified", "wormhole-ntt-manager", "0123abcd:Wormhole.Ntt.Manager:NttManager", false},
+		{"right name and tail, name qualified", "wormhole-ntt-manager", "#wormhole-ntt-manager:Wormhole.Ntt.Manager:NttManager", false},
 		{"right tail, packageName ntt-evil", "ntt-evil", "0123abcd:Wormhole.Ntt.Manager:NttManager", true},
 		{"packageName missing", "", "0123abcd:Wormhole.Ntt.Manager:NttManager", true},
-		{"right name, wrong entity", "ntt", "0123abcd:Wormhole.Ntt.Manager:Peer", true},
-		{"right name, wrong module", "ntt", "0123abcd:Wormhole.Ntt.Ledger:NttManager", true},
-		{"template id with no package qualifier", "ntt", "Wormhole.Ntt.Manager:NttManager", true},
+		{"right name, wrong entity", "wormhole-ntt-manager", "0123abcd:Wormhole.Ntt.Manager:Peer", true},
+		{"right name, wrong module", "wormhole-ntt-manager", "0123abcd:Wormhole.Ntt.Ledger:NttManager", true},
+		{"template id with no package qualifier", "wormhole-ntt-manager", "Wormhole.Ntt.Manager:NttManager", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -150,7 +150,7 @@ func TestCheckUpstreamTemplate(t *testing.T) {
 
 func TestFlowRejectsWrongPackageName(t *testing.T) {
 	b := newBaseFixtures(tokenConfigLockUnlock)
-	wrongPackageManager := strings.Replace(b.managerJSON(), `"packageName":"ntt"`, `"packageName":"ntt-evil"`, 1)
+	wrongPackageManager := strings.Replace(b.managerJSON(), `"packageName":"wormhole-ntt-manager"`, `"packageName":"ntt-evil"`, 1)
 	require.NotEqual(t, b.managerJSON(), wrongPackageManager)
 	srv := newFlowTestServer(t, flowFixtures{tailNttManager: jsonArray(wrongPackageManager)})
 	logged := captureServerLog(srv)
@@ -359,7 +359,7 @@ func TestBearerTokenFromFileForwardedUpstream(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "secret-token-value", token) // trimmed
 
-	const template = "#ntt:Wormhole.Ntt.Manager:NttManager"
+	const template = "#wormhole-ntt-manager:Wormhole.Ntt.Manager:NttManager"
 	upstream, capture := newFakeJSONAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -379,7 +379,7 @@ func TestBearerTokenRereadOnEveryRequest(t *testing.T) {
 	tokenPath := filepath.Join(dir, "token")
 	require.NoError(t, os.WriteFile(tokenPath, []byte("first-token\n"), 0o600))
 
-	const template = "#ntt:Wormhole.Ntt.Manager:NttManager"
+	const template = "#wormhole-ntt-manager:Wormhole.Ntt.Manager:NttManager"
 	upstream, capture := newFakeJSONAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)

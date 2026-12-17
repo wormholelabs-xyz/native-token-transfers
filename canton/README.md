@@ -4,7 +4,7 @@ This directory is the Canton/Daml implementation of Wormhole
 [NTT](https://github.com/wormhole-foundation/native-token-transfers), the same
 protocol implemented for EVM, Solana, and Sui elsewhere in this repository.
 
-It builds on the Wormhole core bridge. The core is the `wormhole-core` Daml
+It builds on the Wormhole core bridge. The core is the `wormhole-core-bridge` Daml
 package. It holds `Emitter`, VAA parsing, VAA checks, guardian sets, replay
 protection. It lives in
 [`wormholelabs-xyz/wormhole`](https://github.com/wormholelabs-xyz/wormhole)
@@ -27,12 +27,12 @@ the trust model.
 
 | Directory (Daml package)                 | Contents                                                                                                                                                                                                                                                                                                                                                                                     |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ntt` (`ntt`)                            | The protocol. Modules: `Manager` (the `NttManager`), `Governance` (the `NttGovernance` bootstrap root, the manager registry), `Ledger` (per-deployment `LockedLedger` custody accounting), `Deposit` (the recipient's `DepositPreapproval`), `Payload` (wire codec), `Amount` (`TrimmedAmount`, conversions), `Cip56` (token-standard helpers). Templates only. A participant can upload it. |
-| `genesis` (`wormhole-genesis`)           | `Wormhole.Genesis`: the `WormholeGenesisOffer` template and its `AcceptGenesis` choice. One accept creates the core and NTT roots. Templates only; uploadable to a participant.                                                                                                                                                                                                              |
-| `genesis-test` (`wormhole-genesis-test`) | The Daml Script tests of `wormhole-genesis` (`Test.TestAcceptGenesis`).                                                                                                                                                                                                                                                                                                                      |
+| `wormhole-ntt-manager` (`wormhole-ntt-manager`)                            | The protocol. Modules: `Manager` (the `NttManager`), `Governance` (the `NttGovernance` bootstrap root, the manager registry), `Ledger` (per-deployment `LockedLedger` custody accounting), `Deposit` (the recipient's `DepositPreapproval`), `Payload` (wire codec), `Amount` (`TrimmedAmount`, conversions), `Cip56` (token-standard helpers). Templates only. A participant can upload it. |
+| `genesis` (`wormhole-core-genesis`)           | `Wormhole.Genesis`: the `WormholeGenesisOffer` template and its `AcceptGenesis` choice. One accept creates the core and NTT roots. Templates only; uploadable to a participant.                                                                                                                                                                                                              |
+| `genesis-test` (`wormhole-core-genesis-test`) | The Daml Script tests of `wormhole-core-genesis` (`Test.TestAcceptGenesis`).                                                                                                                                                                                                                                                                                                                      |
 | `disclosure/service`                     | The production disclosure service: a Go binary that serves each flow's disclosure set over HTTP; see [`disclosure/README.md`](disclosure/README.md).                                                                                                                                                                                                                                         |
 | `test` (`ntt-test`)                      | The Daml Script test suite (`Test.TestNtt`). It has a copied subset of core test helpers (`Test.TestCore`, `Test.TestReplay`, `Test.MockToken`). NTT runs end to end under `dpm test`.                                                                                                                                                                                                       |
-| `dars/`                                  | Vendored DAR binaries: the pinned `wormhole-core` DAR, the `token-cip0056` DAR and the CIP-0056 interface DARs. Provenance and sha256 in [`dars/README.md`](dars/README.md).                                                                                                                                                                                                                 |
+| `dars/`                                  | Vendored DAR binaries: the pinned `wormhole-core-bridge` DAR, the `wormhole-ntt-token` DAR and the CIP-0056 interface DARs. Provenance and sha256 in [`dars/README.md`](dars/README.md).                                                                                                                                                                                                                 |
 
 The manager drives the CIP-0056 token-standard interfaces (`Holding`,
 `TransferFactory`, `BurnMintFactory`) directly. Any conforming token works
@@ -65,8 +65,8 @@ binds each artifact to its source commit.
 
 | Artifact                                                              | Source                                                                                                                                                                                                                                                                                                  | CI check                                                                                                                                                                                 |
 | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `canton/dars/wormhole-core-0.15.0.dar`                                | `wormholelabs-xyz/wormhole`, branch `integration/canton` (commit `f76ddae94c2046af63a5d91092f01bb2ca657539`, PR #163), `canton/core`                                                                                                                                                                    | `.github/workflows/canton.yml`, step `wormhole-core DAR provenance`: builds the source and compares the main package id with the vendored DAR.                                           |
-| `canton/dars/token-cip0056-0.3.0.dar`                                 | `wormholelabs-xyz/CantonExamples`, tag `token-cip0056-v0.3.0` (commit `4a3a8440b968b617faef4a5cb14c356caaf8f935`), `tokens/cip0056`                                                                                                                                                                     | `.github/workflows/canton.yml`, step `token-cip0056 DAR provenance`: builds the source and compares the main package id with the vendored DAR.                                           |
+| `canton/dars/wormhole-core-bridge-0.15.0.dar`                                | `wormholelabs-xyz/wormhole`, branch `integration/canton` (commit `f76ddae94c2046af63a5d91092f01bb2ca657539`, PR #163), `canton/core`                                                                                                                                                                    | `.github/workflows/canton.yml`, step `wormhole-core-bridge DAR provenance`: builds the source and compares the main package id with the vendored DAR.                                           |
+| `canton/dars/wormhole-ntt-token-0.3.0.dar`                                 | `wormholelabs-xyz/CantonExamples`, tag `token-cip0056-v0.3.0` (commit `4a3a8440b968b617faef4a5cb14c356caaf8f935`), `tokens/cip0056`                                                                                                                                                                     | `.github/workflows/canton.yml`, step `wormhole-ntt-token DAR provenance`: builds the source and compares the main package id with the vendored DAR.                                           |
 | `vendor/*.tgz`, `vendor/sdk-base-6.1.6-canton.patch` (the Canton SDK) | `sdk-canton` and `sdk-canton-core`: `wormhole-foundation/wormhole-sdk-ts`, branch `canton/sdk` (commit `dbc2d34c5367ac01da8812ede4d9620f6f1af62a`). The `sdk-base` patch: `wormholelabs-xyz/wormhole-sdk-ts`, branch `upstream-main` (commit `0179789f2c772b16d2eb6df03fc62ba3fa525c1d`), review PR #13 | `.github/workflows/vendor-provenance.yml` builds `sdk-canton` and `sdk-canton-core` from that commit, and `sdk-base` from tag `6.1.6` plus the patch. It compares each tar content hash. |
 
 ## Build & test
@@ -79,7 +79,7 @@ interface DARs. Do not rebuild the core here.
 # from this directory
 dpm build --all                # builds ntt, test, genesis and genesis-test
 cd test && dpm test            # runs the NTT Daml Script suite
-cd ../genesis-test && dpm test # runs the wormhole-genesis suite
+cd ../genesis-test && dpm test # runs the wormhole-core-genesis suite
 ```
 
 [`testing/go/`](testing/go/) holds Go tests that pin the NTT governance VAA
@@ -90,13 +90,13 @@ The CI script `ci/check_dars_never_exercise_consume_digest.sh` checks every
 package in each built DAR: the main package and each dependency package. It
 enforces these rules:
 
-- No `ntt` or `wormhole-genesis` choice exercises `ConsumeDigest`.
-- Only the built `wormhole-genesis` package (by package id and DALF bytes) can
+- No `wormhole-ntt-manager` or `wormhole-core-genesis` choice exercises `ConsumeDigest`.
+- Only the built `wormhole-core-genesis` package (by package id and DALF bytes) can
   create a `GuardianGovernanceReplayNode`.
-- Only the built `ntt` package (by package id and DALF bytes) can exercise
+- Only the built `wormhole-ntt-manager` package (by package id and DALF bytes) can exercise
   `VerifyAndConsumeGuardianGovernanceVAA` or `ClaimGuardianGovernanceReplayRoot`.
 - The core package in each DAR has the package id and the DALF bytes of the
-  vendored `wormhole-core` DAR (`--core-dar`). Another `wormhole-core-*`
+  vendored `wormhole-core-bridge` DAR (`--core-dar`). Another `wormhole-core-*`
   package fails the check.
 
 ## Versions and upgrades
@@ -115,7 +115,7 @@ The build fails when the new package is not upgrade-compatible with it.
 An upgrade cannot add a signatory to an existing contract. An upgrade cannot
 remove a signatory. An upgrade cannot remove a template field. Canton checks
 upgrade compatibility by package name when it receives a DAR. Thus a
-participant that has an earlier `ntt` package rejects a DAR that is not
+participant that has an earlier `wormhole-ntt-manager` package rejects a DAR that is not
 upgrade-compatible.
 
 One version number identifies one build. Do not use a version number again
@@ -125,18 +125,18 @@ the upgrades of a package in order.
 ### Version 0.14.0 is not upgrade-compatible
 
 Version 0.14.0 builds against core 0.15.0 (`1c9e2ffa...`) and
-`token-cip0056` 0.3.0 (`10b16121...`), with SDK 3.7.3. It has the package id
-`f9b0beef9e5ecf9c3e637eac1d6788c9fa201a0c94a22d1f3d9da38533d56a93`.
-`wormhole-genesis` 0.10.0 builds against `ntt` 0.14.0, core 0.15.0 and
-`token-cip0056` 0.3.0. It has the package id
-`e31f617b616b7c9107e17ca4213966f10d1c0abec2c3f5a5282d703137ce049f`.
+`wormhole-ntt-token` 0.3.0 (`10b16121...`), with SDK 3.7.3. It has the package id
+`1c6b01d674cccb7e3eb7e6a7cced929d3dd15eceec48d66bf9aca5a3e59927e5`.
+`wormhole-core-genesis` 0.10.0 builds against `wormhole-ntt-manager` 0.14.0, core 0.15.0 and
+`wormhole-ntt-token` 0.3.0. It has the package id
+`892553a80a3cc7b79d1707a2c3836a1d0c6f1f93534d653ad637fb2838b553ab`.
 
 The NTT Daml source is the same as in the earlier version. Only the
-`token-cip0056` dependency changes. A new dependency gives a new package id,
+`wormhole-ntt-token` dependency changes. A new dependency gives a new package id,
 thus a new version.
 
 `ntt/daml.yaml` has no `upgrades:` field. Use participants that have no
-earlier `ntt` package.
+earlier `wormhole-ntt-manager` package.
 
 Version 0.14.0 has these properties:
 
@@ -214,27 +214,27 @@ transaction must archive the earlier root and create the new root. If the
 earlier root stays active, both roots accept one registration VAA. Both
 roots compute one namespace. The core rejects the second claim of that pair
 in the one claimed-roots tree of the `gg`, with "digest already consumed".
-For roots of `ntt` 0.14.0 and core 0.15.0, a re-genesis (`ReGenesisReplacing`,
+For roots of `wormhole-ntt-manager` 0.14.0 and core 0.15.0, a re-genesis (`ReGenesisReplacing`,
 see "Genesis") is this transaction. It replaces the core roots and the NTT
 root together. `EarlierGenesisRoots` names the templates of these package
-versions. Thus a breaking `ntt` or core version also needs a new
-`wormhole-genesis` version that depends on both package versions.
+versions. Thus a breaking `wormhole-ntt-manager` or core version also needs a new
+`wormhole-core-genesis` version that depends on both package versions.
 
 A breaking core version needs a migration, not only a re-genesis. The
 `NttManager` choices take contract ids of core 0.15.0 templates. Thus a
-breaking core version also forces a breaking `ntt` version.
+breaking core version also forces a breaking `wormhole-ntt-manager` version.
 
-A breaking version of `wormhole-core`, `ntt` or `wormhole-genesis` for a
+A breaking version of `wormhole-core-bridge`, `wormhole-ntt-manager` or `wormhole-core-genesis` for a
 re-genesis uses a new package name. The re-genesis needs the old and the new
 versions vetted on each `gg` host at the same time. Canton rejects some
 breaking changes under the same package name, but not all. A change of
 signatories under the same name gives only a `damlc` warning. Do not vet a
 breaking version with a force flag.
-The Canton watcher accepts only the package name `wormhole-core`. Thus a new
+The Canton watcher accepts only the package name `wormhole-core-bridge`. Thus a new
 core package name also needs a `guardiand` release.
 
 A re-genesis archives the earlier `CoreState`. Then the managers of the
-earlier `ntt` version cannot check a VAA or publish a message. Thus each
+earlier `wormhole-ntt-manager` version cannot check a VAA or publish a message. Thus each
 deployment must move to the new versions. A re-genesis does not carry this
 state:
 
@@ -272,7 +272,7 @@ possible:
 - Another namespace, manager address or transceiver emitter id breaks the
   link to the carried trie and to the peers.
 
-Thus the `wormhole-genesis` version for a breaking core version must carry
+Thus the `wormhole-core-genesis` version for a breaking core version must carry
 these records into the new contracts:
 
 - the consumed digests of each trie;
@@ -295,7 +295,7 @@ The body of `AcceptGenesis` has the authority of its controllers `gg`,
 signatory of the `WormholeGenesisOffer`.
 Each `NttManager` also has its `admin` as a signatory. Thus the move of a
 manager whose admin is not `gg` also needs the signature of that admin. Other
-integrators move their own tries and emitters. Until that `wormhole-genesis`
+integrators move their own tries and emitters. Until that `wormhole-core-genesis`
 version exists, do not vet a breaking core version on a `gg` host. Do not
 sign a re-genesis to it.
 
@@ -365,10 +365,10 @@ them consumes its VAA in the `gg` replay trie of the deployment
 
 The operator does the deployment work. The guardians sign one transaction.
 
-1. Upload the `wormhole-core`, `token-cip0056`, `ntt` and `wormhole-genesis`
+1. Upload the `wormhole-core-bridge`, `wormhole-ntt-token`, `wormhole-ntt-manager` and `wormhole-core-genesis`
    DARs to the participant of the operator.
 2. On each participant that hosts `gg`, `feeCustody` or `nttCustody`, vet
-   the same DARs. The vetting of `wormhole-genesis` on these hosts is the
+   the same DARs. The vetting of `wormhole-core-genesis` on these hosts is the
    security decision: its code runs once with the authority of the three
    parties.
 3. Write the `GenesisParameters`. Set `genesisKind` to `FirstGenesis`. Each
@@ -430,7 +430,7 @@ of the `gg` exists.
 
 The same transaction archives the offer. No created contract has the operator
 as a stakeholder. After genesis, each host of `gg`, `feeCustody` and
-`nttCustody` can unvet `wormhole-genesis`.
+`nttCustody` can unvet `wormhole-core-genesis`.
 
 For a re-genesis of a `gg`, set `genesisKind` to `ReGenesisReplacing` with the
 contract ids of the earlier `CoreState`, `EmitterRegistry`,
@@ -632,7 +632,7 @@ The same registry cannot do these things:
 - Change a manager: `SetPeer`, `SetFactory`, `SetPaused`, and `TransferAdmin`
   need the admin, which is `gg`. The ByVaa choices need a guardian-signed VAA.
 - Change a `LockedLedger` outside a manager choice. Its choices need `gg`,
-  and the `token-cip0056` package does not reference `LockedLedger`.
+  and the `wormhole-ntt-token` package does not reference `LockedLedger`.
 - Make `nttCustody` the admin of a deployment.
 
 `TestRedTeam:testRedTeamQuorumCustodyRegistryCannotUseGovernanceAuthority`
@@ -1078,9 +1078,9 @@ lock/unlock.
 The canonical-factory pin uses the package name, not the package ID. Canton
 resolves a template by package name across upgrades. Thus
 `requireCanonicalFactory` accepts a `CoinFactory` of each vetted
-`token-cip0056` version. An interface choice runs the code of the vetted
+`wormhole-ntt-token` version. An interface choice runs the code of the vetted
 version that the submitter prefers. Thus, on each participant that hosts `gg`,
-the vetting of a new `token-cip0056` version is a decision about the `gg` mint
+the vetting of a new `wormhole-ntt-token` version is a decision about the `gg` mint
 authority. Vet a new version only after a review of its `CoinFactory` and
 `Coin` code.
 

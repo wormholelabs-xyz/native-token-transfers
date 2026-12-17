@@ -12,10 +12,10 @@ import (
 
 // registryTemplateByTail is the package-qualified name of each template the registry API reads.
 var registryTemplateByTail = map[string]string{
-	tailNttManager:          "#ntt:Wormhole.Ntt.Manager:NttManager",
-	tailCoinFactory:         "#token-cip0056:Token.CIP0056.CoinFactory:CoinFactory",
-	tailCoin:                "#token-cip0056:Token.CIP0056.Coin:Coin",
-	tailTransferPreapproval: "#token-cip0056:Token.CIP0056.CoinTransfer:TransferPreapproval",
+	tailNttManager:          "#wormhole-ntt-manager:Wormhole.Ntt.Manager:NttManager",
+	tailCoinFactory:         "#wormhole-ntt-token:Token.CIP0056.CoinFactory:CoinFactory",
+	tailCoin:                "#wormhole-ntt-token:Token.CIP0056.Coin:Coin",
+	tailTransferPreapproval: "#wormhole-ntt-token:Token.CIP0056.CoinTransfer:TransferPreapproval",
 }
 
 // registryReaderParties is the only reader party of every registry read: the registry admin.

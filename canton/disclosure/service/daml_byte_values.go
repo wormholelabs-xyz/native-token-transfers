@@ -6,7 +6,7 @@ import (
 )
 
 // damlByteValue is the Ledger API JSON of a Daml constrained byte value: a
-// variant {"tag": "<type name>", "value": "<lowercase hex>"} (wormhole-core
+// variant {"tag": "<type name>", "value": "<lowercase hex>"} (wormhole-core-bridge
 // Wormhole.Core.Bytes, ntt Wormhole.Ntt.Bytes).
 type damlByteValue struct {
 	Tag   *string `json:"tag"`
@@ -61,7 +61,7 @@ func (address *nttManagerAddressValue) UnmarshalJSON(rawDamlJSON []byte) error {
 
 func (address nttManagerAddressValue) String() string { return address.nttManagerAddressHexText }
 
-// emitterAddressValue is an EmitterAddress (wormhole-core Wormhole.Core.Bytes): 64 lowercase hex
+// emitterAddressValue is an EmitterAddress (wormhole-core-bridge Wormhole.Core.Bytes): 64 lowercase hex
 // characters.
 type emitterAddressValue struct{ emitterAddressHexText string }
 

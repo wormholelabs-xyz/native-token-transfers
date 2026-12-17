@@ -186,7 +186,7 @@ func TestFlowResponsePayloadBound(t *testing.T) {
 // for the read by contract id.
 func TestActiveContractsRequestIsVerbose(t *testing.T) {
 	for _, includeCreatedEventBlob := range []bool{true, false} {
-		body, err := marshalActiveContractsRequest(testQuery("#ntt:Wormhole.Ntt.Manager:NttManager", 42), includeCreatedEventBlob)
+		body, err := marshalActiveContractsRequest(testQuery("#wormhole-ntt-manager:Wormhole.Ntt.Manager:NttManager", 42), includeCreatedEventBlob)
 		require.NoError(t, err)
 		var request activeContractsRequest
 		require.NoError(t, json.Unmarshal(body, &request))

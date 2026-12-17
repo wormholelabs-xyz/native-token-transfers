@@ -49,7 +49,7 @@ func TestActiveContractsFieldMatches(t *testing.T) {
 func TestActiveContractsQueryCacheKey(t *testing.T) {
 	base := activeContractsQuery{
 		readerParties:  []partyID{"gg::1"},
-		template:       "#ntt:Wormhole.Ntt.Manager:NttManager",
+		template:       "#wormhole-ntt-manager:Wormhole.Ntt.Manager:NttManager",
 		activeAtOffset: 42,
 		fieldMatches:   []createArgumentFieldMatch{{fieldPath: []string{"owner"}, wantValues: []string{"a"}}},
 		maxMatches:     maxMatchingContractsPerQuery,
@@ -59,7 +59,7 @@ func TestActiveContractsQueryCacheKey(t *testing.T) {
 		mutate func(*activeContractsQuery)
 	}{
 		{"other party", func(query *activeContractsQuery) { query.readerParties = []partyID{"nttCustody::1"} }},
-		{"other template", func(query *activeContractsQuery) { query.template = "#ntt:Wormhole.Ntt.Ledger:LockedLedger" }},
+		{"other template", func(query *activeContractsQuery) { query.template = "#wormhole-ntt-manager:Wormhole.Ntt.Ledger:LockedLedger" }},
 		{"other offset", func(query *activeContractsQuery) { query.activeAtOffset = 43 }},
 		{"other wanted value", func(query *activeContractsQuery) {
 			query.fieldMatches = []createArgumentFieldMatch{{fieldPath: []string{"owner"}, wantValues: []string{"b"}}}
@@ -97,7 +97,7 @@ func newStaticACSUpstream(t *testing.T, body string) *httpACSClient {
 func managerQuery() activeContractsQuery {
 	return activeContractsQuery{
 		readerParties:  []partyID{"gg::1"},
-		template:       "#ntt:Wormhole.Ntt.Manager:NttManager",
+		template:       "#wormhole-ntt-manager:Wormhole.Ntt.Manager:NttManager",
 		activeAtOffset: 42,
 		maxMatches:     maxMatchingContractsPerQuery,
 	}

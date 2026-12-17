@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fails when a package of a DAR reaches a wormhole-core replay-trie operation
+# Fails when a package of a DAR reaches a wormhole-core-bridge replay-trie operation
 # that it must not reach, directly or through a core definition that reaches
 # it. The scan covers the main package and every dependency package in the DAR.
 #
@@ -13,16 +13,16 @@
 # Rules (operation: packages allowed to reach it):
 #   consume: exercise of ReplayNode ConsumeDigest or GuardianGovernanceReplayNode
 #     ConsumeGuardianGovernanceDigest: none.
-#   create: create of GuardianGovernanceReplayNode: the allowed wormhole-genesis
+#   create: create of GuardianGovernanceReplayNode: the allowed wormhole-core-genesis
 #     package (genesis trie roots).
 #   ntt-trie: exercise of CoreState VerifyAndConsumeGuardianGovernanceVAA or
 #     ReplayRootRegistry ClaimGuardianGovernanceReplayRoot: the allowed ntt package.
 #
-# The core, allowed ntt and allowed wormhole-genesis packages are the main
+# The core, allowed ntt and allowed wormhole-core-genesis packages are the main
 # packages of the --core-dar, --allowed-ntt-dar and --allowed-genesis-dar DARs.
 # A scanned package is one of them only when its package id and its DALF bytes
 # are equal to that main package. The package name alone allows nothing; a
-# package named wormhole-core-* that is not the core package fails the DAR.
+# package named wormhole-core-bridge-* that is not the core package fails the DAR.
 #
 # For each rule the script computes, from the core package in each DAR, every
 # top-level core definition that reaches the operation, transitively. A
@@ -36,7 +36,7 @@
 set -euo pipefail
 
 readonly core_definition_reference=':Wormhole\.Core\.[A-Za-z]+:'
-readonly core_name_metadata='^metadata wormhole-core-'
+readonly core_name_metadata='^metadata wormhole-core-bridge-'
 readonly package_id_line='^package [0-9a-f]{64}$'
 readonly max_dalfs_per_dar=512
 readonly max_reachability_rounds=4096
@@ -191,12 +191,12 @@ pinned_main_package_id() {
   echo "$main_package_id"
 }
 
-pinned_core_package_id="$(pinned_main_package_id core "$core_dar" wormhole-core)"
-pinned_ntt_package_id="$(pinned_main_package_id ntt "$allowed_ntt_dar" ntt)"
-pinned_genesis_package_id="$(pinned_main_package_id genesis "$allowed_genesis_dar" wormhole-genesis)"
-[[ "$pinned_ntt_package_id" != "$pinned_genesis_package_id" ]] || input_error "the allowed ntt and wormhole-genesis DARs have the same main package $pinned_ntt_package_id"
+pinned_core_package_id="$(pinned_main_package_id core "$core_dar" wormhole-core-bridge)"
+pinned_ntt_package_id="$(pinned_main_package_id ntt "$allowed_ntt_dar" wormhole-ntt-manager)"
+pinned_genesis_package_id="$(pinned_main_package_id genesis "$allowed_genesis_dar" wormhole-core-genesis)"
+[[ "$pinned_ntt_package_id" != "$pinned_genesis_package_id" ]] || input_error "the allowed ntt and wormhole-core-genesis DARs have the same main package $pinned_ntt_package_id"
 [[ "$pinned_core_package_id" != "$pinned_ntt_package_id" ]] || input_error "the core and allowed ntt DARs have the same main package $pinned_core_package_id"
-[[ "$pinned_core_package_id" != "$pinned_genesis_package_id" ]] || input_error "the core and allowed wormhole-genesis DARs have the same main package $pinned_core_package_id"
+[[ "$pinned_core_package_id" != "$pinned_genesis_package_id" ]] || input_error "the core and allowed wormhole-core-genesis DARs have the same main package $pinned_core_package_id"
 
 # Prints core, ntt or genesis when the inspected DALF is that pinned main package, else nothing.
 # Exits 2 when a DALF has a pinned package id but other bytes.
@@ -251,7 +251,7 @@ for dar in "${dars[@]}"; do
     input_error "$dar holds $dalf_count DALFs, its manifest lists $(wc -l <"$dar_work/manifest_dalfs" | tr -d ' '), or the paths differ"
 
   main_package_lf="$(dpm damlc inspect "$dar" 2>"$dar_work/stderr")" || input_error "damlc inspect fails on $dar: $(stderr_tail "$dar_work/stderr")"
-  grep -qE "$core_definition_reference" <<<"$main_package_lf" || input_error "the main package of $dar references no wormhole-core definition"
+  grep -qE "$core_definition_reference" <<<"$main_package_lf" || input_error "the main package of $dar references no wormhole-core-bridge definition"
 
   unzip -q "$dar" '*.dalf' -d "$dar_work/dalfs" 2>"$dar_work/stderr" || input_error "unzip cannot extract the DALFs of $dar: $(stderr_tail "$dar_work/stderr")"
   dalfs=()
@@ -272,7 +272,7 @@ for dar in "${dars[@]}"; do
     if [[ "$dalf_role" == core ]]; then
       core_lf_files+=("$lf_file")
     elif grep -q "$core_name_metadata" "$lf_file"; then
-      input_error "package $(basename "$dalf") of $dar is named wormhole-core-* but is not the core package $pinned_core_package_id"
+      input_error "package $(basename "$dalf") of $dar is named wormhole-core-bridge-* but is not the core package $pinned_core_package_id"
     fi
   done
   ((${#core_lf_files[@]} == 1)) || input_error "$dar holds ${#core_lf_files[@]} copies of the core package $pinned_core_package_id, expected 1"
@@ -315,7 +315,7 @@ for dar in "${dars[@]}"; do
     done
   done
   if ((dar_status == 0)); then
-    echo "ok: no package of $dar ($dalf_count DALFs) breaks a rule ($(cat "$dar_work"/reaching_core_definitions.* | wc -l | tr -d ' ') core definitions checked; core $pinned_core_package_id, allowed ntt $pinned_ntt_package_id, wormhole-genesis $pinned_genesis_package_id)"
+    echo "ok: no package of $dar ($dalf_count DALFs) breaks a rule ($(cat "$dar_work"/reaching_core_definitions.* | wc -l | tr -d ' ') core definitions checked; core $pinned_core_package_id, allowed ntt $pinned_ntt_package_id, wormhole-core-genesis $pinned_genesis_package_id)"
   else
     status=1
   fi

@@ -112,7 +112,7 @@ func TestFetchPotHoldingByContractID(t *testing.T) {
 			fixtures[archivedFixtureKey(potContractID)] = ""
 		}, http.StatusOK, false, true},
 		{"pot is a Coin of another package", func(fixtures flowFixtures) {
-			fixtures[tailCoin] = jsonArray(strings.Replace(activePot, `"packageName":"token-cip0056"`, `"packageName":"token-evil"`, 1))
+			fixtures[tailCoin] = jsonArray(strings.Replace(activePot, `"packageName":"wormhole-ntt-token"`, `"packageName":"token-evil"`, 1))
 		}, http.StatusBadGateway, false, false},
 		{"pot contract id names a TransferPreapproval", func(fixtures flowFixtures) {
 			fixtures[tailTransferPreapproval] = jsonArray(

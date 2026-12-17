@@ -10,12 +10,12 @@ fixture_dir="$(mktemp -d)"
 trap 'rm -rf "$fixture_dir"' EXIT
 
 shopt -s nullglob
-core_dars=(dars/wormhole-core-*.dar)
-ntt_dars=(ntt/.daml/dist/ntt-*.dar)
-ntt_test_dars=(test/.daml/dist/ntt-test-*.dar)
-genesis_dars=(genesis/.daml/dist/wormhole-genesis-*.dar)
+core_dars=(dars/wormhole-core-bridge-*.dar)
+ntt_dars=(ntt/.daml/dist/wormhole-ntt-manager-*.dar)
+ntt_test_dars=(test/.daml/dist/wormhole-ntt-manager-test-*.dar)
+genesis_dars=(genesis/.daml/dist/wormhole-core-genesis-*.dar)
 shopt -u nullglob
-for dar_set in "${#core_dars[@]}:dars/wormhole-core" "${#ntt_dars[@]}:ntt" "${#ntt_test_dars[@]}:ntt-test" "${#genesis_dars[@]}:wormhole-genesis"; do
+for dar_set in "${#core_dars[@]}:dars/wormhole-core-bridge" "${#ntt_dars[@]}:ntt" "${#ntt_test_dars[@]}:ntt-test" "${#genesis_dars[@]}:wormhole-core-genesis"; do
   if [[ "${dar_set%%:*}" != 1 ]]; then
     echo "error: ${dar_set%%:*} DARs for ${dar_set#*:}, expected 1" >&2
     exit 1
@@ -46,8 +46,8 @@ build_dar_with_consume_digest_dependency() {
   local work="$fixture_dir/dependency-$update_manifest"
   mkdir -p "$work/ntt-test" "$work/zip-root/META-INF"
   local ntt_test_main_dalf ntt_package_dir
-  ntt_test_main_dalf="$(unzip -Z1 "$ntt_test_dar" | grep -E '^ntt-test-[^/]*/ntt-test-[^/]*\.dalf$')"
-  ntt_package_dir="$(unzip -Z1 "$ntt_dar" | grep -E '^ntt-[^/]*/ntt-[^/]*\.dalf$' | cut -d/ -f1)"
+  ntt_test_main_dalf="$(unzip -Z1 "$ntt_test_dar" | grep -E '^wormhole-ntt-manager-test-[^/]*/wormhole-ntt-manager-test-[^/]*\.dalf$')"
+  ntt_package_dir="$(unzip -Z1 "$ntt_dar" | grep -E '^wormhole-ntt-manager-[0-9][^/]*/wormhole-ntt-manager-[0-9][^/]*\.dalf$' | cut -d/ -f1)"
   local added_dalf
   added_dalf="$ntt_package_dir/$(basename "$ntt_test_main_dalf")"
   cp "$ntt_dar" "$fixture_dar"
@@ -118,7 +118,7 @@ expect_exit_with_arguments() {
   fi
 }
 
-# Runs the guard on the DARs with the vendored core and the built ntt and wormhole-genesis DARs as the pinned packages.
+# Runs the guard on the DARs with the vendored core and the built ntt and wormhole-core-genesis DARs as the pinned packages.
 expect_exit() {
   local case_name="$1" expected_exit="$2"
   shift 2
@@ -153,27 +153,27 @@ build_dar_with_consume_digest_dependency "$unlisted_dependency_dar" no
 build_fixture_dar consume-governance-digest-helper consume-governance-digest-helper "$governance_digest_helper_dar"
 build_fixture_dar consume-ntt-trie-digest-helper consume-ntt-trie-digest-helper "$ntt_trie_digest_helper_dar"
 build_fixture_dar create-guardian-governance-replay-node create-guardian-governance-replay-node "$create_node_dar"
-build_fixture_dar create-guardian-governance-replay-node ntt "$create_node_as_ntt_dar"
-build_fixture_dar create-guardian-governance-replay-node wormhole-genesis "$create_node_as_genesis_dar"
+build_fixture_dar create-guardian-governance-replay-node wormhole-ntt-manager "$create_node_as_ntt_dar"
+build_fixture_dar create-guardian-governance-replay-node wormhole-core-genesis "$create_node_as_genesis_dar"
 build_fixture_dar verify-and-consume-guardian-governance-vaa verify-and-consume-guardian-governance-vaa "$verify_and_consume_dar"
-build_fixture_dar verify-and-consume-guardian-governance-vaa ntt "$verify_and_consume_as_ntt_dar"
-build_fixture_dar verify-and-consume-guardian-governance-vaa wormhole-genesis "$verify_and_consume_as_genesis_dar"
+build_fixture_dar verify-and-consume-guardian-governance-vaa wormhole-ntt-manager "$verify_and_consume_as_ntt_dar"
+build_fixture_dar verify-and-consume-guardian-governance-vaa wormhole-core-genesis "$verify_and_consume_as_genesis_dar"
 build_fixture_dar claim-guardian-governance-replay-root claim-guardian-governance-replay-root "$claim_root_dar"
-build_fixture_dar claim-guardian-governance-replay-root ntt "$claim_root_as_ntt_dar"
-build_fixture_dar claim-guardian-governance-replay-root wormhole-genesis "$claim_root_as_genesis_dar"
+build_fixture_dar claim-guardian-governance-replay-root wormhole-ntt-manager "$claim_root_as_ntt_dar"
+build_fixture_dar claim-guardian-governance-replay-root wormhole-core-genesis "$claim_root_as_genesis_dar"
 build_fixture_dar consume-claimed-root-digest-helper consume-claimed-root-digest-helper "$claimed_root_digest_helper_dar"
-build_fixture_dar consume-claimed-root-digest-helper ntt "$claimed_root_digest_helper_as_ntt_dar"
+build_fixture_dar consume-claimed-root-digest-helper wormhole-ntt-manager "$claimed_root_digest_helper_as_ntt_dar"
 build_dar_with_altered_main_dalf "$ntt_dar" "$altered_ntt_dar"
 build_dar_with_altered_main_dalf "$genesis_dar" "$altered_genesis_dar"
 build_dar_with_altered_main_dalf "$core_dar" "$altered_core_dar"
-build_fixture_dar fake-core-replay-node wormhole-core-x "$fake_core_dar"
+build_fixture_dar fake-core-replay-node wormhole-core-bridge-x "$fake_core_dar"
 build_fixture_dar own-core-replay-module own-core-replay-module "$own_core_module_dar"
 : >"$empty_dar"
 head -c 65536 "$ntt_dar" >"$corrupt_dar"
 
 expect_exit "ntt" 0 "$ntt_dar"
-expect_exit "wormhole-genesis" 0 "$genesis_dar"
-expect_exit "ntt and wormhole-genesis" 0 "$ntt_dar" "$genesis_dar"
+expect_exit "wormhole-core-genesis" 0 "$genesis_dar"
+expect_exit "ntt and wormhole-core-genesis" 0 "$ntt_dar" "$genesis_dar"
 expect_exit "ntt-test exercises ConsumeDigest" 1 "$ntt_test_dar"
 expect_exit "ntt and ntt-test" 1 "$ntt_dar" "$ntt_test_dar"
 expect_exit "dependency package exercises ConsumeDigest" 1 "$dependency_dar"
@@ -182,22 +182,22 @@ expect_exit "main package calls the core helper consumeNttGuardianGovernanceTrie
 expect_exit "main package calls the core helper consumeClaimedRootDigest" 1 "$claimed_root_digest_helper_dar"
 expect_exit "main package creates a GuardianGovernanceReplayNode" 1 "$create_node_dar"
 expect_exit "package named ntt creates a GuardianGovernanceReplayNode" 1 "$create_node_as_ntt_dar"
-expect_exit "package named wormhole-genesis creates a GuardianGovernanceReplayNode" 1 "$create_node_as_genesis_dar"
+expect_exit "package named wormhole-core-genesis creates a GuardianGovernanceReplayNode" 1 "$create_node_as_genesis_dar"
 expect_exit "main package exercises VerifyAndConsumeGuardianGovernanceVAA" 1 "$verify_and_consume_dar"
 expect_exit "package named ntt exercises VerifyAndConsumeGuardianGovernanceVAA" 1 "$verify_and_consume_as_ntt_dar"
-expect_exit "package named wormhole-genesis exercises VerifyAndConsumeGuardianGovernanceVAA" 1 "$verify_and_consume_as_genesis_dar"
+expect_exit "package named wormhole-core-genesis exercises VerifyAndConsumeGuardianGovernanceVAA" 1 "$verify_and_consume_as_genesis_dar"
 expect_exit "main package exercises ClaimGuardianGovernanceReplayRoot" 1 "$claim_root_dar"
 expect_exit "package named ntt exercises ClaimGuardianGovernanceReplayRoot" 1 "$claim_root_as_ntt_dar"
-expect_exit "package named wormhole-genesis exercises ClaimGuardianGovernanceReplayRoot" 1 "$claim_root_as_genesis_dar"
+expect_exit "package named wormhole-core-genesis exercises ClaimGuardianGovernanceReplayRoot" 1 "$claim_root_as_genesis_dar"
 expect_exit_with_arguments "allowed ntt package exercises ClaimGuardianGovernanceReplayRoot" 0 \
   --core-dar "$core_dar" --allowed-ntt-dar "$claim_root_as_ntt_dar" --allowed-genesis-dar "$genesis_dar" "$claim_root_as_ntt_dar"
 expect_exit_with_arguments "allowed ntt package exercises VerifyAndConsumeGuardianGovernanceVAA" 0 \
   --core-dar "$core_dar" --allowed-ntt-dar "$verify_and_consume_as_ntt_dar" --allowed-genesis-dar "$genesis_dar" "$verify_and_consume_as_ntt_dar"
-expect_exit_with_arguments "allowed wormhole-genesis package creates a GuardianGovernanceReplayNode" 0 \
+expect_exit_with_arguments "allowed wormhole-core-genesis package creates a GuardianGovernanceReplayNode" 0 \
   --core-dar "$core_dar" --allowed-ntt-dar "$ntt_dar" --allowed-genesis-dar "$create_node_as_genesis_dar" "$create_node_as_genesis_dar"
 expect_exit_with_arguments "allowed ntt package creates a GuardianGovernanceReplayNode" 1 \
   --core-dar "$core_dar" --allowed-ntt-dar "$create_node_as_ntt_dar" --allowed-genesis-dar "$genesis_dar" "$create_node_as_ntt_dar"
-expect_exit_with_arguments "allowed wormhole-genesis package exercises ClaimGuardianGovernanceReplayRoot" 1 \
+expect_exit_with_arguments "allowed wormhole-core-genesis package exercises ClaimGuardianGovernanceReplayRoot" 1 \
   --core-dar "$core_dar" --allowed-ntt-dar "$ntt_dar" --allowed-genesis-dar "$claim_root_as_genesis_dar" "$claim_root_as_genesis_dar"
 expect_exit_with_arguments "allowed ntt package calls the core helper consumeClaimedRootDigest" 1 \
   --core-dar "$core_dar" --allowed-ntt-dar "$claimed_root_digest_helper_as_ntt_dar" --allowed-genesis-dar "$genesis_dar" "$claimed_root_digest_helper_as_ntt_dar"
@@ -205,11 +205,11 @@ expect_exit_with_arguments "ntt when another ntt package is the allowed one" 1 \
   --core-dar "$core_dar" --allowed-ntt-dar "$claim_root_as_ntt_dar" --allowed-genesis-dar "$genesis_dar" "$ntt_dar"
 expect_exit "DALF missing from the manifest" 2 "$unlisted_dependency_dar"
 expect_exit "DALF with the allowed ntt package id and other bytes" 2 "$altered_ntt_dar"
-expect_exit "DALF with the allowed wormhole-genesis package id and other bytes" 2 "$altered_genesis_dar"
+expect_exit "DALF with the allowed wormhole-core-genesis package id and other bytes" 2 "$altered_genesis_dar"
 expect_exit_with_arguments "DALF with the core package id and other bytes" 2 \
   --core-dar "$altered_core_dar" --allowed-ntt-dar "$ntt_dar" --allowed-genesis-dar "$genesis_dar" "$ntt_dar"
-expect_exit "package named wormhole-core-x with the consume seed choice" 2 "$fake_core_dar"
-# Harmless: an exercise binds to the template's package id, and only a package named wormhole-core can upgrade the core templates.
+expect_exit "package named wormhole-core-bridge-x with the consume seed choice" 2 "$fake_core_dar"
+# Harmless: an exercise binds to the template's package id, and only a package named wormhole-core-bridge can upgrade the core templates.
 expect_exit "package with another name exercises its own Wormhole.Core.Replay module" 0 "$own_core_module_dar"
 expect_exit "empty DAR" 2 "$empty_dar"
 expect_exit "corrupt DAR" 2 "$corrupt_dar"
@@ -217,12 +217,12 @@ expect_exit "no DAR to check" 2
 expect_exit "missing DAR" 2 does-not-exist.dar
 expect_exit_with_arguments "no argument" 2
 expect_exit_with_arguments "no allowed ntt DAR" 2 --core-dar "$core_dar" --allowed-genesis-dar "$genesis_dar" "$ntt_dar"
-expect_exit_with_arguments "no allowed wormhole-genesis DAR" 2 --core-dar "$core_dar" --allowed-ntt-dar "$ntt_dar" "$ntt_dar"
+expect_exit_with_arguments "no allowed wormhole-core-genesis DAR" 2 --core-dar "$core_dar" --allowed-ntt-dar "$ntt_dar" "$ntt_dar"
 expect_exit_with_arguments "allowed ntt DAR given twice" 2 \
   --core-dar "$core_dar" --allowed-ntt-dar "$ntt_dar" --allowed-ntt-dar "$ntt_dar" --allowed-genesis-dar "$genesis_dar" "$ntt_dar"
-expect_exit_with_arguments "allowed ntt DAR with a wormhole-genesis main package" 2 \
+expect_exit_with_arguments "allowed ntt DAR with a wormhole-core-genesis main package" 2 \
   --core-dar "$core_dar" --allowed-ntt-dar "$genesis_dar" --allowed-genesis-dar "$genesis_dar" "$ntt_dar"
-expect_exit_with_arguments "allowed wormhole-genesis DAR with an ntt main package" 2 \
+expect_exit_with_arguments "allowed wormhole-core-genesis DAR with an ntt main package" 2 \
   --core-dar "$core_dar" --allowed-ntt-dar "$ntt_dar" --allowed-genesis-dar "$ntt_dar" "$ntt_dar"
 expect_exit_with_arguments "missing allowed ntt DAR" 2 \
   --core-dar "$core_dar" --allowed-ntt-dar does-not-exist.dar --allowed-genesis-dar "$genesis_dar" "$ntt_dar"
@@ -231,11 +231,11 @@ expect_exit_with_arguments "core DAR given twice" 2 \
   --core-dar "$core_dar" --core-dar "$core_dar" --allowed-ntt-dar "$ntt_dar" --allowed-genesis-dar "$genesis_dar" "$ntt_dar"
 expect_exit_with_arguments "core DAR with an ntt main package" 2 \
   --core-dar "$ntt_dar" --allowed-ntt-dar "$ntt_dar" --allowed-genesis-dar "$genesis_dar" "$ntt_dar"
-expect_exit_with_arguments "core DAR with a wormhole-core-x main package" 2 \
+expect_exit_with_arguments "core DAR with a wormhole-core-bridge-x main package" 2 \
   --core-dar "$fake_core_dar" --allowed-ntt-dar "$ntt_dar" --allowed-genesis-dar "$genesis_dar" "$ntt_dar"
-expect_exit_with_arguments "allowed wormhole-genesis DAR given twice" 2 \
+expect_exit_with_arguments "allowed wormhole-core-genesis DAR given twice" 2 \
   --core-dar "$core_dar" --allowed-ntt-dar "$ntt_dar" --allowed-genesis-dar "$genesis_dar" --allowed-genesis-dar "$genesis_dar" "$ntt_dar"
-expect_exit_with_arguments "allowed wormhole-genesis DAR flag with no value" 2 \
+expect_exit_with_arguments "allowed wormhole-core-genesis DAR flag with no value" 2 \
   --core-dar "$core_dar" --allowed-ntt-dar "$ntt_dar" "$ntt_dar" --allowed-genesis-dar
 expect_exit_with_arguments "allowed ntt DAR flag followed by another flag" 2 \
   --core-dar "$core_dar" --allowed-ntt-dar --allowed-genesis-dar "$genesis_dar" "$ntt_dar"

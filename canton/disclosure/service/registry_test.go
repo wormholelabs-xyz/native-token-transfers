@@ -29,7 +29,7 @@ const (
 	registryTestExecutor       = "venue" + testPartyFingerprintSuffix
 	registryTestSynchronizerID = "global-domain::1220sync"
 	registryTestCreatedAt      = "2026-11-18T09:00:00.123456Z"
-	registryTestPackageName    = "token-cip0056"
+	registryTestPackageName    = "wormhole-ntt-token"
 )
 
 // Instruments. A, B, C and U are gg burn/mint instruments; the display config lists A, B and C.

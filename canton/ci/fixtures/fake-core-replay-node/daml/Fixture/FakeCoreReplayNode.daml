@@ -1,4 +1,4 @@
--- Guard fixture: built as a package named wormhole-core-x. It defines its own
+-- Guard fixture: built as a package named wormhole-core-bridge-x. It defines its own
 -- replay node with the consume seed choice and exercises it.
 module Fixture.FakeCoreReplayNode where
 
