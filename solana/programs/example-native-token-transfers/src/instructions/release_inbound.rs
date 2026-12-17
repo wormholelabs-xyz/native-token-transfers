@@ -20,8 +20,10 @@ pub struct ReleaseInbound<'info> {
     #[account(mut)]
     pub inbox_item: Account<'info, InboxItem>,
 
+    /// `dup`: equals `custody` when the recipient is the token authority (Anchor 0.29 parity).
     #[account(
         mut,
+        dup,
         associated_token::authority = inbox_item.recipient_address,
         associated_token::mint = mint,
         associated_token::token_program = token_program,
