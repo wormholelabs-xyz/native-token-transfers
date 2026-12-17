@@ -1,5 +1,5 @@
+use crate::solana_types::instruction::Instruction;
 use anchor_lang::{prelude::*, InstructionData};
-use solana_program::instruction::Instruction;
 
 use crate::sdk::{
     accounts::NTT,

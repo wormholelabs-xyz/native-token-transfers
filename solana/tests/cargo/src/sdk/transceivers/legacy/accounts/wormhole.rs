@@ -1,6 +1,6 @@
+use crate::solana_types::sysvar;
 use anchor_lang::prelude::*;
 use example_native_token_transfers::accounts::WormholeAccounts;
-use solana_sdk::sysvar::SysvarId;
 
 use crate::sdk::accounts::ntt::NTT;
 
@@ -13,7 +13,7 @@ pub fn wormhole_accounts(ntt: &NTT, ntt_transceiver: &NTTTransceiver) -> Wormhol
         sequence: ntt.wormhole_sequence(ntt_transceiver),
         program: ntt.wormhole().program,
         system_program: System::id(),
-        clock: Clock::id(),
-        rent: Rent::id(),
+        clock: sysvar::clock::id(),
+        rent: sysvar::rent::id(),
     }
 }

@@ -48,7 +48,7 @@ impl<A: AnchorDeserialize + AnchorSerialize + Space + Clone> ValidatedTransceive
         })
     }
 
-    pub fn message(data: &[u8]) -> Result<TransceiverMessageDataBytes<A>> {
+    pub fn message(data: &[u8]) -> Result<TransceiverMessageDataBytes<'_, A>> {
         Self::discriminator_check(data)?;
         Ok(TransceiverMessageDataBytes::parse(&data[10..]))
     }

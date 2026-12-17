@@ -1,5 +1,5 @@
 use anchor_lang::prelude::Pubkey;
-use wormhole_anchor_sdk::wormhole;
+use wormhole_core_bridge_interface::BridgeData;
 
 pub struct Wormhole {
     pub program: Pubkey,
@@ -7,22 +7,18 @@ pub struct Wormhole {
 
 impl Wormhole {
     pub fn bridge(&self) -> Pubkey {
-        let (bridge, _) =
-            Pubkey::find_program_address(&[wormhole::BridgeData::SEED_PREFIX], &self.program);
+        let (bridge, _) = Pubkey::find_program_address(&[BridgeData::SEED_PREFIX], &self.program);
         bridge
     }
 
     pub fn fee_collector(&self) -> Pubkey {
-        let (fee_collector, _) =
-            Pubkey::find_program_address(&[wormhole::FeeCollector::SEED_PREFIX], &self.program);
+        let (fee_collector, _) = Pubkey::find_program_address(&[b"fee_collector"], &self.program);
         fee_collector
     }
 
     pub fn sequence(&self, emitter: &Pubkey) -> Pubkey {
-        let (sequence, _) = Pubkey::find_program_address(
-            &[wormhole::SequenceTracker::SEED_PREFIX, emitter.as_ref()],
-            &self.program,
-        );
+        let (sequence, _) =
+            Pubkey::find_program_address(&[b"Sequence", emitter.as_ref()], &self.program);
         sequence
     }
 

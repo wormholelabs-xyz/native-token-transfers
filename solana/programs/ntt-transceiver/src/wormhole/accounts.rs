@@ -1,7 +1,8 @@
 use anchor_lang::prelude::*;
-use wormhole_anchor_sdk::wormhole;
+use wormhole_core_bridge_interface as wormhole;
 use wormhole_io::TypePrefixedPayload;
-use wormhole_post_message_shim_interface::{program::WormholePostMessageShim, Finality};
+
+use super::shims::{self, Finality, WormholePostMessageShim};
 
 // TODO: should we add emitter in here too?
 #[derive(Accounts)]
@@ -19,7 +20,7 @@ pub struct WormholeAccounts<'info> {
     /// CHECK: account will be checked and maybe initialized by the wormhole core bridge
     pub sequence: UncheckedAccount<'info>,
 
-    pub program: Program<'info, wormhole::program::Wormhole>,
+    pub program: Program<'info, wormhole::Wormhole>,
 
     pub system_program: Program<'info, System>,
 
@@ -49,24 +50,21 @@ pub fn post_message<'info, A: TypePrefixedPayload>(
 
     pay_wormhole_fee(wormhole, &payer)?;
 
-    wormhole_post_message_shim_interface::cpi::post_message(
-        CpiContext::new_with_signer(
-            wormhole.post_message_shim.to_account_info(),
-            wormhole_post_message_shim_interface::cpi::accounts::PostMessage {
-                payer,
-                bridge: wormhole.bridge.to_account_info(),
-                message,
-                emitter,
-                sequence: wormhole.sequence.to_account_info(),
-                fee_collector: wormhole.fee_collector.to_account_info(),
-                clock: wormhole.clock.to_account_info(),
-                system_program: wormhole.system_program.to_account_info(),
-                wormhole_program: wormhole.program.to_account_info(),
-                program: wormhole.post_message_shim.to_account_info(),
-                event_authority: wormhole.wormhole_post_message_shim_ea.to_account_info(),
-            },
-            &[&[b"emitter", &[emitter_bump]]],
-        ),
+    shims::post_message(
+        shims::PostMessageShimAccounts {
+            payer,
+            bridge: wormhole.bridge.to_account_info(),
+            message,
+            emitter,
+            sequence: wormhole.sequence.to_account_info(),
+            fee_collector: wormhole.fee_collector.to_account_info(),
+            clock: wormhole.clock.to_account_info(),
+            system_program: wormhole.system_program.to_account_info(),
+            wormhole_program: wormhole.program.to_account_info(),
+            event_authority: wormhole.wormhole_post_message_shim_ea.to_account_info(),
+            program: wormhole.post_message_shim.to_account_info(),
+        },
+        &[&[b"emitter", &[emitter_bump]]],
         batch_id,
         Finality::Finalized,
         TypePrefixedPayload::to_vec_payload(payload),
@@ -78,15 +76,12 @@ pub fn post_message<'info, A: TypePrefixedPayload>(
     // The test first simulates this instruction to fetch the return data before submitting it.
     #[cfg(feature = "testing")]
     {
-        use anchor_lang::InstructionData;
-
-        let ix_data = wormhole_post_message_shim_interface::instruction::PostMessage {
-            nonce: batch_id,
-            consistency_level: Finality::Finalized,
-            payload: TypePrefixedPayload::to_vec_payload(payload),
-        }
-        .data();
-        solana_program::program::set_return_data(&ix_data);
+        let ix_data = shims::post_message_instruction_data(
+            batch_id,
+            Finality::Finalized,
+            TypePrefixedPayload::to_vec_payload(payload),
+        )?;
+        anchor_lang::solana_program::program::set_return_data(&ix_data);
     }
 
     Ok(())
@@ -101,7 +96,7 @@ fn pay_wormhole_fee<'info>(
     if wormhole.bridge.fee() > 0 {
         anchor_lang::system_program::transfer(
             CpiContext::new(
-                wormhole.system_program.to_account_info(),
+                wormhole.system_program.key(),
                 anchor_lang::system_program::Transfer {
                     from: payer.to_account_info(),
                     to: wormhole.fee_collector.to_account_info(),

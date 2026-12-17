@@ -1,3 +1,4 @@
+use crate::solana_types::bpf_loader_upgradeable;
 use anchor_lang::{prelude::Pubkey, Id};
 use example_native_token_transfers::{
     config::Config,
@@ -11,9 +12,7 @@ use example_native_token_transfers::{
     SESSION_AUTHORITY_SEED, TOKEN_AUTHORITY_SEED,
 };
 use ntt_messages::{ntt::NativeTokenTransfer, ntt_manager::NttManagerMessage};
-use sha3::{Digest, Keccak256};
 use wormhole_io::TypePrefixedPayload;
-use wormhole_solana_utils::cpi::bpf_loader_upgradeable;
 
 use crate::sdk::transceivers::accounts::ntt_transceiver::NTTTransceiver;
 
@@ -28,7 +27,7 @@ pub trait NTTAccounts {
 
     fn wormhole(&self) -> Wormhole {
         Wormhole {
-            program: wormhole_anchor_sdk::wormhole::program::Wormhole::id(),
+            program: wormhole_core_bridge_interface::Wormhole::id(),
         }
     }
 
@@ -58,15 +57,19 @@ pub trait NTTAccounts {
             recipient_address,
             should_queue,
         } = args;
-        let mut hasher = Keccak256::new();
-
-        hasher.update(amount.to_be_bytes());
-        hasher.update(recipient_chain.id.to_be_bytes());
-        hasher.update(recipient_address);
-        hasher.update([*should_queue as u8]);
+        let transfer_args_hash = solana_keccak_hasher::hashv(&[
+            &amount.to_be_bytes(),
+            &recipient_chain.id.to_be_bytes(),
+            recipient_address,
+            &[u8::from(*should_queue)],
+        ]);
 
         let (session_authority, _) = Pubkey::find_program_address(
-            &[SESSION_AUTHORITY_SEED, sender.as_ref(), &hasher.finalize()],
+            &[
+                SESSION_AUTHORITY_SEED,
+                sender.as_ref(),
+                transfer_args_hash.as_ref(),
+            ],
             &self.program(),
         );
         session_authority
@@ -77,12 +80,13 @@ pub trait NTTAccounts {
         chain: u16,
         ntt_manager_message: NttManagerMessage<NativeTokenTransfer<Payload>>,
     ) -> Pubkey {
-        let mut hasher = Keccak256::new();
-        hasher.update(chain.to_be_bytes());
-        hasher.update(&TypePrefixedPayload::to_vec_payload(&ntt_manager_message));
+        let message_hash = solana_keccak_hasher::hashv(&[
+            &chain.to_be_bytes(),
+            &TypePrefixedPayload::to_vec_payload(&ntt_manager_message),
+        ]);
 
         let (inbox_item, _) = Pubkey::find_program_address(
-            &[InboxItem::SEED_PREFIX, &hasher.finalize()],
+            &[InboxItem::SEED_PREFIX, message_hash.as_ref()],
             &self.program(),
         );
         inbox_item

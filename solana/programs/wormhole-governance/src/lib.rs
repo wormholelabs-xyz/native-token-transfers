@@ -11,7 +11,7 @@ use instructions::*;
 pub mod wormhole_governance {
     use super::*;
 
-    pub fn governance<'info>(ctx: Context<'_, '_, '_, 'info, Governance<'info>>) -> Result<()> {
+    pub fn governance<'info>(ctx: Context<'info, Governance<'info>>) -> Result<()> {
         instructions::governance(ctx)
     }
 }

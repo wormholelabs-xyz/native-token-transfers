@@ -1,5 +1,5 @@
-use solana_program_test::ProgramTestContext;
-use solana_sdk::instruction::Instruction;
+use crate::common::submit::ProgramTestContext;
+use crate::solana_types::instruction::Instruction;
 
 use crate::{
     common::submit::Submittable,
@@ -15,17 +15,14 @@ pub struct PostMessageShimInstructionData {
 // TODO: Figure out how to get CPI event that can be parsed to re-create the VAA message.
 // `inner_instructions` is always `None` even though CPIs happen. This limits the
 // testing that can be done as we can no longer parse the CPI event from it.
-pub async fn get_message_data(
+pub fn get_message_data(
     wh: &Wormhole,
     ntt_transceiver: &NTTTransceiver,
     ctx: &mut ProgramTestContext,
     ix: Instruction,
 ) -> PostMessageShimInstructionData {
     // simulate ix
-    let out = ix.simulate(ctx).await.unwrap();
-    assert!(out.result.unwrap().is_ok());
-
-    let details = out.simulation_details.unwrap();
+    let details = ix.simulate(ctx).unwrap().meta;
 
     // verify logs
     let logs = details.logs;
@@ -55,7 +52,7 @@ pub async fn get_message_data(
     );
 
     // parse return data
-    let ix_data = details.return_data.unwrap().data;
+    let ix_data = details.return_data.data;
     // 8-byte instruction discriminator
     let nonce = u32::from_le_bytes(ix_data[8..12].try_into().unwrap());
     let consistency_level: u8 = ix_data[12];

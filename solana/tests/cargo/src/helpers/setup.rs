@@ -1,28 +1,23 @@
-use anchor_lang::prelude::{Error, Id, Pubkey};
+use anchor_lang::prelude::{Id, Pubkey};
 use anchor_spl::{
-    associated_token::get_associated_token_address_with_program_id,
-    token::{Mint, Token},
+    associated_token::{
+        get_associated_token_address_with_program_id, spl_associated_token_account,
+    },
+    token::{spl_token, Mint, Token},
 };
 use example_native_token_transfers::instructions::{InitializeArgs, SetPeerArgs};
+use litesvm::LiteSVM;
 use ntt_messages::{chain_id::ChainId, mode::Mode};
-use solana_program::{bpf_loader_upgradeable::UpgradeableLoaderState, rent::Rent};
-use solana_program_runtime::log_collector::log::{trace, warn};
-use solana_program_test::{read_file, ProgramTest, ProgramTestContext};
-use solana_sdk::{
-    account::Account, signature::Keypair, signer::Signer, system_instruction,
-    transaction::Transaction,
-};
-use std::path::PathBuf;
-use wormhole_anchor_sdk::wormhole::{BridgeData, FeeCollector};
+use std::path::{Path, PathBuf};
 
 use crate::{
     common::{
-        account_json_utils::{add_account_unchecked, AccountLoadable},
+        account_json_utils::add_account_from_json_dump,
         fixtures::{
             TestData, ANOTHER_CHAIN, ANOTHER_MANAGER, INBOUND_LIMIT, MINT_AMOUNT, OTHER_CHAIN,
             OTHER_MANAGER, OTHER_TRANSCEIVER, OUTBOUND_LIMIT, THIS_CHAIN,
         },
-        submit::Submittable,
+        submit::{LiteSvmClient, ProgramTestContext, Submittable},
     },
     sdk::{
         accounts::{good_ntt, Governance, NTTAccounts},
@@ -37,101 +32,111 @@ use crate::{
             },
         },
     },
+    solana_types::{
+        account::Account,
+        bpf_loader_upgradeable::{self, UpgradeableLoaderState},
+        signature::Keypair,
+        signer::Signer,
+        system_instruction,
+        transaction::Transaction,
+    },
 };
 
-pub async fn setup_with_extra_accounts(
+const PAYER_LAMPORTS: u64 = 1_000_000_000_000;
+
+pub fn setup_with_extra_accounts(
     mode: Mode,
     accounts: &[(Pubkey, Account)],
 ) -> (ProgramTestContext, TestData) {
     let program_owner = Keypair::new();
-    let mut program_test = setup_programs(program_owner.pubkey()).await.unwrap();
+    let mut ctx = setup_programs(program_owner.pubkey());
 
     for (pubkey, account) in accounts {
-        program_test.add_account(*pubkey, account.clone());
+        ctx.banks_client
+            .svm
+            .set_account(*pubkey, account.clone())
+            .unwrap();
     }
 
-    let mut ctx = program_test.start_with_context().await;
-
-    let test_data = setup_accounts(&mut ctx, program_owner).await;
-    setup_ntt(&mut ctx, &test_data, mode).await;
+    let test_data = setup_accounts(&mut ctx, program_owner);
+    setup_ntt(&mut ctx, &test_data, mode);
 
     (ctx, test_data)
 }
 
-pub async fn setup_with_extra_accounts_with_transfer_fee(
+pub fn setup_with_extra_accounts_with_transfer_fee(
     mode: Mode,
     accounts: &[(Pubkey, Account)],
 ) -> (ProgramTestContext, TestData) {
     let program_owner = Keypair::new();
-    let mut program_test = setup_programs(program_owner.pubkey()).await.unwrap();
+    let mut ctx = setup_programs(program_owner.pubkey());
 
     for (pubkey, account) in accounts {
-        program_test.add_account(*pubkey, account.clone());
+        ctx.banks_client
+            .svm
+            .set_account(*pubkey, account.clone())
+            .unwrap();
     }
 
-    let mut ctx = program_test.start_with_context().await;
-
-    let test_data = setup_accounts_with_transfer_fee(&mut ctx, program_owner).await;
-    setup_ntt_with_token_program_id(&mut ctx, &test_data, mode, &spl_token_2022::id()).await;
+    let test_data = setup_accounts_with_transfer_fee(&mut ctx, program_owner);
+    setup_ntt_with_token_program_id(&mut ctx, &test_data, mode, &spl_token_2022::id());
 
     (ctx, test_data)
 }
 
-pub async fn setup(mode: Mode) -> (ProgramTestContext, TestData) {
-    setup_with_extra_accounts(mode, &[]).await
+pub fn setup(mode: Mode) -> (ProgramTestContext, TestData) {
+    setup_with_extra_accounts(mode, &[])
 }
 
-pub async fn setup_with_transfer_fee(mode: Mode) -> (ProgramTestContext, TestData) {
-    setup_with_extra_accounts_with_transfer_fee(mode, &[]).await
+pub fn setup_with_transfer_fee(mode: Mode) -> (ProgramTestContext, TestData) {
+    setup_with_extra_accounts_with_transfer_fee(mode, &[])
 }
 
-fn prefer_bpf() -> bool {
-    std::env::var("BPF_OUT_DIR").is_ok() || std::env::var("SBF_OUT_DIR").is_ok()
-}
-
-pub async fn setup_programs(program_owner: Pubkey) -> Result<ProgramTest, Error> {
-    let mut program_test = ProgramTest::default();
+/// Programs, core bridge accounts and a funded payer. Program ELFs come from
+/// `SBF_OUT_DIR` (default `target/deploy`) or `tests/fixtures`.
+pub fn setup_programs(program_owner: Pubkey) -> ProgramTestContext {
+    let mut svm = LiteSVM::new();
     add_program_upgradeable(
-        &mut program_test,
+        &mut svm,
         "example_native_token_transfers",
         example_native_token_transfers::ID,
         Some(program_owner),
     );
 
     add_program_upgradeable(
-        &mut program_test,
+        &mut svm,
         "wormhole_governance",
         wormhole_governance::ID,
         None,
     );
 
     add_program_upgradeable(
-        &mut program_test,
+        &mut svm,
         "mainnet_core_bridge",
-        wormhole_anchor_sdk::wormhole::program::Wormhole::id(),
+        wormhole_core_bridge_interface::Wormhole::id(),
         None,
     );
 
     cfg_if! {
         if #[cfg(feature = "shim")] {
-            use wormhole_svm_definitions::solana::{POST_MESSAGE_SHIM_PROGRAM_ID, VERIFY_VAA_SHIM_PROGRAM_ID};
+            use ntt_transceiver::wormhole::shims::{POST_MESSAGE_SHIM_PROGRAM_ID, VERIFY_VAA_SHIM_PROGRAM_ID};
 
             add_program_upgradeable(
-                &mut program_test,
+                &mut svm,
                 "ntt_transceiver",
                 ntt_transceiver::ID,
                 Some(program_owner),
             );
 
             add_program_upgradeable(
-                &mut program_test,
+                &mut svm,
                 "mainnet_wormhole_post_message_shim",
                 POST_MESSAGE_SHIM_PROGRAM_ID,
                 None,
             );
 
             add_program_upgradeable(
-                &mut program_test,
+                &mut svm,
                 "mainnet_wormhole_verify_vaa_shim",
                 VERIFY_VAA_SHIM_PROGRAM_ID,
                 None,
@@ -139,32 +144,42 @@ pub async fn setup_programs(program_owner: Pubkey) -> Result<ProgramTest, Error>
         }
     }
 
-    BridgeData::add_account(
-        &mut program_test,
-        "../../tests/accounts/mainnet/core_bridge_config.json",
-    )?;
+    for json_dump in [
+        "core_bridge_config.json",
+        "core_bridge_fee_collector.json",
+        "guardian_set_0.json",
+    ] {
+        add_account_from_json_dump(
+            &mut svm,
+            &mainnet_accounts_dir().join(json_dump).to_string_lossy(),
+        )
+        .unwrap();
+    }
 
-    FeeCollector::add_account(
-        &mut program_test,
-        "../../tests/accounts/mainnet/core_bridge_fee_collector.json",
-    )?;
+    let payer = Keypair::new();
+    svm.airdrop(&payer.pubkey(), PAYER_LAMPORTS).unwrap();
 
-    // TODO: GuardianSet struct is not exposed in the wormhole sdk
-    add_account_unchecked(
-        &mut program_test,
-        "../../tests/accounts/mainnet/guardian_set_0.json",
-    )?;
+    ProgramTestContext {
+        banks_client: LiteSvmClient { svm },
+        payer,
+    }
+}
 
-    Ok(program_test)
+fn solana_workspace_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn mainnet_accounts_dir() -> PathBuf {
+    solana_workspace_dir().join("tests/accounts/mainnet")
 }
 
 /// Set up test accounts, and mint MINT_AMOUNT to the user's token account
 /// Set up the program for locking mode, and registers a peer
-pub async fn setup_ntt(ctx: &mut ProgramTestContext, test_data: &TestData, mode: Mode) {
-    setup_ntt_with_token_program_id(ctx, test_data, mode, &Token::id()).await;
+pub fn setup_ntt(ctx: &mut ProgramTestContext, test_data: &TestData, mode: Mode) {
+    setup_ntt_with_token_program_id(ctx, test_data, mode, &Token::id());
 }
 
-pub async fn setup_ntt_with_token_program_id(
+pub fn setup_ntt_with_token_program_id(
     ctx: &mut ProgramTestContext,
     test_data: &TestData,
     mode: Mode,
@@ -182,7 +197,6 @@ pub async fn setup_ntt_with_token_program_id(
         )
         .unwrap()
         .submit_with_signers(&[&test_data.mint_authority], ctx)
-        .await
         .unwrap();
     }
 
@@ -203,7 +217,6 @@ pub async fn setup_ntt_with_token_program_id(
         token_program_id,
     )
     .submit_with_signers(&[&test_data.program_owner], ctx)
-    .await
     .unwrap();
 
     register_transceiver(
@@ -215,7 +228,6 @@ pub async fn setup_ntt_with_token_program_id(
         },
     )
     .submit_with_signers(&[&test_data.program_owner], ctx)
-    .await
     .unwrap();
 
     set_transceiver_peer(
@@ -231,7 +243,6 @@ pub async fn setup_ntt_with_token_program_id(
         },
     )
     .submit_with_signers(&[&test_data.program_owner], ctx)
-    .await
     .unwrap();
     set_peer(
         &good_ntt,
@@ -247,7 +258,6 @@ pub async fn setup_ntt_with_token_program_id(
         },
     )
     .submit_with_signers(&[&test_data.program_owner], ctx)
-    .await
     .unwrap();
 
     set_peer(
@@ -264,11 +274,10 @@ pub async fn setup_ntt_with_token_program_id(
         },
     )
     .submit_with_signers(&[&test_data.program_owner], ctx)
-    .await
     .unwrap();
 }
 
-pub async fn setup_accounts(ctx: &mut ProgramTestContext, program_owner: Keypair) -> TestData {
+pub fn setup_accounts(ctx: &mut ProgramTestContext, program_owner: Keypair) -> TestData {
     // create mint
     let mint = Keypair::new();
     let mint_authority = Keypair::new();
@@ -280,15 +289,11 @@ pub async fn setup_accounts(ctx: &mut ProgramTestContext, program_owner: Keypair
     let payer = ctx.payer.pubkey();
 
     create_mint(ctx, &mint, &mint_authority.pubkey(), 9)
-        .await
         .submit_with_signers(&[&mint], ctx)
-        .await
         .unwrap();
 
     create_mint(ctx, &bad_mint, &bad_mint_authority.pubkey(), 9)
-        .await
         .submit_with_signers(&[&bad_mint], ctx)
-        .await
         .unwrap();
 
     // create associated token account for user
@@ -302,7 +307,6 @@ pub async fn setup_accounts(ctx: &mut ProgramTestContext, program_owner: Keypair
         &Token::id(),
     )
     .submit(ctx)
-    .await
     .unwrap();
 
     let bad_user_token_account = get_associated_token_address_with_program_id(
@@ -318,7 +322,6 @@ pub async fn setup_accounts(ctx: &mut ProgramTestContext, program_owner: Keypair
         &Token::id(),
     )
     .submit(ctx)
-    .await
     .unwrap();
 
     spl_token::instruction::mint_to(
@@ -331,7 +334,6 @@ pub async fn setup_accounts(ctx: &mut ProgramTestContext, program_owner: Keypair
     )
     .unwrap()
     .submit_with_signers(&[&mint_authority], ctx)
-    .await
     .unwrap();
 
     spl_token::instruction::mint_to(
@@ -344,7 +346,6 @@ pub async fn setup_accounts(ctx: &mut ProgramTestContext, program_owner: Keypair
     )
     .unwrap()
     .submit_with_signers(&[&bad_mint_authority], ctx)
-    .await
     .unwrap();
 
     TestData {
@@ -362,7 +363,7 @@ pub async fn setup_accounts(ctx: &mut ProgramTestContext, program_owner: Keypair
     }
 }
 
-pub async fn setup_accounts_with_transfer_fee(
+pub fn setup_accounts_with_transfer_fee(
     ctx: &mut ProgramTestContext,
     program_owner: Keypair,
 ) -> TestData {
@@ -377,15 +378,11 @@ pub async fn setup_accounts_with_transfer_fee(
     let payer = ctx.payer.pubkey();
 
     create_mint_with_transfer_fee(ctx, &mint, &mint_authority.pubkey(), 9, 500, 5000)
-        .await
         .submit_with_signers(&[&mint], ctx)
-        .await
         .unwrap();
 
     create_mint_with_transfer_fee(ctx, &bad_mint, &bad_mint_authority.pubkey(), 9, 500, 5000)
-        .await
         .submit_with_signers(&[&bad_mint], ctx)
-        .await
         .unwrap();
 
     // create associated token account for user
@@ -402,7 +399,6 @@ pub async fn setup_accounts_with_transfer_fee(
         &spl_token_2022::id(),
     )
     .submit(ctx)
-    .await
     .unwrap();
 
     let bad_user_token_account = get_associated_token_address_with_program_id(
@@ -418,7 +414,6 @@ pub async fn setup_accounts_with_transfer_fee(
         &spl_token_2022::id(),
     )
     .submit(ctx)
-    .await
     .unwrap();
 
     spl_token_2022::instruction::mint_to(
@@ -431,7 +426,6 @@ pub async fn setup_accounts_with_transfer_fee(
     )
     .unwrap()
     .submit_with_signers(&[&mint_authority], ctx)
-    .await
     .unwrap();
 
     spl_token_2022::instruction::mint_to(
@@ -444,7 +438,6 @@ pub async fn setup_accounts_with_transfer_fee(
     )
     .unwrap()
     .submit_with_signers(&[&bad_mint_authority], ctx)
-    .await
     .unwrap();
 
     TestData {
@@ -462,16 +455,16 @@ pub async fn setup_accounts_with_transfer_fee(
     }
 }
 
-pub async fn create_mint(
+pub fn create_mint(
     ctx: &mut ProgramTestContext,
     mint: &Keypair,
     mint_authority: &Pubkey,
     decimals: u8,
 ) -> Transaction {
-    let rent = ctx.banks_client.get_rent().await.unwrap();
+    let rent = ctx.banks_client.get_rent();
     let mint_rent = rent.minimum_balance(Mint::LEN);
 
-    let blockhash = ctx.banks_client.get_latest_blockhash().await.unwrap();
+    let blockhash = ctx.banks_client.get_latest_blockhash();
 
     Transaction::new_signed_with_payer(
         &[
@@ -497,7 +490,7 @@ pub async fn create_mint(
     )
 }
 
-pub async fn create_mint_with_transfer_fee(
+pub fn create_mint_with_transfer_fee(
     ctx: &mut ProgramTestContext,
     mint: &Keypair,
     mint_authority: &Pubkey,
@@ -505,7 +498,7 @@ pub async fn create_mint_with_transfer_fee(
     transfer_fee_basis_points: u16,
     maximum_fee: u64,
 ) -> Transaction {
-    let rent = ctx.banks_client.get_rent().await.unwrap();
+    let rent = ctx.banks_client.get_rent();
     let extension_types = vec![spl_token_2022::extension::ExtensionType::TransferFeeConfig];
     let space = spl_token_2022::extension::ExtensionType::try_calculate_account_len::<
         spl_token_2022::state::Mint,
@@ -513,7 +506,7 @@ pub async fn create_mint_with_transfer_fee(
     .unwrap();
     let mint_rent = rent.minimum_balance(space);
 
-    let blockhash = ctx.banks_client.get_latest_blockhash().await.unwrap();
+    let blockhash = ctx.banks_client.get_latest_blockhash();
 
     Transaction::new_signed_with_payer(
         &[
@@ -543,155 +536,92 @@ pub async fn create_mint_with_transfer_fee(
             .unwrap(),
         ],
         Some(&ctx.payer.pubkey()),
-        &[&ctx.payer, &mint],
+        &[&ctx.payer, mint],
         blockhash,
     )
 }
 
-// TODO: upstream this to solana-program-test
-
-/// Add a SBF program to the test environment. (copied from solana_program_test
-/// `add_program`, but the owner is bpf_loader_upgradeable)
-///
-/// `program_name` will also be used to locate the SBF shared object in the current or fixtures
-/// directory.
-///
-/// If `process_instruction` is provided, the natively built-program may be used instead of the
-/// SBF shared object depending on the `BPF_OUT_DIR` environment variable.
+/// Adds an SBF program owned by the upgradeable loader, with its program data account.
 pub fn add_program_upgradeable(
-    program_test: &mut ProgramTest,
+    svm: &mut LiteSVM,
     program_name: &str,
     program_id: Pubkey,
     upgrade_authority_address: Option<Pubkey>,
 ) {
-    let add_bpf = |this: &mut ProgramTest, program_file: PathBuf| {
-        let elf = read_file(program_file);
+    let program_file = find_file(&format!("{program_name}.so"))
+        .expect("program .so in SBF_OUT_DIR, BPF_OUT_DIR, target/deploy or tests/fixtures");
+    let elf = std::fs::read(&program_file).unwrap();
 
-        let (programdata_address, _) = Pubkey::find_program_address(
-            &[program_id.as_ref()],
-            &solana_sdk::bpf_loader_upgradeable::id(),
-        );
-        let mut program_data = bincode::serialize(&UpgradeableLoaderState::ProgramData {
-            slot: 0,
-            upgrade_authority_address: upgrade_authority_address
-                .or_else(|| Some(Pubkey::default())),
-        })
-        .unwrap();
-        program_data.extend_from_slice(&elf);
+    let (programdata_address, _) =
+        Pubkey::find_program_address(&[program_id.as_ref()], &bpf_loader_upgradeable::id());
+    let mut program_data =
+        program_data_metadata(upgrade_authority_address.or_else(|| Some(Pubkey::default())));
+    program_data.extend_from_slice(&elf);
 
-        this.add_account(
-            programdata_address,
-            Account {
-                lamports: Rent::default().minimum_balance(program_data.len()).max(1),
-                data: program_data,
-                owner: solana_sdk::bpf_loader_upgradeable::id(),
-                executable: false,
-                rent_epoch: 0,
-            },
-        );
+    svm.set_account(
+        programdata_address,
+        Account {
+            lamports: svm
+                .minimum_balance_for_rent_exemption(program_data.len())
+                .max(1),
+            data: program_data,
+            owner: bpf_loader_upgradeable::id(),
+            executable: false,
+            rent_epoch: 0,
+        },
+    )
+    .unwrap();
 
-        let data = bincode::serialize(&UpgradeableLoaderState::Program {
-            programdata_address,
-        })
-        .unwrap();
+    let program_account_data = program_account_data(&programdata_address);
+    svm.set_account(
+        program_id,
+        Account {
+            lamports: svm
+                .minimum_balance_for_rent_exemption(program_account_data.len())
+                .max(1),
+            data: program_account_data,
+            owner: bpf_loader_upgradeable::id(),
+            executable: true,
+            rent_epoch: 0,
+        },
+    )
+    .unwrap();
+}
 
-        this.add_account(
-            program_id,
-            Account {
-                lamports: Rent::default().minimum_balance(data.len()).max(1),
-                data,
-                owner: solana_sdk::bpf_loader_upgradeable::id(),
-                executable: true,
-                rent_epoch: 0,
-            },
-        );
-    };
-    let warn_invalid_program_name = || {
-        let valid_program_names = default_shared_object_dirs()
-            .iter()
-            .filter_map(|dir| dir.read_dir().ok())
-            .flat_map(|read_dir| {
-                read_dir.filter_map(|entry| {
-                    let path = entry.ok()?.path();
-                    if !path.is_file() {
-                        return None;
-                    }
-                    match path.extension()?.to_str()? {
-                        "so" => Some(path.file_stem()?.to_os_string()),
-                        _ => None,
-                    }
-                })
-            })
-            .collect::<Vec<_>>();
-
-        if valid_program_names.is_empty() {
-            // This should be unreachable as `test-bpf` should guarantee at least one shared
-            // object exists somewhere.
-            warn!("No SBF shared objects found.");
-            return;
-        }
-
-        warn!(
-            "Possible bogus program name. Ensure the program name ({}) \
-                matches one of the following recognizable program names:",
-            program_name,
-        );
-        for name in valid_program_names {
-            warn!(" - {}", name.to_str().unwrap());
-        }
-    };
-
-    let program_file = find_file(&format!("{program_name}.so"));
-
-    #[allow(clippy::panic)]
-    match (prefer_bpf(), program_file) {
-        // If SBF is preferred (i.e., `test-sbf` is invoked) and a BPF shared object exists,
-        // use that as the program data.
-        (true, Some(file)) => add_bpf(program_test, file),
-
-        // Invalid: `test-sbf` invocation with no matching SBF shared object.
-        (true, None) => {
-            warn_invalid_program_name();
-            if true {
-                panic!(
-                    "{:?} curr: {:?}, bpf {:?}; sbf {:?}",
-                    default_shared_object_dirs(),
-                    std::env::current_dir().unwrap(),
-                    std::env::var("BPF_OUT_DIR"),
-                    std::env::var("SBF_OUT_DIR"),
-                );
-            }
-            panic!("Program file data not available for {program_name} ({program_id})");
-        }
-
-        // Invalid: regular `test` invocation without a processor.
-        (false, _) => {
-            panic!("Program processor not available for {program_name} ({program_id})");
-        }
+/// Bincode layout of `UpgradeableLoaderState::ProgramData`.
+fn program_data_metadata(upgrade_authority_address: Option<Pubkey>) -> Vec<u8> {
+    let mut metadata = vec![0; UpgradeableLoaderState::size_of_programdata_metadata()];
+    metadata[0..4].copy_from_slice(&3u32.to_le_bytes());
+    if let Some(authority) = upgrade_authority_address {
+        metadata[12] = 1;
+        metadata[13..45].copy_from_slice(authority.as_ref());
     }
+    metadata
+}
+
+/// Bincode layout of `UpgradeableLoaderState::Program`.
+fn program_account_data(programdata_address: &Pubkey) -> Vec<u8> {
+    let mut program_account_data = vec![0; UpgradeableLoaderState::size_of_program()];
+    program_account_data[0..4].copy_from_slice(&2u32.to_le_bytes());
+    program_account_data[4..36].copy_from_slice(programdata_address.as_ref());
+    program_account_data
 }
 
 pub fn find_file(filename: &str) -> Option<PathBuf> {
-    for dir in default_shared_object_dirs() {
-        let candidate = dir.join(filename);
-        if candidate.exists() {
-            return Some(candidate);
-        }
-    }
-    None
+    shared_object_dirs()
+        .into_iter()
+        .map(|dir| dir.join(filename))
+        .find(|candidate| candidate.exists())
 }
 
-fn default_shared_object_dirs() -> Vec<PathBuf> {
+fn shared_object_dirs() -> Vec<PathBuf> {
     let mut search_path = vec![];
-    if let Ok(bpf_out_dir) = std::env::var("BPF_OUT_DIR") {
-        search_path.push(PathBuf::from(bpf_out_dir));
-    } else if let Ok(bpf_out_dir) = std::env::var("SBF_OUT_DIR") {
-        search_path.push(PathBuf::from(bpf_out_dir));
+    for variable in ["SBF_OUT_DIR", "BPF_OUT_DIR"] {
+        if let Ok(out_dir) = std::env::var(variable) {
+            search_path.push(PathBuf::from(out_dir));
+        }
     }
-    search_path.push(PathBuf::from("../../tests/fixtures"));
-    if let Ok(dir) = std::env::current_dir() {
-        search_path.push(dir);
-    }
-    trace!("SBF .so search path: {:?}", search_path);
+    search_path.push(solana_workspace_dir().join("target/deploy"));
+    search_path.push(solana_workspace_dir().join("tests/fixtures"));
     search_path
 }

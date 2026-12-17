@@ -19,9 +19,14 @@ solana-devnet = []
 tilt-devnet = []
 tilt-devnet2 = [ "tilt-devnet" ]
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(target_os, values("solana"))',
+    'cfg(feature, values("anchor-debug", "custom-heap", "custom-panic"))',
+] }
+
 [dependencies]
 anchor-lang.workspace = true
 anchor-spl.workspace = true
-solana-program.workspace = true
-spl-tlv-account-resolution = "0.6.3"
-spl-transfer-hook-interface = "0.6.3"
+spl-tlv-account-resolution.workspace = true
+spl-transfer-hook-interface.workspace = true

@@ -1,19 +1,18 @@
 #![cfg(feature = "test-sbf")]
-#![feature(type_changing_struct_update)]
 
 use anchor_lang::prelude::*;
+use anchor_spl::associated_token::get_associated_token_address_with_program_id;
 use anchor_spl::token::{Token, TokenAccount};
 use example_native_token_transfers::{
     error::NTTError,
     instructions::{RedeemArgs, ReleaseInboundArgs},
 };
 use ntt_messages::mode::Mode;
-use solana_program::instruction::InstructionError;
-use solana_program_test::*;
-use solana_sdk::{
+use test_utils::sdk::vaa::Address;
+use test_utils::solana_types::instruction::InstructionError;
+use test_utils::solana_types::{
     pubkey::Pubkey, signature::Keypair, signer::Signer, transaction::TransactionError,
 };
-use spl_associated_token_account::get_associated_token_address_with_program_id;
 use test_utils::{
     common::{
         fixtures::{ANOTHER_CHAIN, OTHER_CHAIN, OTHER_TRANSCEIVER},
@@ -34,15 +33,14 @@ use test_utils::{
         },
     },
 };
-use wormhole_sdk::Address;
 
-#[tokio::test]
-async fn test_receive() {
+#[test]
+fn test_receive() {
     let recipient = Keypair::new();
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     // transfer tokens to custody account
-    spl_token::instruction::transfer_checked(
+    anchor_spl::token::spl_token::instruction::transfer_checked(
         &Token::id(),
         &test_data.user_token_account,
         &test_data.mint,
@@ -54,17 +52,15 @@ async fn test_receive() {
     )
     .unwrap()
     .submit_with_signers(&[&test_data.user], &mut ctx)
-    .await
     .unwrap();
 
-    spl_associated_token_account::instruction::create_associated_token_account(
+    anchor_spl::associated_token::spl_associated_token_account::instruction::create_associated_token_account(
         &ctx.payer.pubkey(),
         &recipient.pubkey(),
         &test_data.mint,
         &Token::id(),
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
     let recipient_token_account = get_associated_token_address_with_program_id(
@@ -77,12 +73,11 @@ async fn test_receive() {
 
     let vaa0 = post_vaa_helper(
         &good_ntt,
-        OTHER_CHAIN.into(),
+        OTHER_CHAIN,
         Address(OTHER_TRANSCEIVER),
         msg.clone(),
         &mut ctx,
-    )
-    .await;
+    );
 
     receive_message(
         &good_ntt,
@@ -96,7 +91,6 @@ async fn test_receive() {
         ),
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
     redeem(
@@ -112,10 +106,9 @@ async fn test_receive() {
         RedeemArgs {},
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
-    let token_account: TokenAccount = ctx.get_account_data_anchor(recipient_token_account).await;
+    let token_account: TokenAccount = ctx.get_account_data_anchor(recipient_token_account);
 
     assert_eq!(token_account.amount, 0);
 
@@ -132,10 +125,9 @@ async fn test_receive() {
         },
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
-    let token_account: TokenAccount = ctx.get_account_data_anchor(recipient_token_account).await;
+    let token_account: TokenAccount = ctx.get_account_data_anchor(recipient_token_account);
     assert_eq!(token_account.amount, 1000);
 
     // let's make sure we can't redeem again.
@@ -152,11 +144,10 @@ async fn test_receive() {
         },
     )
     .submit(&mut ctx)
-    .await
     .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(NTTError::TransferAlreadyRedeemed.into())
@@ -164,29 +155,27 @@ async fn test_receive() {
     );
 }
 
-#[tokio::test]
-async fn test_double_receive() {
+#[test]
+fn test_double_receive() {
     let recipient = Keypair::new();
-    let (mut ctx, _test_data) = setup(Mode::Locking).await;
+    let (mut ctx, _test_data) = setup(Mode::Locking);
 
     let msg = make_transfer_message(&good_ntt, [0u8; 32], 1000, &recipient.pubkey());
 
     let vaa0 = post_vaa_helper(
         &good_ntt,
-        OTHER_CHAIN.into(),
+        OTHER_CHAIN,
         Address(OTHER_TRANSCEIVER),
         msg.clone(),
         &mut ctx,
-    )
-    .await;
+    );
     let vaa1 = post_vaa_helper(
         &good_ntt,
-        OTHER_CHAIN.into(),
+        OTHER_CHAIN,
         Address(OTHER_TRANSCEIVER),
         msg,
         &mut ctx,
-    )
-    .await;
+    );
 
     receive_message(
         &good_ntt,
@@ -200,7 +189,6 @@ async fn test_double_receive() {
         ),
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
     let err = receive_message(
@@ -215,20 +203,19 @@ async fn test_double_receive() {
         ),
     )
     .submit(&mut ctx)
-    .await
     .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         // AccountAlreadyInUse
         TransactionError::InstructionError(0, InstructionError::Custom(0))
     );
 }
 
-#[tokio::test]
-async fn test_wrong_recipient_ntt_manager() {
+#[test]
+fn test_wrong_recipient_ntt_manager() {
     let recipient = Keypair::new();
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let mut msg = make_transfer_message(&good_ntt, [0u8; 32], 1000, &recipient.pubkey());
 
@@ -236,12 +223,11 @@ async fn test_wrong_recipient_ntt_manager() {
 
     let vaa0 = post_vaa_helper(
         &good_ntt,
-        OTHER_CHAIN.into(),
+        OTHER_CHAIN,
         Address(OTHER_TRANSCEIVER),
         msg.clone(),
         &mut ctx,
-    )
-    .await;
+    );
 
     receive_message(
         &good_ntt,
@@ -255,7 +241,6 @@ async fn test_wrong_recipient_ntt_manager() {
         ),
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
     let err = redeem(
@@ -271,11 +256,10 @@ async fn test_wrong_recipient_ntt_manager() {
         RedeemArgs {},
     )
     .submit(&mut ctx)
-    .await
     .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(NTTError::InvalidRecipientNttManager.into())
@@ -283,21 +267,20 @@ async fn test_wrong_recipient_ntt_manager() {
     );
 }
 
-#[tokio::test]
-async fn test_wrong_transceiver_peer() {
+#[test]
+fn test_wrong_transceiver_peer() {
     let recipient = Keypair::new();
-    let (mut ctx, _test_data) = setup(Mode::Locking).await;
+    let (mut ctx, _test_data) = setup(Mode::Locking);
 
     let msg = make_transfer_message(&good_ntt, [0u8; 32], 1000, &recipient.pubkey());
 
     let vaa0 = post_vaa_helper(
         &good_ntt,
-        OTHER_CHAIN.into(),
+        OTHER_CHAIN,
         Address(Pubkey::new_unique().to_bytes()), // not the expected transceiver
         msg.clone(),
         &mut ctx,
-    )
-    .await;
+    );
 
     let err = receive_message(
         &good_ntt,
@@ -311,11 +294,10 @@ async fn test_wrong_transceiver_peer() {
         ),
     )
     .submit(&mut ctx)
-    .await
     .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(NTTError::InvalidTransceiverPeer.into())
@@ -323,10 +305,10 @@ async fn test_wrong_transceiver_peer() {
     );
 }
 
-#[tokio::test]
-async fn test_wrong_manager_peer() {
+#[test]
+fn test_wrong_manager_peer() {
     let recipient = Keypair::new();
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let mut msg = make_transfer_message(&good_ntt, [0u8; 32], 1000, &recipient.pubkey());
 
@@ -334,12 +316,11 @@ async fn test_wrong_manager_peer() {
 
     let vaa0 = post_vaa_helper(
         &good_ntt,
-        OTHER_CHAIN.into(),
+        OTHER_CHAIN,
         Address(OTHER_TRANSCEIVER),
         msg.clone(),
         &mut ctx,
-    )
-    .await;
+    );
 
     receive_message(
         &good_ntt,
@@ -353,7 +334,6 @@ async fn test_wrong_manager_peer() {
         ),
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
     let err = redeem(
@@ -369,11 +349,10 @@ async fn test_wrong_manager_peer() {
         RedeemArgs {},
     )
     .submit(&mut ctx)
-    .await
     .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(NTTError::InvalidNttManagerPeer.into())
@@ -381,21 +360,20 @@ async fn test_wrong_manager_peer() {
     );
 }
 
-#[tokio::test]
-async fn test_wrong_inbox_item() {
+#[test]
+fn test_wrong_inbox_item() {
     let recipient = Keypair::new();
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let msg = make_transfer_message(&good_ntt, [0u8; 32], 1000, &recipient.pubkey());
 
     let vaa0 = post_vaa_helper(
         &good_ntt,
-        OTHER_CHAIN.into(),
+        OTHER_CHAIN,
         Address(OTHER_TRANSCEIVER),
         msg.clone(),
         &mut ctx,
-    )
-    .await;
+    );
 
     receive_message(
         &good_ntt,
@@ -409,7 +387,6 @@ async fn test_wrong_inbox_item() {
         ),
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
     // use 'ANOTHER_CHAIN' inbox item account here
@@ -425,11 +402,10 @@ async fn test_wrong_inbox_item() {
 
     let err = redeem(&good_ntt, redeem_accs, RedeemArgs {})
         .submit(&mut ctx)
-        .await
         .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(ErrorCode::ConstraintSeeds.into())

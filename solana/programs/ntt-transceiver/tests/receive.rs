@@ -1,7 +1,7 @@
 #![cfg(feature = "test-sbf")]
-#![feature(type_changing_struct_update)]
 
 use anchor_lang::prelude::*;
+use anchor_spl::associated_token::get_associated_token_address_with_program_id;
 use anchor_spl::token::{Token, TokenAccount};
 use example_native_token_transfers::{
     error::NTTError,
@@ -9,12 +9,11 @@ use example_native_token_transfers::{
 };
 use ntt_messages::mode::Mode;
 use ntt_transceiver::vaa_body::VaaBodyData;
-use solana_program::instruction::InstructionError;
-use solana_program_test::*;
-use solana_sdk::{
+use test_utils::sdk::vaa::{vaa_body_hash, Address};
+use test_utils::solana_types::instruction::InstructionError;
+use test_utils::solana_types::{
     pubkey::Pubkey, signature::Keypair, signer::Signer, transaction::TransactionError,
 };
-use spl_associated_token_account::get_associated_token_address_with_program_id;
 use test_utils::{
     common::{
         fixtures::{ANOTHER_CHAIN, OTHER_CHAIN, OTHER_TRANSCEIVER},
@@ -42,15 +41,14 @@ use test_utils::{
         },
     },
 };
-use wormhole_sdk::{vaa::digest, Address};
 
-#[tokio::test]
-async fn test_receive_instruction_data() {
+#[test]
+fn test_receive_instruction_data() {
     let recipient = Keypair::new();
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     // transfer tokens to custody account
-    spl_token::instruction::transfer_checked(
+    anchor_spl::token::spl_token::instruction::transfer_checked(
         &Token::id(),
         &test_data.user_token_account,
         &test_data.mint,
@@ -62,17 +60,15 @@ async fn test_receive_instruction_data() {
     )
     .unwrap()
     .submit_with_signers(&[&test_data.user], &mut ctx)
-    .await
     .unwrap();
 
-    spl_associated_token_account::instruction::create_associated_token_account(
+    anchor_spl::associated_token::spl_associated_token_account::instruction::create_associated_token_account(
         &ctx.payer.pubkey(),
         &recipient.pubkey(),
         &test_data.mint,
         &Token::id(),
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
     let recipient_token_account = get_associated_token_address_with_program_id(
@@ -85,12 +81,11 @@ async fn test_receive_instruction_data() {
 
     let (guardian_signatures, guardian_set_index, span) = post_vaa_helper(
         &good_ntt_transceiver,
-        OTHER_CHAIN.into(),
+        OTHER_CHAIN,
         Address(OTHER_TRANSCEIVER),
         msg.clone(),
         &mut ctx,
-    )
-    .await;
+    );
 
     receive_message_instruction_data(
         &good_ntt,
@@ -107,10 +102,9 @@ async fn test_receive_instruction_data() {
         VaaBodyData { span },
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
-    close_signatures(&good_ntt_transceiver, &mut ctx, &guardian_signatures).await;
+    close_signatures(&good_ntt_transceiver, &mut ctx, &guardian_signatures);
 
     redeem(
         &good_ntt,
@@ -125,10 +119,9 @@ async fn test_receive_instruction_data() {
         RedeemArgs {},
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
-    let token_account: TokenAccount = ctx.get_account_data_anchor(recipient_token_account).await;
+    let token_account: TokenAccount = ctx.get_account_data_anchor(recipient_token_account);
 
     assert_eq!(token_account.amount, 0);
 
@@ -145,10 +138,9 @@ async fn test_receive_instruction_data() {
         },
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
-    let token_account: TokenAccount = ctx.get_account_data_anchor(recipient_token_account).await;
+    let token_account: TokenAccount = ctx.get_account_data_anchor(recipient_token_account);
     assert_eq!(token_account.amount, 1000);
 
     // let's make sure we can't redeem again.
@@ -165,11 +157,10 @@ async fn test_receive_instruction_data() {
         },
     )
     .submit(&mut ctx)
-    .await
     .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(NTTError::TransferAlreadyRedeemed.into())
@@ -177,13 +168,13 @@ async fn test_receive_instruction_data() {
     );
 }
 
-#[tokio::test]
-async fn test_receive_message_account() {
+#[test]
+fn test_receive_message_account() {
     let recipient = Keypair::new();
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     // transfer tokens to custody account
-    spl_token::instruction::transfer_checked(
+    anchor_spl::token::spl_token::instruction::transfer_checked(
         &Token::id(),
         &test_data.user_token_account,
         &test_data.mint,
@@ -195,17 +186,15 @@ async fn test_receive_message_account() {
     )
     .unwrap()
     .submit_with_signers(&[&test_data.user], &mut ctx)
-    .await
     .unwrap();
 
-    spl_associated_token_account::instruction::create_associated_token_account(
+    anchor_spl::associated_token::spl_associated_token_account::instruction::create_associated_token_account(
         &ctx.payer.pubkey(),
         &recipient.pubkey(),
         &test_data.mint,
         &Token::id(),
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
     let recipient_token_account = get_associated_token_address_with_program_id(
@@ -218,15 +207,14 @@ async fn test_receive_message_account() {
 
     let (guardian_signatures, guardian_set_index, vaa_body) = post_vaa_helper(
         &good_ntt_transceiver,
-        OTHER_CHAIN.into(),
+        OTHER_CHAIN,
         Address(OTHER_TRANSCEIVER),
         msg.clone(),
         &mut ctx,
-    )
-    .await;
+    );
 
     // arbitrary seed to identify this message
-    let seed = u64::from_be_bytes(digest(&vaa_body).unwrap().hash[24..].try_into().unwrap());
+    let seed = u64::from_be_bytes(vaa_body_hash(&vaa_body)[24..].try_into().unwrap());
 
     post_unverified_message_account(
         &good_ntt_transceiver,
@@ -237,7 +225,6 @@ async fn test_receive_message_account() {
         vaa_body,
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
     receive_message_account(
@@ -255,10 +242,9 @@ async fn test_receive_message_account() {
         seed,
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
-    close_signatures(&good_ntt_transceiver, &mut ctx, &guardian_signatures).await;
+    close_signatures(&good_ntt_transceiver, &mut ctx, &guardian_signatures);
 
     redeem(
         &good_ntt,
@@ -273,10 +259,9 @@ async fn test_receive_message_account() {
         RedeemArgs {},
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
-    let token_account: TokenAccount = ctx.get_account_data_anchor(recipient_token_account).await;
+    let token_account: TokenAccount = ctx.get_account_data_anchor(recipient_token_account);
 
     assert_eq!(token_account.amount, 0);
 
@@ -293,10 +278,9 @@ async fn test_receive_message_account() {
         },
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
-    let token_account: TokenAccount = ctx.get_account_data_anchor(recipient_token_account).await;
+    let token_account: TokenAccount = ctx.get_account_data_anchor(recipient_token_account);
     assert_eq!(token_account.amount, 1000);
 
     // let's make sure we can't redeem again.
@@ -313,11 +297,10 @@ async fn test_receive_message_account() {
         },
     )
     .submit(&mut ctx)
-    .await
     .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(NTTError::TransferAlreadyRedeemed.into())
@@ -325,29 +308,27 @@ async fn test_receive_message_account() {
     );
 }
 
-#[tokio::test]
-async fn test_double_receive() {
+#[test]
+fn test_double_receive() {
     let recipient = Keypair::new();
-    let (mut ctx, _test_data) = setup(Mode::Locking).await;
+    let (mut ctx, _test_data) = setup(Mode::Locking);
 
     let msg = make_transfer_message(&good_ntt, [0u8; 32], 1000, &recipient.pubkey());
 
     let (guardian_signatures0, guardian_set_index0, span0) = post_vaa_helper(
         &good_ntt_transceiver,
-        OTHER_CHAIN.into(),
+        OTHER_CHAIN,
         Address(OTHER_TRANSCEIVER),
         msg.clone(),
         &mut ctx,
-    )
-    .await;
+    );
     let (guardian_signatures1, guardian_set_index1, span1) = post_vaa_helper(
         &good_ntt_transceiver,
-        OTHER_CHAIN.into(),
+        OTHER_CHAIN,
         Address(OTHER_TRANSCEIVER),
         msg,
         &mut ctx,
-    )
-    .await;
+    );
 
     receive_message_instruction_data(
         &good_ntt,
@@ -364,7 +345,6 @@ async fn test_double_receive() {
         VaaBodyData { span: span0 },
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
     let err = receive_message_instruction_data(
@@ -382,23 +362,22 @@ async fn test_double_receive() {
         VaaBodyData { span: span1 },
     )
     .submit(&mut ctx)
-    .await
     .unwrap_err();
 
-    close_signatures(&good_ntt_transceiver, &mut ctx, &guardian_signatures0).await;
-    close_signatures(&good_ntt_transceiver, &mut ctx, &guardian_signatures1).await;
+    close_signatures(&good_ntt_transceiver, &mut ctx, &guardian_signatures0);
+    close_signatures(&good_ntt_transceiver, &mut ctx, &guardian_signatures1);
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         // AccountAlreadyInUse
         TransactionError::InstructionError(0, InstructionError::Custom(0))
     );
 }
 
-#[tokio::test]
-async fn test_wrong_recipient_ntt_manager() {
+#[test]
+fn test_wrong_recipient_ntt_manager() {
     let recipient = Keypair::new();
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let mut msg = make_transfer_message(&good_ntt, [0u8; 32], 1000, &recipient.pubkey());
 
@@ -406,12 +385,11 @@ async fn test_wrong_recipient_ntt_manager() {
 
     let (guardian_signatures, guardian_set_index, span) = post_vaa_helper(
         &good_ntt_transceiver,
-        OTHER_CHAIN.into(),
+        OTHER_CHAIN,
         Address(OTHER_TRANSCEIVER),
         msg.clone(),
         &mut ctx,
-    )
-    .await;
+    );
 
     receive_message_instruction_data(
         &good_ntt,
@@ -428,10 +406,9 @@ async fn test_wrong_recipient_ntt_manager() {
         VaaBodyData { span },
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
-    close_signatures(&good_ntt_transceiver, &mut ctx, &guardian_signatures).await;
+    close_signatures(&good_ntt_transceiver, &mut ctx, &guardian_signatures);
 
     let err = redeem(
         &good_ntt,
@@ -446,11 +423,10 @@ async fn test_wrong_recipient_ntt_manager() {
         RedeemArgs {},
     )
     .submit(&mut ctx)
-    .await
     .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(NTTError::InvalidRecipientNttManager.into())
@@ -458,21 +434,20 @@ async fn test_wrong_recipient_ntt_manager() {
     );
 }
 
-#[tokio::test]
-async fn test_wrong_transceiver_peer() {
+#[test]
+fn test_wrong_transceiver_peer() {
     let recipient = Keypair::new();
-    let (mut ctx, _test_data) = setup(Mode::Locking).await;
+    let (mut ctx, _test_data) = setup(Mode::Locking);
 
     let msg = make_transfer_message(&good_ntt, [0u8; 32], 1000, &recipient.pubkey());
 
     let (guardian_signatures, guardian_set_index, span) = post_vaa_helper(
         &good_ntt_transceiver,
-        OTHER_CHAIN.into(),
+        OTHER_CHAIN,
         Address(Pubkey::new_unique().to_bytes()), // not the expected transceiver
         msg.clone(),
         &mut ctx,
-    )
-    .await;
+    );
 
     let err = receive_message_instruction_data(
         &good_ntt,
@@ -489,13 +464,12 @@ async fn test_wrong_transceiver_peer() {
         VaaBodyData { span },
     )
     .submit(&mut ctx)
-    .await
     .unwrap_err();
 
-    close_signatures(&good_ntt_transceiver, &mut ctx, &guardian_signatures).await;
+    close_signatures(&good_ntt_transceiver, &mut ctx, &guardian_signatures);
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(NTTError::InvalidTransceiverPeer.into())
@@ -503,10 +477,10 @@ async fn test_wrong_transceiver_peer() {
     );
 }
 
-#[tokio::test]
-async fn test_wrong_manager_peer() {
+#[test]
+fn test_wrong_manager_peer() {
     let recipient = Keypair::new();
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let mut msg = make_transfer_message(&good_ntt, [0u8; 32], 1000, &recipient.pubkey());
 
@@ -514,12 +488,11 @@ async fn test_wrong_manager_peer() {
 
     let (guardian_signatures, guardian_set_index, span) = post_vaa_helper(
         &good_ntt_transceiver,
-        OTHER_CHAIN.into(),
+        OTHER_CHAIN,
         Address(OTHER_TRANSCEIVER),
         msg.clone(),
         &mut ctx,
-    )
-    .await;
+    );
 
     receive_message_instruction_data(
         &good_ntt,
@@ -536,10 +509,9 @@ async fn test_wrong_manager_peer() {
         VaaBodyData { span },
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
-    close_signatures(&good_ntt_transceiver, &mut ctx, &guardian_signatures).await;
+    close_signatures(&good_ntt_transceiver, &mut ctx, &guardian_signatures);
 
     let err = redeem(
         &good_ntt,
@@ -554,11 +526,10 @@ async fn test_wrong_manager_peer() {
         RedeemArgs {},
     )
     .submit(&mut ctx)
-    .await
     .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(NTTError::InvalidNttManagerPeer.into())
@@ -566,21 +537,20 @@ async fn test_wrong_manager_peer() {
     );
 }
 
-#[tokio::test]
-async fn test_wrong_inbox_item() {
+#[test]
+fn test_wrong_inbox_item() {
     let recipient = Keypair::new();
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let msg = make_transfer_message(&good_ntt, [0u8; 32], 1000, &recipient.pubkey());
 
     let (guardian_signatures, guardian_set_index, span) = post_vaa_helper(
         &good_ntt_transceiver,
-        OTHER_CHAIN.into(),
+        OTHER_CHAIN,
         Address(OTHER_TRANSCEIVER),
         msg.clone(),
         &mut ctx,
-    )
-    .await;
+    );
 
     receive_message_instruction_data(
         &good_ntt,
@@ -597,10 +567,9 @@ async fn test_wrong_inbox_item() {
         VaaBodyData { span },
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
-    close_signatures(&good_ntt_transceiver, &mut ctx, &guardian_signatures).await;
+    close_signatures(&good_ntt_transceiver, &mut ctx, &guardian_signatures);
 
     // use 'ANOTHER_CHAIN' inbox item account here
     let mut redeem_accs = init_redeem_accs(
@@ -615,11 +584,10 @@ async fn test_wrong_inbox_item() {
 
     let err = redeem(&good_ntt, redeem_accs, RedeemArgs {})
         .submit(&mut ctx)
-        .await
         .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(ErrorCode::ConstraintSeeds.into())

@@ -1,7 +1,7 @@
+use crate::solana_types::instruction::Instruction;
 use anchor_lang::{prelude::*, InstructionData, ToAccountMetas};
 use example_native_token_transfers::accounts::NotPausedConfig;
 use ntt_transceiver::wormhole::instructions::ReleaseOutboundArgs;
-use solana_sdk::instruction::Instruction;
 
 use crate::sdk::{
     accounts::NTT,

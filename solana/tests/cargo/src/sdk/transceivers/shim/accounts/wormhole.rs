@@ -1,6 +1,6 @@
+use crate::solana_types::sysvar;
 use anchor_lang::prelude::*;
 use ntt_transceiver::accounts::WormholeAccounts;
-use solana_sdk::sysvar::SysvarId;
 
 use crate::sdk::accounts::NTT;
 
@@ -15,7 +15,7 @@ pub fn wormhole_accounts(ntt: &NTT, ntt_transceiver: &NTTTransceiver) -> Wormhol
         system_program: System::id(),
         post_message_shim: ntt_transceiver.post_message_shim().program,
         wormhole_post_message_shim_ea: ntt_transceiver.post_message_shim().event_authority(),
-        clock: Clock::id(),
-        rent: Rent::id(),
+        clock: sysvar::clock::id(),
+        rent: sysvar::rent::id(),
     }
 }

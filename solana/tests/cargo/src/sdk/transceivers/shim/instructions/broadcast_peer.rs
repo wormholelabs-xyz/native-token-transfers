@@ -1,6 +1,6 @@
+use crate::solana_types::instruction::Instruction;
 use anchor_lang::{prelude::*, InstructionData};
 use ntt_transceiver::wormhole::instructions::BroadcastPeerArgs;
-use solana_program::instruction::Instruction;
 
 use crate::sdk::{
     accounts::NTT,

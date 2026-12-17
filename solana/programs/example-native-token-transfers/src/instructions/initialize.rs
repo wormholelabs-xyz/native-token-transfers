@@ -1,13 +1,13 @@
 use anchor_lang::prelude::*;
 use anchor_spl::{associated_token::AssociatedToken, token_interface};
 use ntt_messages::{chain_id::ChainId, mode::Mode};
-use wormhole_solana_utils::cpi::bpf_loader_upgradeable::BpfLoaderUpgradeable;
 
 #[cfg(feature = "idl-build")]
 use crate::messages::Hack;
 
 use crate::{
     bitmap::Bitmap,
+    bpf_loader_upgradeable::BpfLoaderUpgradeable,
     config::Config,
     error::NTTError,
     queue::{outbox::OutboxRateLimit, rate_limit::RateLimitState},
@@ -41,8 +41,8 @@ pub struct Initialize<'info> {
 
     #[account(
         constraint = args.mode == Mode::Locking
-            || mint.mint_authority.unwrap() == multisig_token_authority.as_ref().map_or(
-                token_authority.key(),
+            || mint.mint_authority.unwrap() == multisig_token_authority.as_ref().map_or_else(
+                || token_authority.key(),
                 |multisig_token_authority| multisig_token_authority.key()
             ) @ NTTError::InvalidMintAuthority
     )]
@@ -67,7 +67,7 @@ pub struct Initialize<'info> {
     ///
     /// TODO: Using `UncheckedAccount` here leads to "Access violation in stack frame ...".
     /// Could refactor code to use `Box<_>` to reduce stack size.
-    pub token_authority: AccountInfo<'info>,
+    pub token_authority: UncheckedAccount<'info>,
 
     #[account(
         constraint = multisig_token_authority.m == 1

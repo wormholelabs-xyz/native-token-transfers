@@ -1,6 +1,6 @@
 use anchor_lang::prelude::*;
 
-use wormhole_anchor_sdk::wormhole;
+use wormhole_core_bridge_interface as wormhole;
 use wormhole_io::TypePrefixedPayload;
 
 cfg_if::cfg_if! {
@@ -29,7 +29,7 @@ pub struct WormholeAccounts<'info> {
     /// CHECK: account will be checked and maybe initialized by the wormhole core bridge
     pub sequence: UncheckedAccount<'info>,
 
-    pub program: Program<'info, wormhole::program::Wormhole>,
+    pub program: Program<'info, wormhole::Wormhole>,
 
     pub system_program: Program<'info, System>,
 
@@ -73,7 +73,7 @@ pub fn post_message<'info, A: TypePrefixedPayload>(
     ];
 
     wormhole::post_message(
-        CpiContext::new_with_signer(wormhole.program.to_account_info(), ix, &seeds.concat()),
+        CpiContext::new_with_signer(wormhole.program.key(), ix, &seeds.concat()),
         batch_id,
         TypePrefixedPayload::to_vec_payload(payload),
         FINALITY,
@@ -91,7 +91,7 @@ fn pay_wormhole_fee<'info>(
     if wormhole.bridge.fee() > 0 {
         anchor_lang::system_program::transfer(
             CpiContext::new(
-                wormhole.system_program.to_account_info(),
+                wormhole.system_program.key(),
                 anchor_lang::system_program::Transfer {
                     from: payer.to_account_info(),
                     to: wormhole.fee_collector.to_account_info(),

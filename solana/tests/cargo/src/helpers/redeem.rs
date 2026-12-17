@@ -1,7 +1,7 @@
+use crate::common::submit::ProgramTestContext;
+use crate::solana_types::signer::Signer;
 use example_native_token_transfers::transfer::Payload;
 use ntt_messages::{ntt::NativeTokenTransfer, ntt_manager::NttManagerMessage};
-use solana_program_test::ProgramTestContext;
-use solana_sdk::signer::Signer;
 
 use crate::{
     common::fixtures::TestData,

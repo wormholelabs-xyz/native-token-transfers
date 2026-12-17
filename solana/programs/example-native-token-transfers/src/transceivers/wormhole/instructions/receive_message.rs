@@ -6,7 +6,7 @@ use ntt_messages::{
     transceiver::{TransceiverMessage, TransceiverMessageData},
     transceivers::wormhole::WormholeTransceiver,
 };
-use wormhole_anchor_sdk::wormhole::PostedVaa;
+use wormhole_core_bridge_interface::PostedVaa;
 
 use crate::{
     config::*, error::NTTError, messages::ValidatedTransceiverMessage,

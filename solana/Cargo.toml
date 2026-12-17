@@ -7,6 +7,10 @@ resolver = "2"
 
 [workspace.lints.rust]
 warnings = "deny"
+unexpected_cfgs = { level = "deny", check-cfg = [
+    'cfg(target_os, values("solana"))',
+    'cfg(feature, values("anchor-debug", "custom-heap", "custom-panic"))',
+] }
 
 # Lints to improve security
 [workspace.lints.clippy]
@@ -23,9 +27,9 @@ integer_division = "deny"
 cast_possible_wrap = "deny"
 cast_precision_loss = "deny"
 cast_sign_loss = "deny"
-unchecked_duration_subtraction = "deny"
+unchecked_time_subtraction = "deny"
 or_fun_call = "deny"
-overflow_check_conditional = "deny"
+panicking_overflow_checks = "deny"
 modulo_one = "deny"
 manual_slice_size_calculation = "deny"
 large_stack_arrays = "deny"
@@ -43,21 +47,17 @@ cast_abs_to_unsigned = "deny"
 
 [workspace.dependencies]
 wormhole-io = "0.1.3"
-wormhole-solana-utils = "0.2.0-alpha.15"
 
-anchor-lang = "0.29.0"
-anchor-spl = "0.29.0"
-solana-program = "=1.18.26"
-solana-program-runtime = "=1.18.26"
-solana-program-test = "=1.18.26"
-solana-banks-interface = "=1.18.26"
-solana-address-lookup-table-program = "=1.18.26"
-spl-token = "4.0.0"
-spl-token-2022 = "3.0.2"
+anchor-lang = { version = "=1.2.2", default-features = false, features = ["solana-v4"] }
+anchor-spl = { version = "=1.2.2", default-features = false, features = ["solana-v4", "associated_token", "mint", "token", "token_2022"] }
+solana-address-lookup-table-interface = { version = "=3.2.0", features = ["bincode"] }
+solana-keccak-hasher = { version = "=3.1.0", features = ["sha3"] }
+spl-token-2022 = { version = "=11.1.0", default-features = false, features = ["no-entrypoint"] }
+spl-tlv-account-resolution = "=0.11.4"
+spl-transfer-hook-interface = "=2.1.0"
 
-wormhole-anchor-sdk = { git = "https://github.com/wormhole-foundation/wormhole-scaffolding.git", rev = "1e5f6d6db2e1d77cca291cd77b5b2e05e97b905e", default-features = false }
-wormhole-sdk = { git = "https://github.com/wormhole-foundation/wormhole", rev = "eee4641" }
-serde_wormhole = { git = "https://github.com/wormhole-foundation/wormhole", rev = "eee4641" }
+litesvm = { version = "=0.18.4", features = ["precompiles"] }
+solana-sha256-hasher = { version = "=3.1.0", features = ["sha2"] }
 
 hex = "0.4.3"
 cfg-if = "1.0"

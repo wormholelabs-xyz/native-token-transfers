@@ -1,5 +1,4 @@
 #![cfg(feature = "test-sbf")]
-#![feature(type_changing_struct_update)]
 
 use anchor_lang::prelude::{Clock, ErrorCode, Pubkey};
 use anchor_spl::token::{Mint, TokenAccount};
@@ -16,8 +15,8 @@ use ntt_messages::{
     transceiver::TransceiverMessage, transceivers::wormhole::WormholeTransceiver,
     trimmed_amount::TrimmedAmount,
 };
-use solana_program_test::*;
-use solana_sdk::{
+use test_utils::common::submit::ProgramTestContext;
+use test_utils::solana_types::{
     instruction::InstructionError, signature::Keypair, signer::Signer,
     transaction::TransactionError,
 };
@@ -43,50 +42,48 @@ use test_utils::{
         },
     },
 };
-use wormhole_anchor_sdk::wormhole::PostedVaa;
+use wormhole_core_bridge_interface::PostedVaa;
 
-#[tokio::test]
-pub async fn test_transfer_locking() {
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
-    test_transfer(&mut ctx, &test_data, Mode::Locking).await;
+#[test]
+pub fn test_transfer_locking() {
+    let (mut ctx, test_data) = setup(Mode::Locking);
+    test_transfer(&mut ctx, &test_data, Mode::Locking);
 }
 
-#[tokio::test]
-pub async fn test_transfer_burning() {
-    let (mut ctx, test_data) = setup(Mode::Burning).await;
-    test_transfer(&mut ctx, &test_data, Mode::Burning).await;
+#[test]
+pub fn test_transfer_burning() {
+    let (mut ctx, test_data) = setup(Mode::Burning);
+    test_transfer(&mut ctx, &test_data, Mode::Burning);
 }
 
-#[tokio::test]
-pub async fn test_transfer_locking_with_transfer_fee() {
-    let (mut ctx, test_data) = setup_with_transfer_fee(Mode::Locking).await;
+#[test]
+pub fn test_transfer_locking_with_transfer_fee() {
+    let (mut ctx, test_data) = setup_with_transfer_fee(Mode::Locking);
     test_transfer_with_transfer_fee(
         &mut ctx,
         &test_data,
         Mode::Locking,
         NTTError::BadAmountAfterTransfer.into(),
-    )
-    .await;
+    );
 }
 
-#[tokio::test]
-pub async fn test_transfer_burning_with_transfer_fee() {
-    let (mut ctx, test_data) = setup_with_transfer_fee(Mode::Burning).await;
+#[test]
+pub fn test_transfer_burning_with_transfer_fee() {
+    let (mut ctx, test_data) = setup_with_transfer_fee(Mode::Burning);
     test_transfer_with_transfer_fee(
         &mut ctx,
         &test_data,
         Mode::Burning,
-        spl_token::error::TokenError::InsufficientFunds as u32,
-    )
-    .await;
+        anchor_spl::token::spl_token::error::TokenError::InsufficientFunds as u32,
+    );
 }
 
 /// This tests the happy path of a transfer, with all the relevant account checks.
 /// Written as a helper function so both modes can be tested.
-async fn test_transfer(ctx: &mut ProgramTestContext, test_data: &TestData, mode: Mode) {
+fn test_transfer(ctx: &mut ProgramTestContext, test_data: &TestData, mode: Mode) {
     let outbox_item = Keypair::new();
 
-    let clock: Clock = ctx.banks_client.get_sysvar().await.unwrap();
+    let clock: Clock = ctx.banks_client.get_clock();
 
     let (accs, args) =
         init_transfer_accs_args(&good_ntt, ctx, test_data, outbox_item.pubkey(), 154, false);
@@ -98,14 +95,12 @@ async fn test_transfer(ctx: &mut ProgramTestContext, test_data: &TestData, mode:
         &args,
     )
     .submit_with_signers(&[&test_data.user], ctx)
-    .await
     .unwrap();
     transfer(&good_ntt, accs, args, mode)
         .submit_with_signers(&[&outbox_item], ctx)
-        .await
         .unwrap();
 
-    let outbox_item_account: OutboxItem = ctx.get_account_data_anchor(outbox_item.pubkey()).await;
+    let outbox_item_account: OutboxItem = ctx.get_account_data_anchor(outbox_item.pubkey());
 
     assert_eq!(
         outbox_item_account,
@@ -135,11 +130,9 @@ async fn test_transfer(ctx: &mut ProgramTestContext, test_data: &TestData, mode:
         },
     )
     .submit(ctx)
-    .await
     .unwrap();
 
-    let outbox_item_account_after: OutboxItem =
-        ctx.get_account_data_anchor(outbox_item.pubkey()).await;
+    let outbox_item_account_after: OutboxItem = ctx.get_account_data_anchor(outbox_item.pubkey());
 
     // make sure the outbox item is now released, but nothing else has changed
     assert_eq!(
@@ -158,7 +151,7 @@ async fn test_transfer(ctx: &mut ProgramTestContext, test_data: &TestData, mode:
     // the unchecked deserialiser.
     // TODO: update the sdk to export PostedMessage
     let msg: PostedVaa<TransceiverMessage<WormholeTransceiver, NativeTokenTransfer<Payload>>> =
-        ctx.get_account_data_anchor_unchecked(wh_message).await;
+        ctx.get_account_data_anchor_unchecked(wh_message);
 
     let transceiver_message = msg.data();
 
@@ -186,7 +179,7 @@ async fn test_transfer(ctx: &mut ProgramTestContext, test_data: &TestData, mode:
     );
 }
 
-async fn test_transfer_with_transfer_fee(
+fn test_transfer_with_transfer_fee(
     ctx: &mut ProgramTestContext,
     test_data: &TestData,
     mode: Mode,
@@ -205,21 +198,19 @@ async fn test_transfer_with_transfer_fee(
         &spl_token_2022::id(),
     )
     .submit_with_signers(&[&test_data.user], ctx)
-    .await
     .unwrap();
     let err = transfer_with_token_program_id(&good_ntt, accs, args, mode, &spl_token_2022::id())
         .submit_with_signers(&[&outbox_item], ctx)
-        .await
         .unwrap_err();
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(0, InstructionError::Custom(error_code))
     );
 }
 
-#[tokio::test]
-async fn test_burn_mode_burns_tokens() {
-    let (mut ctx, test_data) = setup(Mode::Burning).await;
+#[test]
+fn test_burn_mode_burns_tokens() {
+    let (mut ctx, test_data) = setup(Mode::Burning);
 
     let outbox_item = Keypair::new();
 
@@ -232,11 +223,10 @@ async fn test_burn_mode_burns_tokens() {
         false,
     );
 
-    let mint_before: Mint = ctx.get_account_data_anchor(test_data.mint).await;
+    let mint_before: Mint = ctx.get_account_data_anchor(test_data.mint);
 
-    let token_account_before: TokenAccount = ctx
-        .get_account_data_anchor(test_data.user_token_account)
-        .await;
+    let token_account_before: TokenAccount =
+        ctx.get_account_data_anchor(test_data.user_token_account);
 
     approve_token_authority(
         &good_ntt,
@@ -245,18 +235,15 @@ async fn test_burn_mode_burns_tokens() {
         &args,
     )
     .submit_with_signers(&[&test_data.user], &mut ctx)
-    .await
     .unwrap();
     transfer(&good_ntt, accs, args, Mode::Burning)
         .submit_with_signers(&[&outbox_item], &mut ctx)
-        .await
         .unwrap();
 
-    let mint_after: Mint = ctx.get_account_data_anchor(test_data.mint).await;
+    let mint_after: Mint = ctx.get_account_data_anchor(test_data.mint);
 
-    let token_account_after: TokenAccount = ctx
-        .get_account_data_anchor(test_data.user_token_account)
-        .await;
+    let token_account_after: TokenAccount =
+        ctx.get_account_data_anchor(test_data.user_token_account);
 
     // NOTE: we transfer 105, but only 100 gets burned (token is 9 decimals, and
     // gets trimmed to 8)
@@ -268,9 +255,9 @@ async fn test_burn_mode_burns_tokens() {
     );
 }
 
-#[tokio::test]
-async fn locking_mode_locks_tokens() {
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+#[test]
+fn locking_mode_locks_tokens() {
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let outbox_item = Keypair::new();
 
@@ -283,15 +270,13 @@ async fn locking_mode_locks_tokens() {
         false,
     );
 
-    let token_account_before: TokenAccount = ctx
-        .get_account_data_anchor(test_data.user_token_account)
-        .await;
+    let token_account_before: TokenAccount =
+        ctx.get_account_data_anchor(test_data.user_token_account);
 
-    let custody_account_before: TokenAccount = ctx
-        .get_account_data_anchor(good_ntt.custody(&test_data.mint))
-        .await;
+    let custody_account_before: TokenAccount =
+        ctx.get_account_data_anchor(good_ntt.custody(&test_data.mint));
 
-    let mint_before: Mint = ctx.get_account_data_anchor(test_data.mint).await;
+    let mint_before: Mint = ctx.get_account_data_anchor(test_data.mint);
 
     approve_token_authority(
         &good_ntt,
@@ -300,22 +285,18 @@ async fn locking_mode_locks_tokens() {
         &args,
     )
     .submit_with_signers(&[&test_data.user], &mut ctx)
-    .await
     .unwrap();
     transfer(&good_ntt, accs, args, Mode::Locking)
         .submit_with_signers(&[&outbox_item], &mut ctx)
-        .await
         .unwrap();
 
-    let token_account_after: TokenAccount = ctx
-        .get_account_data_anchor(test_data.user_token_account)
-        .await;
+    let token_account_after: TokenAccount =
+        ctx.get_account_data_anchor(test_data.user_token_account);
 
-    let custody_account_after: TokenAccount = ctx
-        .get_account_data_anchor(good_ntt.custody(&test_data.mint))
-        .await;
+    let custody_account_after: TokenAccount =
+        ctx.get_account_data_anchor(good_ntt.custody(&test_data.mint));
 
-    let mint_after: Mint = ctx.get_account_data_anchor(test_data.mint).await;
+    let mint_after: Mint = ctx.get_account_data_anchor(test_data.mint);
 
     // NOTE: we transfer 1050, but only 1000 gets locked (token is 9 decimals, and
     // gets trimmed to 7 because of the target chain's decimals)
@@ -330,9 +311,9 @@ async fn locking_mode_locks_tokens() {
     assert_eq!(mint_before.supply, mint_after.supply);
 }
 
-#[tokio::test]
-async fn test_bad_mint() {
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+#[test]
+fn test_bad_mint() {
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let outbox_item = Keypair::new();
 
@@ -352,7 +333,6 @@ async fn test_bad_mint() {
         &args,
     )
     .submit_with_signers(&[&test_data.user], &mut ctx)
-    .await
     .unwrap();
 
     // use the wrong mint here
@@ -372,11 +352,10 @@ async fn test_bad_mint() {
 
     let err = instruction
         .submit_with_signers(&[&outbox_item], &mut ctx)
-        .await
         .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(ErrorCode::ConstraintAddress.into())
@@ -384,8 +363,8 @@ async fn test_bad_mint() {
     );
 }
 
-#[tokio::test]
-async fn test_invalid_peer() {
+#[test]
+fn test_invalid_peer() {
     // in this test we send to 'OTHER_CHAIN' but use the peer account for
     // 'ANOTHER_CHAIN'.
     struct BadNTT {}
@@ -397,7 +376,7 @@ async fn test_invalid_peer() {
         }
     }
 
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let outbox_item = Keypair::new();
 
@@ -417,16 +396,14 @@ async fn test_invalid_peer() {
         &args,
     )
     .submit_with_signers(&[&test_data.user], &mut ctx)
-    .await
     .unwrap();
 
     let err = transfer(&BadNTT {}, accs, args, Mode::Locking)
         .submit_with_signers(&[&outbox_item], &mut ctx)
-        .await
         .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(ErrorCode::ConstraintSeeds.into())
@@ -434,8 +411,8 @@ async fn test_invalid_peer() {
     );
 }
 
-#[tokio::test]
-async fn test_unregistered_peer_cant_transfer() {
+#[test]
+fn test_unregistered_peer_cant_transfer() {
     // in this test we try to transfer with unregistered peer
     struct BadNTT {}
 
@@ -446,7 +423,7 @@ async fn test_unregistered_peer_cant_transfer() {
         }
     }
 
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let outbox_item = Keypair::new();
 
@@ -466,17 +443,15 @@ async fn test_unregistered_peer_cant_transfer() {
         &args,
     )
     .submit_with_signers(&[&test_data.user], &mut ctx)
-    .await
     .unwrap();
 
     let err = transfer(&BadNTT {}, accs, args, Mode::Locking)
         .submit_with_signers(&[&outbox_item], &mut ctx)
-        .await
         .unwrap_err();
 
     // should err as peer account is not initialized
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(ErrorCode::AccountNotInitialized.into())
@@ -484,9 +459,9 @@ async fn test_unregistered_peer_cant_transfer() {
     );
 }
 
-#[tokio::test]
-async fn test_cant_transfer_to_unregistered_peer() {
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+#[test]
+fn test_cant_transfer_to_unregistered_peer() {
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let outbox_item = Keypair::new();
 
@@ -514,17 +489,15 @@ async fn test_cant_transfer_to_unregistered_peer() {
         &bad_args,
     )
     .submit_with_signers(&[&test_data.user], &mut ctx)
-    .await
     .unwrap();
 
     let err = transfer(&good_ntt, accs, bad_args, Mode::Locking)
         .submit_with_signers(&[&outbox_item], &mut ctx)
-        .await
         .unwrap_err();
 
     // should err as inbox_rate_limit account is not initialized
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(ErrorCode::AccountNotInitialized.into())
@@ -532,12 +505,12 @@ async fn test_cant_transfer_to_unregistered_peer() {
     );
 }
 
-#[tokio::test]
-async fn test_rate_limit() {
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+#[test]
+fn test_rate_limit() {
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let outbox_item = Keypair::new();
-    let clock: Clock = ctx.banks_client.get_sysvar().await.unwrap();
+    let clock: Clock = ctx.banks_client.get_clock();
 
     let (accs, args) = init_transfer_accs_args(
         &good_ntt,
@@ -548,9 +521,8 @@ async fn test_rate_limit() {
         false,
     );
 
-    let outbound_limit_before: OutboxRateLimit = ctx
-        .get_account_data_anchor(good_ntt.outbox_rate_limit())
-        .await;
+    let outbound_limit_before: OutboxRateLimit =
+        ctx.get_account_data_anchor(good_ntt.outbox_rate_limit());
 
     approve_token_authority(
         &good_ntt,
@@ -559,16 +531,13 @@ async fn test_rate_limit() {
         &args,
     )
     .submit_with_signers(&[&test_data.user], &mut ctx)
-    .await
     .unwrap();
     transfer(&good_ntt, accs, args, Mode::Locking)
         .submit_with_signers(&[&outbox_item], &mut ctx)
-        .await
         .unwrap();
 
-    let outbound_limit_after: OutboxRateLimit = ctx
-        .get_account_data_anchor(good_ntt.outbox_rate_limit())
-        .await;
+    let outbound_limit_after: OutboxRateLimit =
+        ctx.get_account_data_anchor(good_ntt.outbox_rate_limit());
 
     assert_eq!(
         outbound_limit_before.capacity_at(clock.unix_timestamp) - 100,
@@ -576,9 +545,9 @@ async fn test_rate_limit() {
     );
 }
 
-#[tokio::test]
-async fn test_transfer_wrong_mode() {
-    let (mut ctx, test_data) = setup(Mode::Burning).await;
+#[test]
+fn test_transfer_wrong_mode() {
+    let (mut ctx, test_data) = setup(Mode::Burning);
     let outbox_item = Keypair::new();
 
     let (accs, args) = init_transfer_accs_args(
@@ -597,16 +566,14 @@ async fn test_transfer_wrong_mode() {
         &args,
     )
     .submit_with_signers(&[&test_data.user], &mut ctx)
-    .await
     .unwrap();
     // make sure we can't transfer in the wrong mode
     let err = transfer(&good_ntt, accs.clone(), args.clone(), Mode::Locking)
         .submit_with_signers(&[&outbox_item], &mut ctx)
-        .await
         .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(NTTError::InvalidMode.into())
@@ -614,15 +581,13 @@ async fn test_transfer_wrong_mode() {
     );
 }
 
-#[tokio::test]
-async fn test_cant_transfer_more_than_balance() {
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+#[test]
+fn test_cant_transfer_more_than_balance() {
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let outbox_item = Keypair::new();
 
-    let token_account: TokenAccount = ctx
-        .get_account_data_anchor(test_data.user_token_account)
-        .await;
+    let token_account: TokenAccount = ctx.get_account_data_anchor(test_data.user_token_account);
     let more_than_balance = token_account.amount.checked_add(100).unwrap();
 
     // extend outbound limit to avoid TransferExceedsRateLimit error
@@ -636,7 +601,6 @@ async fn test_cant_transfer_more_than_balance() {
         },
     )
     .submit_with_signers(&[&test_data.program_owner], &mut ctx)
-    .await
     .unwrap();
 
     // try to transfer more than balance
@@ -656,25 +620,25 @@ async fn test_cant_transfer_more_than_balance() {
         &args,
     )
     .submit_with_signers(&[&test_data.user], &mut ctx)
-    .await
     .unwrap();
     let err = transfer(&good_ntt, accs, args, Mode::Locking)
         .submit_with_signers(&[&outbox_item], &mut ctx)
-        .await
         .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
-            InstructionError::Custom(spl_token::error::TokenError::InsufficientFunds as u32,)
+            InstructionError::Custom(
+                anchor_spl::token::spl_token::error::TokenError::InsufficientFunds as u32,
+            )
         )
     );
 }
 
-#[tokio::test]
-async fn test_large_tx_queue() {
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+#[test]
+fn test_large_tx_queue() {
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let outbox_item = Keypair::new();
 
@@ -689,9 +653,8 @@ async fn test_large_tx_queue() {
         should_queue,
     );
 
-    let outbound_limit_before: OutboxRateLimit = ctx
-        .get_account_data_anchor(good_ntt.outbox_rate_limit())
-        .await;
+    let outbound_limit_before: OutboxRateLimit =
+        ctx.get_account_data_anchor(good_ntt.outbox_rate_limit());
 
     approve_token_authority(
         &good_ntt,
@@ -700,26 +663,23 @@ async fn test_large_tx_queue() {
         &args,
     )
     .submit_with_signers(&[&test_data.user], &mut ctx)
-    .await
     .unwrap();
     transfer(&good_ntt, accs, args, Mode::Locking)
         .submit_with_signers(&[&outbox_item], &mut ctx)
-        .await
         .unwrap();
 
-    let outbound_limit_after: OutboxRateLimit = ctx
-        .get_account_data_anchor(good_ntt.outbox_rate_limit())
-        .await;
+    let outbound_limit_after: OutboxRateLimit =
+        ctx.get_account_data_anchor(good_ntt.outbox_rate_limit());
 
-    assert_queued(&mut ctx, outbox_item.pubkey()).await;
+    assert_queued(&mut ctx, outbox_item.pubkey());
 
     // queued transfers don't change the rate limit
     assert_eq!(outbound_limit_before, outbound_limit_after);
 }
 
-#[tokio::test]
-async fn test_cant_transfer_when_paused() {
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+#[test]
+fn test_cant_transfer_when_paused() {
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let outbox_item = Keypair::new();
 
@@ -740,7 +700,6 @@ async fn test_cant_transfer_when_paused() {
         true,
     )
     .submit_with_signers(&[&test_data.program_owner], &mut ctx)
-    .await
     .unwrap();
 
     approve_token_authority(
@@ -750,15 +709,13 @@ async fn test_cant_transfer_when_paused() {
         &args,
     )
     .submit_with_signers(&[&test_data.user], &mut ctx)
-    .await
     .unwrap();
     let err = transfer(&good_ntt, accs.clone(), args.clone(), Mode::Locking)
         .submit_with_signers(&[&outbox_item], &mut ctx)
-        .await
         .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(0, InstructionError::Custom(NTTError::Paused.into()))
     );
 
@@ -771,7 +728,6 @@ async fn test_cant_transfer_when_paused() {
         false,
     )
     .submit_with_signers(&[&test_data.program_owner], &mut ctx)
-    .await
     .unwrap();
 
     approve_token_authority(
@@ -781,17 +737,15 @@ async fn test_cant_transfer_when_paused() {
         &args,
     )
     .submit_with_signers(&[&test_data.user], &mut ctx)
-    .await
     .unwrap();
     transfer(&good_ntt, accs, args, Mode::Locking)
         .submit_with_signers(&[&outbox_item], &mut ctx)
-        .await
         .unwrap();
 }
 
-#[tokio::test]
-async fn test_large_tx_no_queue() {
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+#[test]
+fn test_large_tx_no_queue() {
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let outbox_item = Keypair::new();
 
@@ -813,15 +767,13 @@ async fn test_large_tx_no_queue() {
         &args,
     )
     .submit_with_signers(&[&test_data.user], &mut ctx)
-    .await
     .unwrap();
     let err = transfer(&good_ntt, accs, args, Mode::Locking)
         .submit_with_signers(&[&outbox_item], &mut ctx)
-        .await
         .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(NTTError::TransferExceedsRateLimit.into())
@@ -829,9 +781,9 @@ async fn test_large_tx_no_queue() {
     );
 }
 
-#[tokio::test]
-async fn test_cant_release_queued() {
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+#[test]
+fn test_cant_release_queued() {
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let outbox_item = Keypair::new();
 
@@ -852,14 +804,12 @@ async fn test_cant_release_queued() {
         &args,
     )
     .submit_with_signers(&[&test_data.user], &mut ctx)
-    .await
     .unwrap();
     transfer(&good_ntt, accs, args, Mode::Locking)
         .submit_with_signers(&[&outbox_item], &mut ctx)
-        .await
         .unwrap();
 
-    assert_queued(&mut ctx, outbox_item.pubkey()).await;
+    assert_queued(&mut ctx, outbox_item.pubkey());
 
     // check that 'revert_on_delay = true' returns correct error
     let err = release_outbound(
@@ -874,11 +824,10 @@ async fn test_cant_release_queued() {
         },
     )
     .submit(&mut ctx)
-    .await
     .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(NTTError::CantReleaseYet.into())
@@ -898,24 +847,18 @@ async fn test_cant_release_queued() {
         },
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
-    assert_queued(&mut ctx, outbox_item.pubkey()).await;
+    assert_queued(&mut ctx, outbox_item.pubkey());
 
     // just to be safe, let's make sure the wormhole message account wasn't initialised
     let wh_message = good_ntt_transceiver.wormhole_message(&outbox_item.pubkey());
-    assert!(ctx
-        .banks_client
-        .get_account(wh_message)
-        .await
-        .unwrap()
-        .is_none());
+    assert!(ctx.banks_client.get_account(wh_message).is_none());
 }
 
-#[tokio::test]
-async fn test_cant_release_twice() {
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+#[test]
+fn test_cant_release_twice() {
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let outbox_item = Keypair::new();
 
@@ -935,11 +878,9 @@ async fn test_cant_release_twice() {
         &args,
     )
     .submit_with_signers(&[&test_data.user], &mut ctx)
-    .await
     .unwrap();
     transfer(&good_ntt, accs, args, Mode::Locking)
         .submit_with_signers(&[&outbox_item], &mut ctx)
-        .await
         .unwrap();
 
     release_outbound(
@@ -954,7 +895,6 @@ async fn test_cant_release_twice() {
         },
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
     // make sure we can't release again
@@ -970,11 +910,10 @@ async fn test_cant_release_twice() {
         },
     )
     .submit(&mut ctx)
-    .await
     .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(NTTError::MessageAlreadySent.into())

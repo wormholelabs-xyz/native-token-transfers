@@ -17,7 +17,7 @@ pub struct BroadcastId<'info> {
     pub mint: InterfaceAccount<'info, token_interface::Mint>,
 
     /// CHECK: initialized and written to by wormhole core bridge
-    #[account(mut, seeds = [&emitter.key.to_bytes()], bump, seeds::program = wormhole_svm_definitions::solana::POST_MESSAGE_SHIM_PROGRAM_ID)]
+    #[account(mut, seeds = [&emitter.key.to_bytes()], bump, seeds::program = crate::wormhole::shims::POST_MESSAGE_SHIM_PROGRAM_ID)]
     pub wormhole_message: UncheckedAccount<'info>,
 
     #[account(

@@ -1,5 +1,4 @@
 #![cfg(feature = "test-sbf")]
-#![feature(type_changing_struct_update)]
 
 use anchor_lang::{prelude::Clock, AnchorDeserialize};
 use example_native_token_transfers::{
@@ -11,8 +10,9 @@ use ntt_messages::{
     trimmed_amount::TrimmedAmount,
 };
 use ntt_transceiver::wormhole::instructions::release_outbound::ReleaseOutboundArgs;
-use solana_program_test::*;
-use solana_sdk::{
+use test_utils::common::submit::ProgramTestContext;
+use test_utils::sdk::transceivers::accounts::FINALIZED_CONSISTENCY_LEVEL;
+use test_utils::solana_types::{
     instruction::InstructionError, signature::Keypair, signer::Signer,
     transaction::TransactionError,
 };
@@ -32,26 +32,25 @@ use test_utils::{
         },
     },
 };
-use wormhole_svm_definitions::{EncodeFinality, Finality::Finalized};
 
-#[tokio::test]
-pub async fn test_transfer_locking() {
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
-    test_transfer(&mut ctx, &test_data, Mode::Locking).await;
+#[test]
+pub fn test_transfer_locking() {
+    let (mut ctx, test_data) = setup(Mode::Locking);
+    test_transfer(&mut ctx, &test_data, Mode::Locking);
 }
 
-#[tokio::test]
-pub async fn test_transfer_burning() {
-    let (mut ctx, test_data) = setup(Mode::Burning).await;
-    test_transfer(&mut ctx, &test_data, Mode::Burning).await;
+#[test]
+pub fn test_transfer_burning() {
+    let (mut ctx, test_data) = setup(Mode::Burning);
+    test_transfer(&mut ctx, &test_data, Mode::Burning);
 }
 
 /// This tests the happy path of a transfer, with all the relevant account checks.
 /// Written as a helper function so both modes can be tested.
-async fn test_transfer(ctx: &mut ProgramTestContext, test_data: &TestData, mode: Mode) {
+fn test_transfer(ctx: &mut ProgramTestContext, test_data: &TestData, mode: Mode) {
     let outbox_item = Keypair::new();
 
-    let clock: Clock = ctx.banks_client.get_sysvar().await.unwrap();
+    let clock: Clock = ctx.banks_client.get_clock();
 
     let (accs, args) =
         init_transfer_accs_args(&good_ntt, ctx, test_data, outbox_item.pubkey(), 154, false);
@@ -63,14 +62,12 @@ async fn test_transfer(ctx: &mut ProgramTestContext, test_data: &TestData, mode:
         &args,
     )
     .submit_with_signers(&[&test_data.user], ctx)
-    .await
     .unwrap();
     transfer(&good_ntt, accs, args, mode)
         .submit_with_signers(&[&outbox_item], ctx)
-        .await
         .unwrap();
 
-    let outbox_item_account: OutboxItem = ctx.get_account_data_anchor(outbox_item.pubkey()).await;
+    let outbox_item_account: OutboxItem = ctx.get_account_data_anchor(outbox_item.pubkey());
 
     assert_eq!(
         outbox_item_account,
@@ -101,12 +98,11 @@ async fn test_transfer(ctx: &mut ProgramTestContext, test_data: &TestData, mode:
     );
 
     // simulate to fetch data before submitting ix
-    let msg = get_message_data(&good_ntt.wormhole(), &good_ntt_transceiver, ctx, ix.clone()).await;
-    ix.submit(ctx).await.unwrap();
+    let msg = get_message_data(&good_ntt.wormhole(), &good_ntt_transceiver, ctx, ix.clone());
+    ix.submit(ctx).unwrap();
 
     // make sure the outbox item is now released, but nothing else has changed
-    let outbox_item_account_after: OutboxItem =
-        ctx.get_account_data_anchor(outbox_item.pubkey()).await;
+    let outbox_item_account_after: OutboxItem = ctx.get_account_data_anchor(outbox_item.pubkey());
     assert_eq!(
         OutboxItem {
             released: Bitmap::from_value(1),
@@ -116,7 +112,7 @@ async fn test_transfer(ctx: &mut ProgramTestContext, test_data: &TestData, mode:
     );
 
     assert_eq!(msg.nonce, 0); // hardcoded
-    assert_eq!(msg.consistency_level, Finalized.encode()); // hardcoded
+    assert_eq!(msg.consistency_level, FINALIZED_CONSISTENCY_LEVEL);
     assert_eq!(
         TransceiverMessage::<WormholeTransceiver, NativeTokenTransfer<Payload>>::deserialize(
             &mut &msg.payload[..],
@@ -144,9 +140,9 @@ async fn test_transfer(ctx: &mut ProgramTestContext, test_data: &TestData, mode:
     );
 }
 
-#[tokio::test]
-async fn test_cant_release_queued() {
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+#[test]
+fn test_cant_release_queued() {
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let outbox_item = Keypair::new();
 
@@ -167,14 +163,12 @@ async fn test_cant_release_queued() {
         &args,
     )
     .submit_with_signers(&[&test_data.user], &mut ctx)
-    .await
     .unwrap();
     transfer(&good_ntt, accs, args, Mode::Locking)
         .submit_with_signers(&[&outbox_item], &mut ctx)
-        .await
         .unwrap();
 
-    assert_queued(&mut ctx, outbox_item.pubkey()).await;
+    assert_queued(&mut ctx, outbox_item.pubkey());
 
     // check that 'revert_on_delay = true' returns correct error
     let err = release_outbound(
@@ -189,11 +183,10 @@ async fn test_cant_release_queued() {
         },
     )
     .submit(&mut ctx)
-    .await
     .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(NTTError::CantReleaseYet.into())
@@ -213,15 +206,14 @@ async fn test_cant_release_queued() {
         },
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
-    assert_queued(&mut ctx, outbox_item.pubkey()).await;
+    assert_queued(&mut ctx, outbox_item.pubkey());
 }
 
-#[tokio::test]
-async fn test_cant_release_twice() {
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+#[test]
+fn test_cant_release_twice() {
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let outbox_item = Keypair::new();
 
@@ -241,11 +233,9 @@ async fn test_cant_release_twice() {
         &args,
     )
     .submit_with_signers(&[&test_data.user], &mut ctx)
-    .await
     .unwrap();
     transfer(&good_ntt, accs, args, Mode::Locking)
         .submit_with_signers(&[&outbox_item], &mut ctx)
-        .await
         .unwrap();
 
     release_outbound(
@@ -260,7 +250,6 @@ async fn test_cant_release_twice() {
         },
     )
     .submit(&mut ctx)
-    .await
     .unwrap();
 
     // make sure we can't release again
@@ -276,11 +265,10 @@ async fn test_cant_release_twice() {
         },
     )
     .submit(&mut ctx)
-    .await
     .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(NTTError::MessageAlreadySent.into())

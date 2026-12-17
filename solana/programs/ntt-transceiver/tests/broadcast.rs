@@ -1,5 +1,4 @@
 #![cfg(feature = "test-sbf")]
-#![feature(type_changing_struct_update)]
 
 use anchor_lang::AnchorDeserialize;
 use ntt_messages::{
@@ -7,8 +6,8 @@ use ntt_messages::{
     mode::Mode,
     transceivers::wormhole::{WormholeTransceiverInfo, WormholeTransceiverRegistration},
 };
-use solana_program_test::*;
-use solana_sdk::signer::Signer;
+use test_utils::sdk::transceivers::accounts::FINALIZED_CONSISTENCY_LEVEL;
+use test_utils::solana_types::signer::Signer;
 use test_utils::{
     common::{
         fixtures::{OTHER_CHAIN, OTHER_TRANSCEIVER},
@@ -26,11 +25,10 @@ use test_utils::{
         },
     },
 };
-use wormhole_svm_definitions::{EncodeFinality, Finality::Finalized};
 
-#[tokio::test]
-async fn test_broadcast_peer() {
-    let (mut ctx, _test_data) = setup(Mode::Locking).await;
+#[test]
+fn test_broadcast_peer() {
+    let (mut ctx, _test_data) = setup(Mode::Locking);
 
     let ix = broadcast_peer(
         &good_ntt,
@@ -47,12 +45,11 @@ async fn test_broadcast_peer() {
         &good_ntt_transceiver,
         &mut ctx,
         ix.clone(),
-    )
-    .await;
-    ix.submit(&mut ctx).await.unwrap();
+    );
+    ix.submit(&mut ctx).unwrap();
 
     assert_eq!(msg.nonce, 0); // hardcoded
-    assert_eq!(msg.consistency_level, Finalized.encode()); // hardcoded
+    assert_eq!(msg.consistency_level, FINALIZED_CONSISTENCY_LEVEL);
     assert_eq!(
         WormholeTransceiverRegistration::deserialize(&mut &msg.payload[..]).unwrap(),
         WormholeTransceiverRegistration {
@@ -62,9 +59,9 @@ async fn test_broadcast_peer() {
     );
 }
 
-#[tokio::test]
-async fn test_broadcast_id() {
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+#[test]
+fn test_broadcast_id() {
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let ix = broadcast_id(
         &good_ntt,
@@ -81,12 +78,11 @@ async fn test_broadcast_id() {
         &good_ntt_transceiver,
         &mut ctx,
         ix.clone(),
-    )
-    .await;
-    ix.submit(&mut ctx).await.unwrap();
+    );
+    ix.submit(&mut ctx).unwrap();
 
     assert_eq!(msg.nonce, 0); // hardcoded
-    assert_eq!(msg.consistency_level, Finalized.encode()); // hardcoded
+    assert_eq!(msg.consistency_level, FINALIZED_CONSISTENCY_LEVEL);
     assert_eq!(
         WormholeTransceiverInfo::deserialize(&mut &msg.payload[..]).unwrap(),
         WormholeTransceiverInfo {

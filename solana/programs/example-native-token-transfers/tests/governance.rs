@@ -1,16 +1,18 @@
 #![cfg(feature = "test-sbf")]
-#![feature(type_changing_struct_update)]
 
 use anchor_lang::{prelude::*, InstructionData};
 use example_native_token_transfers::config::Config;
+use litesvm::types::FailedTransactionMetadata;
 use ntt_messages::mode::Mode;
-use solana_program::{
-    instruction::{Instruction, InstructionError},
-    system_instruction::SystemError,
-};
-use solana_program_test::*;
-use solana_sdk::{pubkey::Pubkey, signer::Signer, transaction::TransactionError};
 use std::sync::atomic::AtomicU64;
+use test_utils::common::submit::ProgramTestContext;
+use test_utils::sdk::vaa::{Address, Vaa, GOVERNANCE_EMITTER, SOLANA_CHAIN_ID};
+use test_utils::solana_types::{
+    bpf_loader_upgradeable,
+    instruction::{Instruction, InstructionError},
+    system_error,
+};
+use test_utils::solana_types::{pubkey::Pubkey, signer::Signer, transaction::TransactionError};
 use test_utils::{
     common::{fixtures::TestData, query::GetAccountDataAnchor, submit::Submittable},
     helpers::setup,
@@ -26,10 +28,8 @@ use wormhole_governance::{
     error::GovernanceError,
     instructions::{GovernanceMessage, ReplayProtection, OWNER},
 };
-use wormhole_sdk::{Address, Vaa, GOVERNANCE_EMITTER};
-use wormhole_solana_utils::cpi::bpf_loader_upgradeable;
 
-async fn post_governance_vaa<A: Clone + AnchorSerialize>(
+fn post_governance_vaa<A: Clone + AnchorSerialize>(
     ctx: &mut ProgramTestContext,
     wormhole: &Wormhole,
     gov_message: A,
@@ -46,7 +46,7 @@ async fn post_governance_vaa<A: Clone + AnchorSerialize>(
             signatures: vec![],
             timestamp: 123232,
             nonce: 0,
-            emitter_chain: wormhole_sdk::Chain::Solana,
+            emitter_chain: SOLANA_CHAIN_ID,
             emitter_address: emitter_override.unwrap_or(GOVERNANCE_EMITTER),
             sequence,
             consistency_level: 0,
@@ -54,17 +54,17 @@ async fn post_governance_vaa<A: Clone + AnchorSerialize>(
         }
     });
 
-    (post_vaa(wormhole, ctx, vaa.clone()).await, vaa)
+    (post_vaa(wormhole, ctx, vaa.clone()), vaa)
 }
 
 /// Helper function to perform 2-step ownership transfer to the governance program.
 /// Returns the VAA that was used to claim ownership as a result (so that even error can be unwrapped).
-async fn transfer_ownership_to_gov_program(
+fn transfer_ownership_to_gov_program(
     ctx: &mut ProgramTestContext,
     test_data: &TestData,
     governance_program_override: Option<Pubkey>,
 ) -> (
-    core::result::Result<Vaa<GovernanceMessage>, BanksClientError>,
+    core::result::Result<Vaa<GovernanceMessage>, Box<FailedTransactionMetadata>>,
     Instruction,
 ) {
     let governance_pda = test_data.governance.governance();
@@ -87,7 +87,6 @@ async fn transfer_ownership_to_gov_program(
         data: ix.data(),
     }
     .submit_with_signers(&[&test_data.program_owner], ctx)
-    .await
     .unwrap();
 
     // step 2. claim ownership
@@ -106,7 +105,7 @@ async fn transfer_ownership_to_gov_program(
         data: inner_ix_data.data(),
     };
 
-    let config_account: Config = ctx.get_account_data_anchor(good_ntt.config()).await;
+    let config_account: Config = ctx.get_account_data_anchor(good_ntt.config());
     assert!(!config_account.paused); // make sure not paused before
 
     let vaa = wrap_governance(
@@ -117,18 +116,16 @@ async fn transfer_ownership_to_gov_program(
         None,
         governance_program_override,
         None,
-    )
-    .await;
+    );
 
     (vaa, inner_ix)
 }
 
-#[tokio::test]
-async fn test_governance() {
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+#[test]
+fn test_governance() {
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     transfer_ownership_to_gov_program(&mut ctx, &test_data, None)
-        .await
         .0
         .unwrap();
 
@@ -142,16 +139,15 @@ async fn test_governance() {
         None,
         None,
     )
-    .await
     .unwrap();
 
-    let config_account: Config = ctx.get_account_data_anchor(good_ntt.config()).await;
+    let config_account: Config = ctx.get_account_data_anchor(good_ntt.config());
     assert!(config_account.paused);
 }
 
-#[tokio::test]
-async fn test_governance_one_step_transfer() {
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+#[test]
+fn test_governance_one_step_transfer() {
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let governance_pda = test_data.governance.governance();
 
@@ -173,10 +169,9 @@ async fn test_governance_one_step_transfer() {
         data: ix.data(),
     }
     .submit_with_signers(&[&test_data.program_owner], &mut ctx)
-    .await
     .unwrap();
 
-    let config_account: Config = ctx.get_account_data_anchor(good_ntt.config()).await;
+    let config_account: Config = ctx.get_account_data_anchor(good_ntt.config());
     assert!(!config_account.paused); // make sure not paused before
 
     // step 2. set paused
@@ -189,16 +184,15 @@ async fn test_governance_one_step_transfer() {
         None,
         None,
     )
-    .await
     .unwrap();
 
-    let config_account: Config = ctx.get_account_data_anchor(good_ntt.config()).await;
+    let config_account: Config = ctx.get_account_data_anchor(good_ntt.config());
     assert!(config_account.paused);
 }
 
-#[tokio::test]
-async fn test_governance_bad_emitter() {
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+#[test]
+fn test_governance_bad_emitter() {
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let err = wrap_governance(
         &mut ctx,
@@ -209,11 +203,10 @@ async fn test_governance_bad_emitter() {
         None,
         None,
     )
-    .await
     .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(GovernanceError::InvalidGovernanceEmitter.into())
@@ -221,17 +214,16 @@ async fn test_governance_bad_emitter() {
     );
 }
 
-#[tokio::test]
-async fn test_governance_bad_governance_contract() {
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+#[test]
+fn test_governance_bad_governance_contract() {
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
     let err = transfer_ownership_to_gov_program(&mut ctx, &test_data, Some(Pubkey::new_unique()))
-        .await
         .0
         .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
             InstructionError::Custom(GovernanceError::InvalidGovernanceProgram.into())
@@ -239,11 +231,11 @@ async fn test_governance_bad_governance_contract() {
     );
 }
 
-#[tokio::test]
-async fn test_governance_replay() {
-    let (mut ctx, test_data) = setup(Mode::Locking).await;
+#[test]
+fn test_governance_replay() {
+    let (mut ctx, test_data) = setup(Mode::Locking);
 
-    let (vaa, inner_ix) = transfer_ownership_to_gov_program(&mut ctx, &test_data, None).await;
+    let (vaa, inner_ix) = transfer_ownership_to_gov_program(&mut ctx, &test_data, None);
 
     // step 3. replay
     let err = wrap_governance(
@@ -255,20 +247,19 @@ async fn test_governance_replay() {
         None,
         Some(vaa.unwrap()),
     )
-    .await
     .unwrap_err();
 
     assert_eq!(
-        err.unwrap(),
+        err.err,
         TransactionError::InstructionError(
             0,
-            InstructionError::Custom(SystemError::AccountAlreadyInUse as u32)
+            InstructionError::Custom(system_error::ACCOUNT_ALREADY_IN_USE)
         )
     );
 }
 
 // TODO: move (some of) this into the governance library
-async fn wrap_governance(
+fn wrap_governance(
     ctx: &mut ProgramTestContext,
     gov_program: &Governance,
     wormhole: &Wormhole,
@@ -276,7 +267,7 @@ async fn wrap_governance(
     emitter_override: Option<Address>,
     governance_program_override: Option<Pubkey>,
     vaa: Option<Vaa<GovernanceMessage>>,
-) -> core::result::Result<Vaa<GovernanceMessage>, BanksClientError> {
+) -> core::result::Result<Vaa<GovernanceMessage>, Box<FailedTransactionMetadata>> {
     let program = ix.program_id;
     let data = wormhole_governance::instruction::Governance {};
 
@@ -286,14 +277,13 @@ async fn wrap_governance(
         gov_message.governance_program_id = gov_program;
     }
 
-    let (vaa_key, vaa) =
-        post_governance_vaa(ctx, wormhole, gov_message, emitter_override, vaa).await;
+    let (vaa_key, vaa) = post_governance_vaa(ctx, wormhole, gov_message, emitter_override, vaa);
 
     let (replay, _) = Pubkey::find_program_address(
         &[
-            &ReplayProtection::SEED_PREFIX,
-            &u16::from(vaa.emitter_chain).to_be_bytes(),
-            &vaa.emitter_address.0.as_ref(),
+            ReplayProtection::SEED_PREFIX,
+            &vaa.emitter_chain.to_be_bytes(),
+            vaa.emitter_address.0.as_ref(),
             &vaa.sequence.to_be_bytes(),
         ],
         &gov_program.program,
@@ -323,6 +313,6 @@ async fn wrap_governance(
         data: data.data(),
     };
 
-    gov_ix.submit(ctx).await?;
+    gov_ix.submit(ctx)?;
     Ok(vaa)
 }

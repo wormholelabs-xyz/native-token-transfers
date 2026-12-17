@@ -46,7 +46,7 @@ pub struct AcceptTokenAuthority<'info> {
 pub fn accept_token_authority(ctx: Context<AcceptTokenAuthority>) -> Result<()> {
     token_interface::set_authority(
         CpiContext::new(
-            ctx.accounts.common.token_program.to_account_info(),
+            ctx.accounts.common.token_program.key(),
             token_interface::SetAuthority {
                 account_or_mint: ctx.accounts.common.mint.to_account_info(),
                 current_authority: ctx.accounts.current_authority.to_account_info(),
@@ -69,7 +69,7 @@ pub struct AcceptTokenAuthorityFromMultisig<'info> {
 }
 
 pub fn accept_token_authority_from_multisig<'info>(
-    ctx: Context<'_, '_, '_, 'info, AcceptTokenAuthorityFromMultisig<'info>>,
+    ctx: Context<'info, AcceptTokenAuthorityFromMultisig<'info>>,
 ) -> Result<()> {
     let new_authority = match &ctx.accounts.common.multisig_token_authority {
         Some(multisig_token_authority) => multisig_token_authority.to_account_info(),
@@ -89,7 +89,7 @@ pub fn accept_token_authority_from_multisig<'info>(
         account_infos.extend_from_slice(ctx.remaining_accounts);
     }
 
-    solana_program::program::invoke(
+    anchor_lang::solana_program::program::invoke(
         &spl_token_2022::instruction::set_authority(
             &ctx.accounts.common.token_program.key(),
             &ctx.accounts.common.mint.key(),
@@ -170,8 +170,8 @@ pub fn set_token_authority_one_step_unchecked(
 pub struct SetTokenAuthorityChecked<'info> {
     #[account(
         constraint =
-            common.mint.mint_authority.unwrap() == common.multisig_token_authority.as_ref().map_or(
-                common.token_authority.key(),
+            common.mint.mint_authority.unwrap() == common.multisig_token_authority.as_ref().map_or_else(
+                || common.token_authority.key(),
                 |multisig_token_authority| multisig_token_authority.key()
             )
             @ NTTError::InvalidMintAuthority
@@ -317,7 +317,7 @@ pub fn claim_token_authority_to_multisig(
     // required signers to validate it
     {
         let multisig = ctx.accounts.new_multisig_authority.to_account_info();
-        token_interface::spl_token_2022::processor::Processor::validate_owner(
+        spl_token_2022::processor::Processor::validate_owner(
             &ctx.accounts.common.token_program.key(),
             &multisig.key(),
             &multisig,
@@ -354,7 +354,7 @@ fn claim_from_token_authority<'info>(
 ) -> Result<()> {
     token_interface::set_authority(
         CpiContext::new_with_signer(
-            token_program,
+            token_program.key(),
             token_interface::SetAuthority {
                 account_or_mint: mint,
                 current_authority: token_authority,
@@ -375,7 +375,7 @@ fn claim_from_multisig_token_authority<'info>(
     token_authority_bump: u8,
     new_authority: Pubkey,
 ) -> Result<()> {
-    solana_program::program::invoke_signed(
+    anchor_lang::solana_program::program::invoke_signed(
         &spl_token_2022::instruction::set_authority(
             &token_program.key(),
             &mint.key(),
