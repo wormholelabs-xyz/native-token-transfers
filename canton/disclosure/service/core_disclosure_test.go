@@ -197,13 +197,9 @@ func fixtureCoreDisclosureHandlerOf(t *testing.T, fixtures flowFixtures, gg part
 	})
 }
 
-// newTestCoreDisclosureClient is the production core client for baseURL with a test timeout.
+// newTestCoreDisclosureClient is the production core client for one source at baseURL with a test timeout.
 func newTestCoreDisclosureClient(baseURL string, timeout time.Duration) *coreDisclosureClient {
-	tlsConfig, err := loadUpstreamTLSConfig(upstreamTLSFiles{}, time.Now())
-	if err != nil {
-		panic(err)
-	}
-	return newCoreDisclosureClient(baseURL, newDirectHTTPClient(tlsConfig, timeout))
+	return newTestCoreDisclosureClientOfSources([]string{baseURL}, timeout)
 }
 
 // startCoreDisclosureStub serves handler as the core service of srv and records each request.
@@ -461,18 +457,15 @@ func TestFlowsRejectBadCoreServiceAnswers(t *testing.T) {
 	}
 
 	cases := []struct {
-		name          string
-		fixtures      flowFixtures
-		coreHandler   func(fixtureHandler http.Handler) http.Handler
-		coreTimeout   time.Duration
-		wantStatus    int
-		wantPublicMsg string
-		wantLogged    string
+		name        string
+		fixtures    flowFixtures
+		coreHandler func(fixtureHandler http.Handler) http.Handler
+		coreTimeout time.Duration
+		wantLogged  string
 	}{
-		{name: "core service 500", coreHandler: coreStateStatus(http.StatusInternalServerError), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "HTTP 500"},
-		{name: "core service 503", coreHandler: coreStateStatus(http.StatusServiceUnavailable), wantStatus: http.StatusServiceUnavailable, wantPublicMsg: publicMessageCoreDisclosureUnavailable, wantLogged: "HTTP 503"},
-		{name: "core service 404", coreHandler: coreStateStatus(http.StatusNotFound), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "HTTP 404"},
-		{name: "core service 400", coreHandler: coreStateStatus(http.StatusBadRequest), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "HTTP 400"},
+		{name: "core service 500", coreHandler: coreStateStatus(http.StatusInternalServerError), wantLogged: "HTTP 500"},
+		{name: "core service 503", coreHandler: coreStateStatus(http.StatusServiceUnavailable), wantLogged: "HTTP 503"},
+		{name: "core service 400", coreHandler: coreStateStatus(http.StatusBadRequest), wantLogged: "HTTP 400"},
 		{
 			name: "core service timeout",
 			coreHandler: func(http.Handler) http.Handler {
@@ -483,68 +476,68 @@ func TestFlowsRejectBadCoreServiceAnswers(t *testing.T) {
 					}
 				})
 			},
-			coreTimeout: 100 * time.Millisecond, wantStatus: http.StatusGatewayTimeout, wantPublicMsg: publicMessageCoreDisclosureTimeout, wantLogged: roleCoreState,
+			coreTimeout: 100 * time.Millisecond, wantLogged: roleCoreState,
 		},
-		{name: "malformed JSON", coreHandler: coreStateAnswer(`{"templateId":`), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "decode"},
-		{name: "JSON array", coreHandler: coreStateAnswer(`[]`), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "decode"},
-		{name: "unknown field", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"role": "CoreState"})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "unknown field"},
-		{name: "data after the object", coreHandler: coreStateAnswer(coreAnswerBody(t, nil) + `{}`), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "data after"},
-		{name: "template of another entity", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"templateId": testCoreTemplateID(tailEmitterRegistry)})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "expected template"},
-		{name: "template of another package", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"templateId": strings.Repeat("ab", 32) + ":" + tailCoreState})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "pinned core package"},
-		{name: "template by package name", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"templateId": "#wormhole-core:" + tailCoreState})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "pinned core package"},
-		{name: "template without a package", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"templateId": tailCoreState})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "packageId:Module:Entity"},
-		{name: "contract id not hex", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"contractId": "cs-cid-1"})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "contractId"},
-		{name: "contract id without a version prefix", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"contractId": "02aa"})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "version prefix"},
-		{name: "contract id over the length limit", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"contractId": "00" + strings.Repeat("a", maxCantonContractIDHexLength)})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "contractId has"},
-		{name: "blob not base64", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"createdEventBlob": "not base64!"})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "base64"},
-		{name: "empty blob", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"createdEventBlob": ""})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "createdEventBlob is empty"},
-		{name: "empty synchronizer", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"synchronizerId": ""})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "synchronizerId"},
-		{name: "missing contract id", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"contractId": nil})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "absent"},
-		{name: "missing offset", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"activeAtOffset": nil})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "activeAtOffset is absent"},
-		{name: "zero offset", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"activeAtOffset": 0})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "not positive"},
-		{name: "negative offset", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"activeAtOffset": -1})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "not positive"},
-		{name: "fractional offset", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"activeAtOffset": 1.5})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "decode"},
-		{name: "body over the byte limit", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"createdEventBlob": strings.Repeat("A", maxCoreDisclosureResponseBytes)})), wantStatus: http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "more than"},
+		{name: "malformed JSON", coreHandler: coreStateAnswer(`{"templateId":`), wantLogged: "decode"},
+		{name: "JSON array", coreHandler: coreStateAnswer(`[]`), wantLogged: "decode"},
+		{name: "unknown field", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"role": "CoreState"})), wantLogged: "unknown field"},
+		{name: "data after the object", coreHandler: coreStateAnswer(coreAnswerBody(t, nil) + `{}`), wantLogged: "data after"},
+		{name: "template of another entity", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"templateId": testCoreTemplateID(tailEmitterRegistry)})), wantLogged: "expected template"},
+		{name: "template of another package", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"templateId": strings.Repeat("ab", 32) + ":" + tailCoreState})), wantLogged: "pinned core package"},
+		{name: "template by package name", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"templateId": "#wormhole-core:" + tailCoreState})), wantLogged: "pinned core package"},
+		{name: "template without a package", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"templateId": tailCoreState})), wantLogged: "packageId:Module:Entity"},
+		{name: "contract id not hex", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"contractId": "cs-cid-1"})), wantLogged: "contractId"},
+		{name: "contract id without a version prefix", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"contractId": "02aa"})), wantLogged: "version prefix"},
+		{name: "contract id over the length limit", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"contractId": "00" + strings.Repeat("a", maxCantonContractIDHexLength)})), wantLogged: "contractId has"},
+		{name: "blob not base64", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"createdEventBlob": "not base64!"})), wantLogged: "base64"},
+		{name: "empty blob", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"createdEventBlob": ""})), wantLogged: "createdEventBlob is empty"},
+		{name: "empty synchronizer", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"synchronizerId": ""})), wantLogged: "synchronizerId"},
+		{name: "missing contract id", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"contractId": nil})), wantLogged: "absent"},
+		{name: "missing offset", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"activeAtOffset": nil})), wantLogged: "activeAtOffset is absent"},
+		{name: "zero offset", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"activeAtOffset": 0})), wantLogged: "not positive"},
+		{name: "negative offset", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"activeAtOffset": -1})), wantLogged: "not positive"},
+		{name: "fractional offset", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"activeAtOffset": 1.5})), wantLogged: "decode"},
+		{name: "body over the byte limit", coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"createdEventBlob": strings.Repeat("A", maxCoreDisclosureResponseBytes)})), wantLogged: "more than"},
 		{
 			name:        "CoreState of another gg",
 			fixtures:    withFixture(tailCoreState, b.coreStateJSON(), otherGuardianGovernanceCoreState),
 			coreHandler: coreStateAnswerOf(otherGuardianGovernanceCoreState),
-			wantStatus:  http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "guardianGovernance is",
+			wantLogged:  "guardianGovernance is",
 		},
 		{
 			name:        "GuardianGovernanceReplayNode of another namespace",
 			fixtures:    withFixture(tailGuardianGovernanceReplayNode, b.replayNodeJSON(""), otherNamespaceNode),
 			coreHandler: replayNodeAnswerOf(otherNamespaceNode),
-			wantStatus:  http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "namespace is",
+			wantLogged:  "namespace is",
 		},
 		{
 			name:        "GuardianGovernanceReplayNode that does not cover the digest",
 			fixtures:    withFixture(tailGuardianGovernanceReplayNode, b.replayNodeJSON(""), notCoveringNode),
 			coreHandler: replayNodeAnswerOf(notCoveringNode),
-			wantStatus:  http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "does not cover",
+			wantLogged:  "does not cover",
 		},
 		{
 			name:        "CoreState on another synchronizer than the participant reports",
 			fixtures:    withFixture(tailCoreState, otherSynchronizerCoreState),
 			coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"contractId": testContractID("cs-sync2")})),
-			wantStatus:  http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "synchronizer",
+			wantLogged:  "synchronizer",
 		},
 		{
 			name:        "participant reports another package than the core service",
 			fixtures:    withFixture(tailCoreState, otherPackageCoreState),
 			coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"contractId": testContractID("cs-other-pkg")})),
-			wantStatus:  http.StatusBadGateway, wantPublicMsg: publicMessageCoreDisclosureError, wantLogged: "participant template",
+			wantLogged:  "participant template",
 		},
 		{
 			name:        "stale: the contract is archived on the participant",
 			fixtures:    withFixture(archivedFixtureKey(testContractID("cs-cid-1")), b.coreStateJSON()),
 			coreHandler: func(fixtureHandler http.Handler) http.Handler { return fixtureHandler },
-			wantStatus:  http.StatusServiceUnavailable, wantPublicMsg: publicMessageCoreContractNotActive, wantLogged: "is not active for the reader parties",
+			wantLogged:  "is not active for the reader parties",
 		},
 		{
 			name:        "missing: the participant does not know the contract",
 			coreHandler: coreStateAnswer(coreAnswerBody(t, map[string]any{"contractId": testContractID("unknown")})),
-			wantStatus:  http.StatusServiceUnavailable, wantPublicMsg: publicMessageCoreContractNotActive, wantLogged: "is not active for the reader parties",
+			wantLogged:  "is not active for the reader parties",
 		},
 	}
 	for _, tc := range cases {
@@ -561,7 +554,7 @@ func TestFlowsRejectBadCoreServiceAnswers(t *testing.T) {
 			startCoreDisclosureStub(t, srv, tc.coreHandler(fixtureCoreDisclosureHandler(t, caseFixtures)), timeout)
 			logged := captureServerLog(srv)
 			recorder := requestFlow(t, srv, "release", "manager="+b.managerAddr+"&digest="+b.digest)
-			requireCorePublicErrorWithLoggedDetail(t, recorder, logged, tc.wantStatus, tc.wantPublicMsg, tc.wantLogged)
+			requireCorePublicErrorWithLoggedDetail(t, recorder, logged, http.StatusServiceUnavailable, publicMessageCoreDisclosureUnavailable, tc.wantLogged)
 			for _, tail := range queried.tails() {
 				assert.False(t, coreServiceTemplateTails[tail], "active-contracts read of core template %s", tail)
 			}
@@ -578,7 +571,7 @@ func TestFlowsFailWhenCoreServiceIsDown(t *testing.T) {
 	srv.coreDisclosure = newTestCoreDisclosureClient(closedURL, coreDisclosureRequestTimeout)
 	logged := captureServerLog(srv)
 	recorder := requestFlow(t, srv, "release", "manager="+b.managerAddr+"&digest="+b.digest)
-	requireCorePublicErrorWithLoggedDetail(t, recorder, logged, http.StatusBadGateway, publicMessageCoreDisclosureError, coreRouteCoreState)
+	requireCorePublicErrorWithLoggedDetail(t, recorder, logged, http.StatusServiceUnavailable, publicMessageCoreDisclosureUnavailable, coreRouteCoreState)
 }
 
 func TestFlowsWithoutCoreClientFailClosed(t *testing.T) {
@@ -616,7 +609,7 @@ func TestCoreLookupSendsTheRequestedKey(t *testing.T) {
 			}))
 			t.Cleanup(stub.Close)
 			client := newTestCoreDisclosureClient(stub.URL+"/base", time.Second)
-			_, err := client.lookupCoreContract(t.Context(), tc.lookup)
+			_, err := client.lookupCoreContract(t.Context(), client.sourceBaseURLs[0], tc.lookup)
 			requireFlowErrorStatus(t, err, http.StatusServiceUnavailable)
 			assert.Equal(t, tc.wantPath, gotPath)
 			assert.Equal(t, tc.wantQuery, gotQuery)
@@ -779,14 +772,14 @@ func TestParseFlagsCoreDisclosureURL(t *testing.T) {
 
 	opts, err := parseFlags(append(append([]string{}, withoutCoreURL...), "--core-disclosure-url", "https://core-disclosure.example"))
 	require.NoError(t, err)
-	assert.Equal(t, "https://core-disclosure.example", opts.coreDisclosureURL)
+	assert.Equal(t, []string{"https://core-disclosure.example"}, opts.coreDisclosureURLs)
 }
 
 func TestNewCoreDisclosureClientRejectsInvalidInput(t *testing.T) {
 	client := newDirectHTTPClient(&tls.Config{MinVersion: tls.VersionTLS12}, time.Second)
-	assert.Panics(t, func() { newCoreDisclosureClient("http://core-disclosure.example", client) })
-	assert.Panics(t, func() { newCoreDisclosureClient(testCoreDisclosureURL, nil) })
-	assert.Equal(t, int64(maxCoreDisclosureResponseBytes), newCoreDisclosureClient(testCoreDisclosureURL, client).maxResponseBytes)
+	assert.Panics(t, func() { newCoreDisclosureClient([]string{"http://core-disclosure.example"}, client) })
+	assert.Panics(t, func() { newCoreDisclosureClient([]string{testCoreDisclosureURL}, nil) })
+	assert.Equal(t, int64(maxCoreDisclosureResponseBytes), newCoreDisclosureClient([]string{testCoreDisclosureURL}, client).maxResponseBytes)
 }
 
 // TestPinnedCorePackageIDIsTheVendoredDAR ties the pin to the main dalf of the vendored core DAR.
