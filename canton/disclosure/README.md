@@ -293,10 +293,10 @@ For each core contract of a flow, the service applies these rules:
 When no source gives a correct answer, the flow returns one of these
 responses:
 
-| Failure                                     | Status | `error`                                      |
-| ------------------------------------------- | ------ | -------------------------------------------- |
-| Each source answers 404                     | 404    | The role of the contract and `not found`     |
-| Any other set of failures                   | 503    | `core disclosure service unavailable, retry` |
+| Failure                   | Status | `error`                                      |
+| ------------------------- | ------ | -------------------------------------------- |
+| Each source answers 404   | 404    | The role of the contract and `not found`     |
+| Any other set of failures | 503    | `core disclosure service unavailable, retry` |
 
 The log line of a 503 gives the cause of the failure for each source, in
 order. A source that the service did not try because of the 30 s limit
